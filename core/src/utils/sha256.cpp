@@ -161,9 +161,14 @@ std::string Sha256::hash_file(const std::string &filepath) {
     Sha256 ctx;
     char buffer[32768];
     while (file.read(buffer, sizeof(buffer))) {
-        ctx.update(reinterpret_cast<const uint8_t *>(buffer), file.gcount());
+        ctx.update(reinterpret_cast<const uint8_t *>(buffer), static_cast<size_t>(file.gcount()));
     }
-    ctx.update(reinterpret_cast<const uint8_t *>(buffer), file.gcount());
+    if (file.bad()) {
+        return "";
+    }
+    if (file.gcount() > 0) {
+        ctx.update(reinterpret_cast<const uint8_t *>(buffer), static_cast<size_t>(file.gcount()));
+    }
 
     return ctx.finalize();
 }
