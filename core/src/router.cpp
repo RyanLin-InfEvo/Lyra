@@ -29,6 +29,7 @@
 #include "models/track.h"
 #include "services/audio_engine.h"
 #include "services/audio_scorer.h"
+#include "services/cas_maintenance_service.h"
 #include "services/configuration_service.h"
 #include "services/cover_art_service.h"
 #include "services/database_context.h"
@@ -199,6 +200,10 @@ Router::Router(const std::string &db_path) {
         *m_track_repo,
         *m_audio_repo,
         *m_asset_repo);
+    m_cas_maintenance_service = std::make_unique<CasMaintenanceService>(
+        *m_db_context,
+        m_storage_root,
+        db_path);
 
     init_handlers();
 }
@@ -333,6 +338,12 @@ void Router::init_handlers() {
     m_handlers["text.get"] = [this](const json &p) { return handleTextGet(p); };
     m_handlers["text.get_entity_texts"] = [this](const json &p) { return handleTextGetEntityTexts(p); };
     m_handlers["text.unlink"] = [this](const json &p) { return handleTextUnlink(p); };
+
+    // CAS Maintenance endpoints
+    m_handlers["cas.stats"] = [this](const json &p) { return handleCasStats(p); };
+    m_handlers["cas.verify_all"] = [this](const json &p) { return handleCasVerifyAll(p); };
+    m_handlers["cas.prune_orphans"] = [this](const json &p) { return handleCasPruneOrphans(p); };
+    m_handlers["cas.clear_waveforms"] = [this](const json &p) { return handleCasClearWaveforms(p); };
 }
 
 
@@ -2564,6 +2575,94 @@ json Router::handleTextUnlink(const json &params) {
     json response = ApiResponse::success({{"entity_id", entity_id}, {"text_hash", text_hash}});
     response["message"] = "Unlink Text success.";
     return response;
+}
+
+// --- CAS Maintenance Handlers ---
+
+json Router::handleCasStats(const json &params) {
+    if (auto err = JsonValidator::validate(params, {}); err) {
+        return *err;
+    }
+    if (!m_cas_maintenance_service) {
+        return ApiResponse::error({ErrorType::DatabaseError, "CAS maintenance service not available."});
+    }
+    auto res = m_cas_maintenance_service->get_stats();
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+    return ApiResponse::success(CasMaintenanceService::to_json(res.value()));
+}
+
+json Router::handleCasVerifyAll(const json &params) {
+    if (auto err = JsonValidator::validate(params, {}); err) {
+        return *err;
+    }
+    if (!m_cas_maintenance_service) {
+        return ApiResponse::error({ErrorType::DatabaseError, "CAS maintenance service not available."});
+    }
+    auto res = m_cas_maintenance_service->verify_all();
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+    return ApiResponse::success(CasMaintenanceService::to_json(res.value()));
+}
+
+json Router::handleCasPruneOrphans(const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"dry_run", Type::Boolean, false},
+                                                    {"file_hashes", Type::Array, false}});
+        err) {
+        return *err;
+    }
+    if (params.contains("dry_run") && params["dry_run"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'dry_run' must be a boolean, not null."});
+    }
+    if (params.contains("file_hashes") && params["file_hashes"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'file_hashes' must be an array, not null."});
+    }
+    if (!m_cas_maintenance_service) {
+        return ApiResponse::error({ErrorType::DatabaseError, "CAS maintenance service not available."});
+    }
+
+    const bool dry_run = JsonHelper::get_safe<bool>(params, "dry_run", false);
+
+    std::optional<std::vector<std::string>> file_hashes;
+    if (const json *hashes_val = JsonHelper::find_value(params, "file_hashes")) {
+        std::vector<std::string> parsed_hashes;
+        parsed_hashes.reserve(hashes_val->size());
+        for (const auto &elem : *hashes_val) {
+            if (!elem.is_string()) {
+                return ApiResponse::error({ErrorType::InvalidValue,
+                                           "All elements in 'file_hashes' must be non-empty strings."});
+            }
+            const std::string &h = elem.get_ref<const std::string &>();
+            if (h.empty() || !utils::is_valid_utf8(h) || utils::contains_control_chars(h, false)) {
+                return ApiResponse::error({ErrorType::InvalidValue,
+                                           "All elements in 'file_hashes' must be non-empty valid single-line strings."});
+            }
+            parsed_hashes.push_back(h);
+        }
+        file_hashes = std::move(parsed_hashes);
+    }
+
+    auto res = m_cas_maintenance_service->prune_orphans(dry_run, file_hashes);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+    return ApiResponse::success(CasMaintenanceService::to_json(res.value()));
+}
+
+json Router::handleCasClearWaveforms(const json &params) {
+    if (auto err = JsonValidator::validate(params, {}); err) {
+        return *err;
+    }
+    if (!m_cas_maintenance_service) {
+        return ApiResponse::error({ErrorType::DatabaseError, "CAS maintenance service not available."});
+    }
+    auto res = m_cas_maintenance_service->clear_waveforms();
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+    return ApiResponse::success(CasMaintenanceService::to_json(res.value()));
 }
 
 json Router::route(const json &request) {
