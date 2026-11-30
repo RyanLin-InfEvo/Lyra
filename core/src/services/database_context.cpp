@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "database_context.h"
+#include <sqlite3.h>
 #include <unordered_map>
 
 namespace lyra {
@@ -456,6 +457,18 @@ void SqliteDatabaseContext::init_schema() {
 std::unique_ptr<ITransaction> SqliteDatabaseContext::begin_transaction() {
     int &depth = tl_depths[m_db_path];
     return std::make_unique<SqliteTransaction>(get_db(), depth);
+}
+
+bool SqliteDatabaseContext::is_in_transaction() const {
+    if (auto depth_it = tl_depths.find(m_db_path);
+        depth_it != tl_depths.end() && depth_it->second > 0) {
+        return true;
+    }
+    if (auto conn_it = tl_conns.find(m_db_path);
+        conn_it != tl_conns.end() && conn_it->second != nullptr) {
+        return sqlite3_get_autocommit(conn_it->second->getHandle()) == 0;
+    }
+    return false;
 }
 
 } // namespace lyra

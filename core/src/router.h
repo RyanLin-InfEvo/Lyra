@@ -48,6 +48,7 @@ class PlaybackService;
 class ConfigurationService;
 class TextService;
 class CasMaintenanceService;
+class DatabaseMaintenanceService;
 struct CoverResolutionResult;
 
 class Router {
@@ -172,6 +173,13 @@ class Router {
     json handleCasPruneOrphans(const json &p);
     json handleCasClearWaveforms(const json &p);
 
+    // Database Maintenance & Explorer Handlers
+    json handleDbStats(const json &p);
+    json handleDbBrowseTable(const json &p);
+    json handleDbCheckpoint(const json &p);
+    json handleDbVacuum(const json &p);
+    json handleDbIntegrityCheck(const json &p);
+
     // Dependencies
     std::string m_storage_root;
     std::unique_ptr<IDatabaseContext> m_db_context;
@@ -204,6 +212,7 @@ class Router {
     std::unique_ptr<CoverArtService> m_cover_art_service;
     std::unique_ptr<PlaybackService> m_playback_service;
     std::unique_ptr<CasMaintenanceService> m_cas_maintenance_service;
+    std::unique_ptr<DatabaseMaintenanceService> m_db_maintenance_service;
 
     // Handler Mapping
     using Handler = std::function<json(const json &)>;

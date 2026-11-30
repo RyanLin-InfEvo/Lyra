@@ -79,6 +79,7 @@ set(CPP
     src/services/audio_scorer.cpp
     src/services/playback_service.cpp
     src/services/cas_maintenance_service.cpp
+    src/services/database_maintenance_service.cpp
 )
 
 add_library(lyra_core SHARED ${CPP})
@@ -196,4 +197,8 @@ if(BUILD_TESTING)
     add_executable(cas_maintenance_service_test tests/cas_maintenance_service_test.cpp)
     target_link_libraries(cas_maintenance_service_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt SQLiteCpp)
     target_include_directories(cas_maintenance_service_test PRIVATE include src)
+
+    add_executable(database_maintenance_service_test tests/database_maintenance_service_test.cpp)
+    target_link_libraries(database_maintenance_service_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt SQLiteCpp)
+    target_include_directories(database_maintenance_service_test PRIVATE include src)
 endif()

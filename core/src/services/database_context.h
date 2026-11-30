@@ -51,6 +51,11 @@ class IDatabaseContext {
     virtual SQLite::Database &get_db() = 0;
 
     /**
+     * @brief Returns true if the current thread has an active transaction on this database.
+     */
+    virtual bool is_in_transaction() const = 0;
+
+    /**
      * @brief Executes an action within a transaction.
      * Automatically commits if the action succeeds (or if tl::expected has_value()),
      * and rolls back if an exception is thrown or error returned.
@@ -83,6 +88,7 @@ class SqliteDatabaseContext : public IDatabaseContext {
 
     std::unique_ptr<ITransaction> begin_transaction() override;
     SQLite::Database &get_db() override;
+    bool is_in_transaction() const override;
 
   private:
     std::string m_db_path;
