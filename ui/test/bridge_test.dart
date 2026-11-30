@@ -4,6 +4,33 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/main.dart';
+
+class _SpyBridge extends MockLyraBridge {
+  int initCallCount = 0;
+  String? lastStorageRoot;
+  bool? lastForceMock;
+  bool? lastEnableMockFallback;
+
+  @override
+  Future<void> initialize({
+    String? storageRoot,
+    String? dynamicLibraryPath,
+    bool enableMockFallback = true,
+    bool forceMock = false,
+  }) async {
+    initCallCount++;
+    lastStorageRoot = storageRoot;
+    lastForceMock = forceMock;
+    lastEnableMockFallback = enableMockFallback;
+    await super.initialize(
+      storageRoot: storageRoot,
+      dynamicLibraryPath: dynamicLibraryPath,
+      enableMockFallback: enableMockFallback,
+      forceMock: forceMock,
+    );
+  }
+}
 
 void main() {
   group('MockLyraBridge', () {
@@ -93,6 +120,103 @@ void main() {
       );
       expect(bridge.initialize(), throwsA(isA<LyraBridgeException>()));
     });
+
+    test('events broadcast stream delivers simulated mock events', () async {
+      final receivedA = <Map<String, dynamic>>[];
+      final receivedB = <Map<String, dynamic>>[];
+      final subA = bridge.events.listen(receivedA.add);
+      final subB = bridge.events.listen(receivedB.add);
+
+      bridge.emitMockEvent({
+        'event': 'audio_state_changed',
+        'data': {'state': 'PLAYING'},
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      expect(receivedA, hasLength(1));
+      expect(receivedB, hasLength(1));
+      expect(receivedA.first['event'], equals('audio_state_changed'));
+      expect(receivedB.first['data']['state'], equals('PLAYING'));
+
+      await subA.cancel();
+      await subB.cancel();
+    });
+
+    test(
+      'repeated initialize and dispose are idempotent and close events',
+      () async {
+        await bridge.initialize();
+        await bridge.initialize(forceMock: true);
+        expect(bridge.isInitialized, isTrue);
+
+        final doneFuture = expectLater(bridge.events, emitsDone);
+        await bridge.dispose();
+        await bridge.dispose();
+        await doneFuture;
+
+        // Emitting after dispose must not throw
+        expect(
+          () => bridge.emitMockEvent({'event': 'ignored'}),
+          returnsNormally,
+        );
+      },
+    );
+  });
+
+  group('Main Bootstrap & Mock Mode Switch', () {
+    test('shouldUseMockMode evaluates kIsWeb || kForceMock correctly', () {
+      expect(kForceMock, isFalse);
+      expect(shouldUseMockMode(isWeb: true, forceMock: false), isTrue);
+      expect(shouldUseMockMode(isWeb: false, forceMock: true), isTrue);
+      expect(shouldUseMockMode(isWeb: true, forceMock: true), isTrue);
+      expect(shouldUseMockMode(isWeb: false, forceMock: false), isFalse);
+    });
+
+    test(
+      'initializeLyraBridge uses forceMock when useMockMode is true',
+      () async {
+        final spy = _SpyBridge();
+        var resolverCalled = false;
+
+        await initializeLyraBridge(
+          bridge: spy,
+          useMockMode: true,
+          storageRootResolver: () async {
+            resolverCalled = true;
+            return '/should/not/be/called';
+          },
+        );
+
+        expect(spy.initCallCount, equals(1));
+        expect(spy.lastForceMock, isTrue);
+        expect(spy.lastStorageRoot, isNull);
+        expect(resolverCalled, isFalse);
+        expect(spy.isInitialized, isTrue);
+
+        await spy.dispose();
+      },
+    );
+
+    test(
+      'initializeLyraBridge resolves storageRoot and preserves mock fallback when native mode',
+      () async {
+        final spy = _SpyBridge();
+
+        await initializeLyraBridge(
+          bridge: spy,
+          useMockMode: false,
+          storageRootResolver: () async => '/tmp/lyra-test-storage',
+        );
+
+        expect(spy.initCallCount, equals(1));
+        expect(spy.lastForceMock, isFalse);
+        expect(spy.lastStorageRoot, equals('/tmp/lyra-test-storage'));
+        expect(spy.lastEnableMockFallback, isTrue);
+        expect(spy.isInitialized, isTrue);
+
+        await spy.dispose();
+      },
+    );
   });
 
   group('LyraBridge Singleton & Factory', () {

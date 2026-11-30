@@ -14,6 +14,8 @@ class MockLyraBridge implements LyraBridge {
   bool _initialized = false;
   bool _disposed = false;
 
+  final StreamController<Map<String, dynamic>> _eventController =
+      StreamController<Map<String, dynamic>>.broadcast();
   final Map<String, MockCommandHandler> _mockHandlers = {};
   String _mockAudioOutputDeviceId = 'default';
   EngineConfig _mockEngineConfig = EngineConfig.defaults();
@@ -27,6 +29,21 @@ class MockLyraBridge implements LyraBridge {
 
   @override
   bool get isInitialized => _initialized && !_disposed;
+
+  /// Whether this bridge has been disposed.
+  bool get isDisposed => _disposed;
+
+  @override
+  Stream<Map<String, dynamic>> get events => _eventController.stream;
+
+  /// Broadcasts a simulated backend event to listeners of [events].
+  ///
+  /// Safely ignored if the bridge has already been disposed.
+  void emitMockEvent(Map<String, dynamic> event) {
+    if (!_disposed && !_eventController.isClosed) {
+      _eventController.add(event);
+    }
+  }
 
   @override
   Future<void> initialize({
@@ -72,6 +89,10 @@ class MockLyraBridge implements LyraBridge {
       await initialize(enableMockFallback: true);
     }
 
+    if (_disposed) {
+      throw const LyraBridgeException('Bridge has been disposed.');
+    }
+
     final command =
         requestPayload['command']?.toString() ??
         requestPayload['action']?.toString() ??
@@ -111,6 +132,12 @@ class MockLyraBridge implements LyraBridge {
   ) async {
     // Delay slightly to simulate asynchronous isolate execution
     await Future<void>.delayed(const Duration(milliseconds: 1));
+
+    if (isDisposed) {
+      throw const LyraBridgeException(
+        'Bridge disposed while request was pending.',
+      );
+    }
 
     if (_mockHandlers.containsKey(action)) {
       final handler = _mockHandlers[action]!;
@@ -1046,7 +1073,11 @@ class MockLyraBridge implements LyraBridge {
 
   @override
   Future<void> dispose() async {
+    if (_disposed) return;
     _disposed = true;
     _initialized = false;
+    if (!_eventController.isClosed) {
+      await _eventController.close();
+    }
   }
 }

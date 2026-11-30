@@ -16,6 +16,7 @@ import wave
 from base_test_case import BaseLyraTestCase
 
 EVENT_CALLBACK_TYPE = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_void_p)
+OWNED_EVENT_CALLBACK_TYPE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
 
 class TestAudioEngine(BaseLyraTestCase):
     @classmethod
@@ -23,6 +24,8 @@ class TestAudioEngine(BaseLyraTestCase):
         super().setUpClass()
         cls.lib.lyra_register_event_callback.argtypes = [EVENT_CALLBACK_TYPE, ctypes.c_void_p]
         cls.lib.lyra_register_event_callback.restype = None
+        cls.lib.lyra_register_owned_event_callback.argtypes = [OWNED_EVENT_CALLBACK_TYPE, ctypes.c_void_p]
+        cls.lib.lyra_register_owned_event_callback.restype = None
 
         cls.sample_wav_path = os.path.abspath(os.path.join(cls.test_db_dir, "sample.wav"))
         cls._create_sample_wav(cls.sample_wav_path, duration_sec=3)
@@ -205,6 +208,230 @@ class TestAudioEngine(BaseLyraTestCase):
         finally:
             self.lib.lyra_register_event_callback(EVENT_CALLBACK_TYPE(), None)
             self._c_callback = None
+
+    def test_owned_audio_event_callback_transfers_string_ownership(self):
+        owned_events = []
+        borrowed_events = []
+        raw_pointers = []
+        observed_user_data = []
+        sentinel_ud = 0x1234
+
+        def py_owned_callback(json_event_ptr, user_data_ptr):
+            observed_user_data.append(user_data_ptr)
+            if json_event_ptr:
+                raw_pointers.append(json_event_ptr)
+
+        def py_borrowed_callback(json_event_ptr, user_data_ptr):
+            if json_event_ptr:
+                borrowed_events.append(json.loads(json_event_ptr.decode("utf-8")))
+
+        self._owned_c_callback = OWNED_EVENT_CALLBACK_TYPE(py_owned_callback)
+        self._borrowed_c_callback = EVENT_CALLBACK_TYPE(py_borrowed_callback)
+        self.lib.lyra_register_owned_event_callback(
+            self._owned_c_callback, ctypes.c_void_p(sentinel_ud)
+        )
+        self.lib.lyra_register_event_callback(self._borrowed_c_callback, None)
+
+        try:
+            # 1. Both borrowed and owned callbacks coexist and receive events
+            res = self.dispatch("audio.set_volume", {"volume": 0.42})
+            self.assertResponseCode(res, 200)
+
+            self.assertGreater(len(raw_pointers), 0, "Should receive owned event pointer")
+            self.assertGreater(len(borrowed_events), 0, "Should receive borrowed event")
+            self.assertTrue(
+                all(ud == sentinel_ud for ud in observed_user_data),
+                f"Expected user_data={sentinel_ud:#x}, got {observed_user_data}",
+            )
+
+            while raw_pointers:
+                ptr = raw_pointers.pop(0)
+                try:
+                    event_str = ctypes.cast(ptr, ctypes.c_char_p).value.decode("utf-8")
+                    owned_events.append(json.loads(event_str))
+                finally:
+                    self.lib.lyra_free_string(ptr)
+
+            self.assertTrue(
+                any(ev.get("event") == "audio_volume_changed" for ev in owned_events),
+                f"Expected audio_volume_changed event, got: {owned_events}",
+            )
+
+            # 2. Unregistering borrowed callback leaves owned callback active
+            borrowed_before = len(borrowed_events)
+            self.lib.lyra_register_event_callback(EVENT_CALLBACK_TYPE(), None)
+            res2 = self.dispatch("audio.set_volume", {"volume": 0.55})
+            self.assertResponseCode(res2, 200)
+            self.assertEqual(len(borrowed_events), borrowed_before)
+            self.assertGreater(len(raw_pointers), 0, "Owned callback must remain active")
+
+            while raw_pointers:
+                ptr = raw_pointers.pop(0)
+                self.lib.lyra_free_string(ptr)
+
+            # 3. Unregistering owned callback stops subsequent delivery
+            self.lib.lyra_register_owned_event_callback(OWNED_EVENT_CALLBACK_TYPE(), None)
+            res3 = self.dispatch("audio.set_volume", {"volume": 0.65})
+            self.assertResponseCode(res3, 200)
+            self.assertEqual(
+                len(raw_pointers), 0, "Unregistered owned callback must not receive events"
+            )
+        finally:
+            self.lib.lyra_register_owned_event_callback(OWNED_EVENT_CALLBACK_TYPE(), None)
+            self.lib.lyra_register_event_callback(EVENT_CALLBACK_TYPE(), None)
+            while raw_pointers:
+                self.lib.lyra_free_string(raw_pointers.pop())
+            self._owned_c_callback = None
+            self._borrowed_c_callback = None
+
+    def test_concurrent_owned_callback_unregister_barrier(self):
+        """
+        Verify unregistering owned_cb waits for in-flight dispatches so zero
+        invocations occur after lyra_register_owned_event_callback(NULL, NULL) returns.
+        """
+        unregistered = threading.Event()
+        post_unregister_calls = []
+
+        def slow_owned_cb(json_event_ptr, user_data_ptr):
+            try:
+                if unregistered.is_set():
+                    post_unregister_calls.append(1)
+                time.sleep(0.015)
+                if unregistered.is_set():
+                    post_unregister_calls.append(2)
+            finally:
+                if json_event_ptr:
+                    self.lib.lyra_free_string(json_event_ptr)
+
+        c_cb = OWNED_EVENT_CALLBACK_TYPE(slow_owned_cb)
+        stop_emit = threading.Event()
+
+        def emitter():
+            i = 0
+            while not stop_emit.is_set():
+                self.dispatch("audio.set_volume", {"volume": 0.1 + 0.05 * (i % 10)})
+                i += 1
+
+        emit_thread = threading.Thread(target=emitter)
+        emit_thread.start()
+        try:
+            for _ in range(5):
+                unregistered.clear()
+                self.lib.lyra_register_owned_event_callback(c_cb, None)
+                time.sleep(0.02)
+                self.lib.lyra_register_owned_event_callback(OWNED_EVENT_CALLBACK_TYPE(), None)
+                unregistered.set()
+                time.sleep(0.025)
+            self.assertEqual(
+                post_unregister_calls,
+                [],
+                f"Callback executed after unregister returned: {post_unregister_calls}",
+            )
+        finally:
+            stop_emit.set()
+            emit_thread.join()
+            self.lib.lyra_register_owned_event_callback(OWNED_EVENT_CALLBACK_TYPE(), None)
+
+    def test_borrowed_callback_can_unregister_owned_callback_without_deadlock(self):
+        """
+        When both borrowed and owned callbacks are registered, unregistering
+        owned_cb from inside borrowed_cb must not deadlock and must prevent
+        owned_cb from firing for that event.
+        """
+        owned_fired = []
+        borrowed_fired = []
+
+        def owned_cb(json_event_ptr, user_data_ptr):
+            owned_fired.append(1)
+            if json_event_ptr:
+                self.lib.lyra_free_string(json_event_ptr)
+
+        def borrowed_cb(json_event_ptr, user_data_ptr):
+            borrowed_fired.append(1)
+            self.lib.lyra_register_owned_event_callback(OWNED_EVENT_CALLBACK_TYPE(), None)
+
+        c_owned = OWNED_EVENT_CALLBACK_TYPE(owned_cb)
+        c_borrowed = EVENT_CALLBACK_TYPE(borrowed_cb)
+
+        self.lib.lyra_register_owned_event_callback(c_owned, None)
+        self.lib.lyra_register_event_callback(c_borrowed, None)
+
+        result_holder = []
+
+        def run_dispatch():
+            result_holder.append(self.dispatch("audio.set_volume", {"volume": 0.33}))
+
+        worker = threading.Thread(target=run_dispatch, daemon=True)
+        worker.start()
+        worker.join(timeout=2.0)
+
+        try:
+            self.assertFalse(
+                worker.is_alive(),
+                "Deadlock detected when borrowed_cb unregistered owned_cb",
+            )
+            self.assertEqual(len(result_holder), 1)
+            self.assertResponseCode(result_holder[0], 200)
+            self.assertGreater(len(borrowed_fired), 0)
+            self.assertEqual(
+                owned_fired,
+                [],
+                "owned_cb should not fire after borrowed_cb unregistered it",
+            )
+        finally:
+            if not worker.is_alive():
+                self.lib.lyra_register_event_callback(EVENT_CALLBACK_TYPE(), None)
+                self.lib.lyra_register_owned_event_callback(OWNED_EVENT_CALLBACK_TYPE(), None)
+
+    def test_same_callback_different_user_data_drains_old_context(self):
+        """
+        Re-registering the same callback function pointer with a new user_data
+        must drain in-flight invocations carrying the old user_data before returning.
+        """
+        old_ctx = 0x1111
+        new_ctx = 0x2222
+        swapped_to_new = threading.Event()
+        stale_ud_after_swap = []
+
+        def slow_cb(json_event_ptr, user_data_ptr):
+            try:
+                if swapped_to_new.is_set() and user_data_ptr == old_ctx:
+                    stale_ud_after_swap.append(1)
+                time.sleep(0.015)
+                if swapped_to_new.is_set() and user_data_ptr == old_ctx:
+                    stale_ud_after_swap.append(2)
+            finally:
+                if json_event_ptr:
+                    self.lib.lyra_free_string(json_event_ptr)
+
+        c_cb = OWNED_EVENT_CALLBACK_TYPE(slow_cb)
+        stop_emit = threading.Event()
+
+        def emitter():
+            i = 0
+            while not stop_emit.is_set():
+                self.dispatch("audio.set_volume", {"volume": 0.1 + 0.05 * (i % 10)})
+                i += 1
+
+        emit_thread = threading.Thread(target=emitter)
+        emit_thread.start()
+        try:
+            for _ in range(5):
+                swapped_to_new.clear()
+                self.lib.lyra_register_owned_event_callback(c_cb, ctypes.c_void_p(old_ctx))
+                time.sleep(0.02)
+                self.lib.lyra_register_owned_event_callback(c_cb, ctypes.c_void_p(new_ctx))
+                swapped_to_new.set()
+                time.sleep(0.025)
+            self.assertEqual(
+                stale_ud_after_swap,
+                [],
+                f"In-flight callback observed old user_data after swap returned: {stale_ud_after_swap}",
+            )
+        finally:
+            stop_emit.set()
+            emit_thread.join()
+            self.lib.lyra_register_owned_event_callback(OWNED_EVENT_CALLBACK_TYPE(), None)
 
     def test_replay_after_eof(self):
         """

@@ -92,3 +92,83 @@ Future<void> migrateLinuxPreferences({Directory? dataHomeDir}) async {
     );
   }
 }
+
+/// Pure platform-path resolver for Lyra storage root without filesystem side effects.
+///
+/// - Linux: `<linuxDataHomePath>/lyra`
+/// - macOS: `$HOME/Library/Application Support/lyra`
+/// - Windows: `%APPDATA%\lyra` (falls back to `%LOCALAPPDATA%\lyra` if `APPDATA` is unset or empty)
+String? resolveStorageRootPath({
+  required String operatingSystem,
+  required Map<String, String> environment,
+  String? linuxDataHomePath,
+}) {
+  if (operatingSystem == 'linux') {
+    if (linuxDataHomePath != null && linuxDataHomePath.isNotEmpty) {
+      return p.join(linuxDataHomePath, 'lyra');
+    }
+    return null;
+  } else if (operatingSystem == 'macos') {
+    final home = environment['HOME'];
+    if (home != null && home.isNotEmpty) {
+      return p.join(home, 'Library', 'Application Support', 'lyra');
+    }
+    return null;
+  } else if (operatingSystem == 'windows') {
+    final rawAppData = environment['APPDATA'];
+    final appData = (rawAppData != null && rawAppData.isNotEmpty)
+        ? rawAppData
+        : environment['LOCALAPPDATA'];
+    if (appData != null && appData.isNotEmpty) {
+      return p.join(appData, 'lyra');
+    }
+    return null;
+  }
+  return null;
+}
+
+/// Resolves and ensures the platform-specific Lyra storage root directory exists.
+///
+/// - Linux: `$XDG_DATA_HOME/lyra` (defaults to `~/.local/share/lyra`).
+/// - macOS: `$HOME/Library/Application Support/lyra`.
+/// - Windows: `%APPDATA%\lyra` (or `%LOCALAPPDATA%\lyra`).
+///
+/// An optional [dataHomeDir] can be supplied in tests to override the Linux XDG base directory.
+Future<String?> resolveLyraStorageRoot({
+  Directory? dataHomeDir,
+  Map<String, String>? environment,
+}) async {
+  try {
+    final env = environment ?? Platform.environment;
+    final linuxDataHome = Platform.isLinux
+        ? (dataHomeDir ?? xdg.dataHome).path
+        : null;
+    String? storagePath = resolveStorageRootPath(
+      operatingSystem: Platform.operatingSystem,
+      environment: env,
+      linuxDataHomePath: linuxDataHome,
+    );
+
+    if (storagePath == null || storagePath.isEmpty) {
+      try {
+        storagePath = await PathProviderPlatform.instance
+            .getApplicationSupportPath();
+      } catch (_) {
+        storagePath = null;
+      }
+    }
+
+    if (storagePath == null || storagePath.isEmpty) {
+      return null;
+    }
+
+    final dir = Directory(storagePath);
+    if (!dir.existsSync()) {
+      await dir.create(recursive: true);
+    }
+    return dir.path;
+  } catch (e, stack) {
+    debugPrint('[Lyra] Failed to resolve storage root: $e\n$stack');
+    return null;
+  }
+}

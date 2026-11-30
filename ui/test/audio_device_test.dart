@@ -73,6 +73,9 @@ class FakeAudioBridge implements LyraBridge {
   }
 
   @override
+  Stream<Map<String, dynamic>> get events => const Stream.empty();
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

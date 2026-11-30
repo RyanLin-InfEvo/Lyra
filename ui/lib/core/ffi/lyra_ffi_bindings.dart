@@ -7,13 +7,27 @@ import 'package:ffi/ffi.dart';
 
 /// Low-level C Native Function Signatures
 typedef LyraInitNative = Int32 Function(Pointer<Utf8> storageRoot);
+typedef LyraDeinitNative = Int32 Function();
 typedef LyraDispatchNative = Pointer<Utf8> Function(Pointer<Utf8> jsonRequest);
 typedef LyraFreeStringNative = Void Function(Pointer<Utf8> str);
+typedef LyraEventCallbackNative =
+    Void Function(Pointer<Utf8> jsonEvent, Pointer<Void> userData);
+typedef LyraRegisterEventCallbackNative =
+    Void Function(
+      Pointer<NativeFunction<LyraEventCallbackNative>> callback,
+      Pointer<Void> userData,
+    );
 
 /// Low-level Dart Function Signatures
 typedef LyraInitDart = int Function(Pointer<Utf8> storageRoot);
+typedef LyraDeinitDart = int Function();
 typedef LyraDispatchDart = Pointer<Utf8> Function(Pointer<Utf8> jsonRequest);
 typedef LyraFreeStringDart = void Function(Pointer<Utf8> str);
+typedef LyraRegisterEventCallbackDart =
+    void Function(
+      Pointer<NativeFunction<LyraEventCallbackNative>> callback,
+      Pointer<Void> userData,
+    );
 
 /// Exception thrown on FFI loading or invocation errors.
 class LyraFfiException implements Exception {
@@ -33,8 +47,11 @@ class LyraFfiBindings {
   final DynamicLibrary dynamicLibrary;
 
   late final LyraInitDart _lyraInit;
+  late final LyraDeinitDart _lyraDeinit;
   late final LyraDispatchDart _lyraDispatch;
   late final LyraFreeStringDart _lyraFreeString;
+  late final LyraRegisterEventCallbackDart _lyraRegisterEventCallback;
+  late final LyraRegisterEventCallbackDart _lyraRegisterOwnedEventCallback;
 
   /// Creates a bindings wrapper over an already opened [DynamicLibrary].
   LyraFfiBindings(this.dynamicLibrary) {
@@ -173,6 +190,14 @@ class LyraFfiBindings {
     }
 
     try {
+      _lyraDeinit = dynamicLibrary
+          .lookup<NativeFunction<LyraDeinitNative>>('lyra_deinit')
+          .asFunction<LyraDeinitDart>();
+    } catch (e) {
+      throw LyraFfiException('Failed to lookup symbol "lyra_deinit"', e);
+    }
+
+    try {
       try {
         _lyraDispatch = dynamicLibrary
             .lookup<NativeFunction<LyraDispatchNative>>('lyra_dispatch')
@@ -196,6 +221,32 @@ class LyraFfiBindings {
     } catch (e) {
       throw LyraFfiException('Failed to lookup symbol "lyra_free_string"', e);
     }
+
+    try {
+      _lyraRegisterEventCallback = dynamicLibrary
+          .lookup<NativeFunction<LyraRegisterEventCallbackNative>>(
+            'lyra_register_event_callback',
+          )
+          .asFunction<LyraRegisterEventCallbackDart>();
+    } catch (e) {
+      throw LyraFfiException(
+        'Failed to lookup symbol "lyra_register_event_callback"',
+        e,
+      );
+    }
+
+    try {
+      _lyraRegisterOwnedEventCallback = dynamicLibrary
+          .lookup<NativeFunction<LyraRegisterEventCallbackNative>>(
+            'lyra_register_owned_event_callback',
+          )
+          .asFunction<LyraRegisterEventCallbackDart>();
+    } catch (e) {
+      throw LyraFfiException(
+        'Failed to lookup symbol "lyra_register_owned_event_callback"',
+        e,
+      );
+    }
   }
 
   /// Initialize database context at [storageRoot].
@@ -208,6 +259,39 @@ class LyraFfiBindings {
     } finally {
       calloc.free(nativePath);
     }
+  }
+
+  /// Deinitialize Lyra core, tearing down router and releasing subsystem resources.
+  ///
+  /// Returns 0 on success, or non-zero on failure.
+  int deinit() => _lyraDeinit();
+
+  /// Register a synchronous event callback (borrowed `const char*` pointer).
+  void registerEventCallback(
+    Pointer<NativeFunction<LyraEventCallbackNative>> callback, {
+    Pointer<Void>? userData,
+  }) {
+    _lyraRegisterEventCallback(callback, userData ?? nullptr);
+  }
+
+  /// Unregister the synchronous event callback.
+  void unregisterEventCallback() {
+    _lyraRegisterEventCallback(nullptr, nullptr);
+  }
+
+  /// Register an owned-string event callback for asynchronous FFI listeners
+  /// (e.g. `NativeCallable.listener`). The callback receives a heap-allocated
+  /// UTF-8 C string that MUST be freed via [freeString].
+  void registerOwnedEventCallback(
+    Pointer<NativeFunction<LyraEventCallbackNative>> callback, {
+    Pointer<Void>? userData,
+  }) {
+    _lyraRegisterOwnedEventCallback(callback, userData ?? nullptr);
+  }
+
+  /// Unregister the owned-string event callback.
+  void unregisterOwnedEventCallback() {
+    _lyraRegisterOwnedEventCallback(nullptr, nullptr);
   }
 
   /// Dispatch raw JSON request payload and return JSON string response.

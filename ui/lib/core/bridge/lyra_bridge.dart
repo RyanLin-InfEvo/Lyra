@@ -35,10 +35,22 @@ abstract class LyraBridge {
     _instance = bridge;
   }
 
-  /// Resets the shared singleton instance.
+  /// Resets the shared singleton instance synchronously (fire-and-forget dispose).
   static void resetInstance() {
     _instance?.dispose();
     _instance = null;
+  }
+
+  /// Awaits disposal of the current shared singleton instance before resetting it.
+  ///
+  /// Prefer this over [resetInstance] when re-initializing a native bridge so
+  /// `lyra_deinit()` completes before a new `lyra_init()` begins.
+  static Future<void> resetInstanceAsync() async {
+    final current = _instance;
+    _instance = null;
+    if (current != null) {
+      await current.dispose();
+    }
   }
 
   /// Whether the bridge is currently operating in mock fallback mode.
@@ -46,6 +58,9 @@ abstract class LyraBridge {
 
   /// Whether the bridge has been initialized and is ready to process requests.
   bool get isInitialized;
+
+  /// Broadcast stream of JSON events pushed asynchronously from the backend.
+  Stream<Map<String, dynamic>> get events;
 
   /// Initializes the bridge with optional [storageRoot] and [dynamicLibraryPath].
   Future<void> initialize({

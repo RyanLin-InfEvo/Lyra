@@ -182,5 +182,53 @@ void main() {
       expect(storeLinux.pathProvider, equals(linuxProvider));
       expect(asyncStoreLinux.pathProvider, equals(linuxProvider));
     });
+
+    test(
+      'resolveLyraStorageRoot resolves and creates <dataHome>/lyra directory',
+      () async {
+        final expectedPath = p.join(tempDir.path, 'lyra');
+        expect(Directory(expectedPath).existsSync(), isFalse);
+
+        final resolved = await resolveLyraStorageRoot(dataHomeDir: tempDir);
+        expect(resolved, equals(expectedPath));
+        expect(Directory(expectedPath).existsSync(), isTrue);
+
+        // Second call reuses existing directory cleanly
+        final resolvedAgain = await resolveLyraStorageRoot(
+          dataHomeDir: tempDir,
+        );
+        expect(resolvedAgain, equals(expectedPath));
+      },
+    );
+
+    test(
+      'resolveStorageRootPath handles Windows empty APPDATA fallback to LOCALAPPDATA and macOS HOME',
+      () {
+        expect(
+          resolveStorageRootPath(
+            operatingSystem: 'windows',
+            environment: {'APPDATA': '', 'LOCALAPPDATA': r'C:\Users\u\Local'},
+          ),
+          equals(p.join(r'C:\Users\u\Local', 'lyra')),
+        );
+        expect(
+          resolveStorageRootPath(
+            operatingSystem: 'windows',
+            environment: {
+              'APPDATA': r'C:\Users\u\Roaming',
+              'LOCALAPPDATA': r'C:\Users\u\Local',
+            },
+          ),
+          equals(p.join(r'C:\Users\u\Roaming', 'lyra')),
+        );
+        expect(
+          resolveStorageRootPath(
+            operatingSystem: 'macos',
+            environment: {'HOME': '/Users/u'},
+          ),
+          equals(p.join('/Users/u', 'Library', 'Application Support', 'lyra')),
+        );
+      },
+    );
   });
 }

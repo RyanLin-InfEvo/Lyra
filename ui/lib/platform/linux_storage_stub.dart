@@ -21,3 +21,16 @@ Future<void> migrateLinuxPreferences({dynamic dataHomeDir}) async {}
 
 /// Stub preference synchronizer for non-IO platforms.
 void configureLinuxSharedPreferences(PathProviderPlatform provider) {}
+
+/// Stub platform-path resolver for non-IO platforms (e.g. Web).
+String? resolveStorageRootPath({
+  required String operatingSystem,
+  required Map<String, String> environment,
+  String? linuxDataHomePath,
+}) => null;
+
+/// Stub storage root resolver for non-IO platforms (e.g. Web).
+Future<String?> resolveLyraStorageRoot({
+  dynamic dataHomeDir,
+  Map<String, String>? environment,
+}) async => null;
