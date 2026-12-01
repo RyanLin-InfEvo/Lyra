@@ -28,24 +28,24 @@ void main() {
 
     test('listWorks retrieves mock work entities', () async {
       final works = await repo.listWorks(offset: 0, limit: 10);
-      expect(works, isNotEmpty);
+      expect(works.length, equals(6));
       expect(works.first.id, equals('wrk-001'));
-      expect(works.first.title, contains('Symphony No. 5'));
-      expect(works.first.compositionStartYear, equals(1804));
-      expect(works.first.compositionEndYear, equals(1808));
+      expect(works.first.title, contains('Symphony No. 9'));
+      expect(works.first.compositionStartYear, equals(1822));
+      expect(works.first.compositionEndYear, equals(1824));
     });
 
     test('getWork retrieves single work by id', () async {
-      final work = await repo.getWork('wrk-002');
-      expect(work.id, equals('wrk-002'));
+      final work = await repo.getWork('wrk-003');
+      expect(work.id, equals('wrk-003'));
       expect(work.title, equals('Hotel California'));
       expect(work.compositionStartYear, equals(1976));
     });
 
     test('getWorksByTitle queries works by matching title', () async {
-      final works = await repo.getWorksByTitle('Symphony No. 5 in C minor');
+      final works = await repo.getWorksByTitle('Symphony No. 9');
       expect(works, isNotEmpty);
-      expect(works.first.title, contains('Symphony No. 5'));
+      expect(works.first.title, contains('Symphony No. 9'));
     });
 
     test(
@@ -124,6 +124,8 @@ void main() {
     test('updateTrack sends updated track fields', () async {
       const updatedTrack = Track(
         id: 'trk-001',
+        pcmHash:
+            '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
         title: 'Hotel California (2024 Remaster)',
       );
       final updated = await repo.updateTrack(updatedTrack);
@@ -135,7 +137,7 @@ void main() {
       final imported = await repo.importTrack('/music/lossless/Track01.flac');
       expect(imported.id, startsWith('trk-imported-'));
       expect(imported.title, equals('Track01'));
-      expect(imported.pcmHash, startsWith('mock_pcm_'));
+      expect(imported.pcmHash.length, equals(64));
     });
   });
 
@@ -196,10 +198,10 @@ void main() {
     test('getAlbumCover retrieves ImageAsset for album cover', () async {
       final cover = await repo.getAlbumCover('alb-001');
       expect(cover, isNotNull);
-      expect(cover!.imageHash, equals('img-cover-alb-001'));
-      expect(cover.width, equals(1000));
-      expect(cover.height, equals(1000));
-      expect(cover.dominantColor, equals('#1E293B'));
+      expect(cover!.imageHash, equals('img-meta-001'));
+      expect(cover.width, equals(3000));
+      expect(cover.height, equals(3000));
+      expect(cover.dominantColor, equals('#1E3A8A'));
     });
   });
 
@@ -249,7 +251,7 @@ void main() {
     test('getArtistCover retrieves ImageAsset for artist avatar', () async {
       final cover = await repo.getArtistCover('art-001');
       expect(cover, isNotNull);
-      expect(cover!.imageHash, equals('img-art-art-001'));
+      expect(cover!.imageHash, equals('img-meta-005'));
       expect(cover.role, equals('artist_avatar'));
     });
   });
@@ -263,22 +265,25 @@ void main() {
 
     test('listPlaylists retrieves mock playlists', () async {
       final playlists = await repo.listPlaylists();
-      expect(playlists, isNotEmpty);
-      expect(playlists.first.title, equals('Audiophile Reference'));
-      expect(playlists.first.trackIds, containsAll(['trk-001', 'trk-002']));
+      expect(playlists.length, equals(3));
+      expect(playlists.first.title, equals('Audiophile Reference Master'));
+      expect(
+        playlists.first.trackIds,
+        containsAll(['trk-001', 'trk-002', 'trk-003', 'trk-006']),
+      );
     });
 
     test('getPlaylist retrieves playlist by id', () async {
       final playlist = await repo.getPlaylist('pl-001');
       expect(playlist.id, equals('pl-001'));
-      expect(playlist.title, equals('Audiophile Reference'));
-      expect(playlist.trackCount, equals(2));
+      expect(playlist.title, equals('Audiophile Reference Master'));
+      expect(playlist.trackCount, equals(4));
     });
 
     test('getPlaylistsByTitle queries playlists by title', () async {
       final playlists = await repo.getPlaylistsByTitle('Audiophile Reference');
       expect(playlists, isNotEmpty);
-      expect(playlists.first.title, equals('Audiophile Reference'));
+      expect(playlists.first.title, equals('Audiophile Reference Master'));
     });
 
     test('createPlaylist creates new playlist entity', () async {
@@ -301,25 +306,25 @@ void main() {
 
     test('addPlaylistTrack and removePlaylistTrack execute cleanly', () async {
       await expectLater(
-        repo.addPlaylistTrack('pl-001', 'trk-003', position: 2),
+        repo.addPlaylistTrack('pl-001', 'trk-004', position: 2),
         completes,
       );
       await expectLater(
-        repo.removePlaylistTrack('pl-001', 'trk-003'),
+        repo.removePlaylistTrack('pl-001', 'trk-004'),
         completes,
       );
     });
 
     test('getPlaylistTracks returns track IDs', () async {
       final tracks = await repo.getPlaylistTracks('pl-001');
-      expect(tracks, equals(['trk-001', 'trk-002']));
+      expect(tracks, equals(['trk-001', 'trk-002', 'trk-003', 'trk-006']));
     });
 
     test('getPlaylistCover retrieves ImageAsset for playlist', () async {
       final cover = await repo.getPlaylistCover('pl-001');
       expect(cover, isNotNull);
-      expect(cover!.imageHash, equals('img-pl-pl-001'));
-      expect(cover.width, equals(600));
+      expect(cover!.imageHash, equals('img-meta-002'));
+      expect(cover.width, equals(2400));
     });
   });
 
@@ -334,7 +339,7 @@ void main() {
       final assets = await repo.listAssets();
       expect(assets, isNotEmpty);
       expect(assets.first.mimeType, equals('audio/flac'));
-      expect(assets.first.fileSize, equals(45218900));
+      expect(assets.first.fileSize, equals(156824912));
       expect(assets.first.verified, isTrue);
     });
 
@@ -349,7 +354,7 @@ void main() {
     test('createAsset and updateAsset handle asset entities', () async {
       final newAsset = Asset(
         fileHash:
-            'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+            '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
         mimeType: 'audio/wav',
         assetType: 'audio',
         fileSize: 52000000,
@@ -359,7 +364,7 @@ void main() {
       expect(
         created.fileHash,
         equals(
-          'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+          '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
         ),
       );
 
@@ -367,20 +372,22 @@ void main() {
       expect(
         updated.fileHash,
         equals(
-          'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+          '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
         ),
       );
     });
 
     test('getResourcePath resolves track, audio, and file paths', () async {
+      const hash =
+          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069';
       final trackPath = await repo.getResourcePath('track', 'trk-001');
-      expect(trackPath, contains('/storage/cas/'));
+      expect(trackPath, contains('/mock/lyra/objects/'));
 
-      final audioPath = await repo.getResourcePath('audio', 'mock_pcm_hash');
-      expect(audioPath, contains('/storage/cas/'));
+      final audioPath = await repo.getResourcePath('audio', hash);
+      expect(audioPath, contains('/mock/lyra/objects/'));
 
-      final filePath = await repo.getResourcePath('file', 'mock_file_hash');
-      expect(filePath, contains('/storage/cas/'));
+      final filePath = await repo.getResourcePath('file', hash);
+      expect(filePath, contains('/mock/lyra/objects/'));
     });
   });
 
@@ -393,7 +400,7 @@ void main() {
 
     test('listAudio retrieves decoded audio stream entities', () async {
       final audios = await repo.listAudio();
-      expect(audios, isNotEmpty);
+      expect(audios.length, equals(11));
       expect(audios.first.sampleRate, equals(96000));
       expect(audios.first.bitDepth, equals(24));
       expect(audios.first.channels, equals(2));
@@ -405,7 +412,7 @@ void main() {
         '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
       );
       expect(audio.pcmHash, startsWith('7f83b165'));
-      expect(audio.qualityScore, equals(98));
+      expect(audio.qualityScore, equals(99));
       expect(audio.truePeak, equals(-0.5));
     });
 
@@ -434,9 +441,9 @@ void main() {
 
     test('listTags retrieves mock tags with filters', () async {
       final tags = await repo.listTags(category: 'quality');
-      expect(tags.length, greaterThanOrEqualTo(2));
-      expect(tags.first.name, equals('Audiophile Master'));
-      expect(tags.first.category, equals('quality'));
+      expect(tags.length, equals(3));
+      expect(tags.first.name, equals('Audiophile'));
+      expect(tags.every((t) => t.category == 'quality'), isTrue);
     });
 
     test('createTag registers new tag', () async {
@@ -455,7 +462,7 @@ void main() {
       await expectLater(
         repo.assignTag(
           entityId: 'trk-001',
-          tagId: 'tag-001',
+          tagId: 'tag-002',
           entityType: 'track',
         ),
         completes,
@@ -463,7 +470,7 @@ void main() {
       await expectLater(
         repo.removeTag(
           entityId: 'trk-001',
-          tagId: 'tag-001',
+          tagId: 'tag-002',
           entityType: 'track',
         ),
         completes,
@@ -476,7 +483,7 @@ void main() {
         entityType: 'track',
       );
       expect(entityTags, isNotEmpty);
-      expect(entityTags.first.name, equals('Audiophile Master'));
+      expect(entityTags.first.name, equals('Audiophile'));
     });
   });
 
@@ -493,14 +500,19 @@ void main() {
       );
       expect(source, isNotNull);
       expect(source!.sourceType, equals('cd_rip'));
-      expect(source.originalPath, equals('/media/cdrom/track01.wav'));
-      expect(source.note, contains('EAC AccurateRip'));
+      expect(
+        source.originalPath,
+        equals(
+          '/Volumes/MasterAudio/Eagles/HellFreezesOver/01_Hotel_California.flac',
+        ),
+      );
+      expect(source.note, contains('EAC Secure Mode'));
     });
 
     test('createSourceData registers source metadata', () async {
       final newSource = SourceData(
         id: 'src-new-001',
-        fileHash: 'hash-abc',
+        fileHash: 'img-hash-001',
         sourceType: 'vinyl_rip',
         originalPath: '/rips/album.flac',
         createdAt: DateTime(2026, 1, 1),

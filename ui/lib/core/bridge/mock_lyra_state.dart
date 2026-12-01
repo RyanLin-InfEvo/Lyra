@@ -1,0 +1,4588 @@
+// SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import 'dart:convert';
+import 'dart:math' as math;
+
+import '../../features/cas_pool/models/engine_config.dart';
+import 'mock_audio_player.dart';
+import 'mock_lyra_seed.dart';
+
+/// Stateful in-memory database and domain engine backing [MockLyraBridge].
+///
+/// Mirrors the Core C++ SQLite schema (all 20 tables), hydration joins,
+/// Single-Level Star Topology audio versioning, CAS maintenance, and
+/// Database Explorer contracts in pure Dart.
+class MockLyraState {
+  static const int maxTextContentBytes = 2 * 1024 * 1024;
+  static const int maxLanguageBytes = 64;
+  static const int maxDomainListLimit = 100;
+  static const int maxBrowseLimit = 1000;
+
+  late List<Map<String, dynamic>> _works;
+  late List<Map<String, dynamic>> _artists;
+  late List<Map<String, dynamic>> _albums;
+  late List<Map<String, dynamic>> _tracks;
+  late List<Map<String, dynamic>> _trackArtists;
+  late List<Map<String, dynamic>> _trackAlbums;
+  late List<Map<String, dynamic>> _playlists;
+  late Map<String, List<String>> _playlistTracks;
+  late List<Map<String, dynamic>> _tags;
+  late List<Map<String, String>> _entityTags;
+  late List<Map<String, dynamic>> _assets;
+  late List<Map<String, dynamic>> _audios;
+  late List<Map<String, String>> _audioAssets;
+  late List<Map<String, dynamic>> _images;
+  late List<Map<String, dynamic>> _entityImages;
+  late List<Map<String, dynamic>> _texts;
+  late List<Map<String, String>> _entityTexts;
+  late Map<String, String> _textContents;
+  late List<Map<String, dynamic>> _sourceData;
+  late Map<String, Map<String, dynamic>> _orphanInspections;
+  late List<Map<String, dynamic>> _diskUntracked;
+  late List<Map<String, dynamic>> _audioDevices;
+
+  int _idCounter = 100;
+  int _waveformCacheBytes = 142 * 1024 * 1024;
+  int _waveformCacheFiles = 11;
+
+  int _databaseSizeBytes = 40265318; // ~38.4 MB
+  int _walSizeBytes = 163840; // 160 KB (40 uncommitted 4KB pages)
+  int _walUncommittedPages = 40;
+  int _reclaimableSizeBytes = 2097152; // 2 MB freelist
+  String _integrityStatus = 'Unknown';
+  final int _pageSizeBytes = 4096;
+  final int _schemaVersion = 12;
+  final String _sqliteVersion = '3.45.1';
+  final String _journalMode = 'WAL';
+
+  String _audioOutputDeviceId = 'default';
+  double _audioVolume = 1.0;
+  String _configUpdatedAt = '2026-01-01T00:00:00.000Z';
+  EngineConfig _engineConfig = EngineConfig.defaults(
+    storageRoot: MockLyraSeed.mockStorageRoot,
+  );
+
+  MockLyraState() {
+    reset();
+  }
+
+  EngineConfig get engineConfig => _engineConfig;
+  String get audioOutputDeviceId => _audioOutputDeviceId;
+  double get audioVolume => _audioVolume;
+
+  /// Synchronizes volume from `audio.set_volume` into persisted engine config.
+  void setAudioVolume(double volume) {
+    _audioVolume = volume.clamp(0.0, 1.0).toDouble();
+    _configUpdatedAt = DateTime.now().toUtc().toIso8601String();
+  }
+
+  /// Restores the entire in-memory database to the clean initial Demo catalog.
+  void reset() {
+    _idCounter = 100;
+    _works = _cloneListOfMaps(MockLyraSeed.createInitialWorks());
+    _artists = _cloneListOfMaps(MockLyraSeed.createInitialArtists());
+    _albums = _cloneListOfMaps(MockLyraSeed.createInitialAlbums());
+    _tracks = _cloneListOfMaps(MockLyraSeed.createInitialTracks());
+    _trackArtists = _cloneListOfMaps(MockLyraSeed.createInitialTrackArtists());
+    _trackAlbums = _cloneListOfMaps(MockLyraSeed.createInitialTrackAlbums());
+    _playlists = _cloneListOfMaps(MockLyraSeed.createInitialPlaylists());
+    _playlistTracks = MockLyraSeed.createInitialPlaylistTracks().map(
+      (k, v) => MapEntry(k, List<String>.from(v)),
+    );
+    _tags = _cloneListOfMaps(MockLyraSeed.createInitialTags());
+    _entityTags = MockLyraSeed.createInitialEntityTags()
+        .map((e) => Map<String, String>.from(e))
+        .toList();
+    _assets = _cloneListOfMaps(MockLyraSeed.createInitialAssets());
+    _audios = _cloneListOfMaps(MockLyraSeed.createInitialAudios());
+    _audioAssets = MockLyraSeed.createInitialAudioAssets()
+        .map((e) => Map<String, String>.from(e))
+        .toList();
+    _images = _cloneListOfMaps(MockLyraSeed.createInitialImages());
+    _entityImages = _cloneListOfMaps(MockLyraSeed.createInitialEntityImages());
+    _sourceData = _cloneListOfMaps(MockLyraSeed.createInitialSourceData());
+    _orphanInspections = MockLyraSeed.createInitialOrphanInspections().map(
+      (k, v) => MapEntry(k, _cloneMap(v)),
+    );
+    _diskUntracked = _cloneListOfMaps(
+      MockLyraSeed.createInitialDiskUntrackedFiles(),
+    );
+    _audioDevices = _cloneListOfMaps(MockLyraSeed.createInitialAudioDevices());
+
+    _texts = [];
+    _entityTexts = [];
+    _textContents = {};
+    _seedInitialLyrics();
+
+    _waveformCacheBytes = 142 * 1024 * 1024;
+    _waveformCacheFiles = _audios.length;
+    _databaseSizeBytes = 40265318;
+    _walSizeBytes = 163840;
+    _walUncommittedPages = 40;
+    _reclaimableSizeBytes = 2097152;
+    _integrityStatus = 'Unknown';
+    _audioOutputDeviceId = 'default';
+    _audioVolume = 1.0;
+    _configUpdatedAt = '2026-01-01T00:00:00.000Z';
+    _engineConfig = EngineConfig.defaults(
+      storageRoot: MockLyraSeed.mockStorageRoot,
+    );
+  }
+
+  void _seedInitialLyrics() {
+    for (final track in _tracks) {
+      final trackId = track['id'] as String;
+      final title = (track['title'] as String?) ?? 'Untitled Track';
+      final artist = (track['artist_name'] as String?) ?? 'Unknown Artist';
+      final content = MockLyraSeed.sampleLyricsForTrack(title, artist);
+      final textHash = MockLyraSeed.deterministicHex64('lrc:$trackId:$content');
+      final fileHash = MockLyraSeed.deterministicHex64('file:$textHash');
+      final sizeBytes = utf8.encode(content).length;
+
+      _assets.add({
+        'file_hash': fileHash,
+        'mime_type': MockLyraSeed.mimeTypeForTextFormat('lrc'),
+        'asset_type': 'text',
+        'file_size': sizeBytes,
+        'created_at': '2026-01-15T10:35:00.000Z',
+        'verified': true,
+      });
+      _texts.add({
+        'text_hash': textHash,
+        'file_hash': fileHash,
+        'language': 'en',
+        'encoding': 'utf-8',
+        'format': 'lrc',
+      });
+      _textContents[textHash] = content;
+      _entityTexts.add({
+        'entity_id': trackId,
+        'text_hash': textHash,
+        'role': 'lyrics',
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Envelope & Typed Parameter Extraction Helpers (Zero Unchecked Casts)
+  // ---------------------------------------------------------------------------
+
+  static Map<String, dynamic> ok(
+    dynamic data, {
+    int code = 200,
+    String? message,
+  }) => {'code': code, 'status': 'success', 'data': data, 'message': ?message};
+
+  static Map<String, dynamic> err(int code, String errorType, String message) =>
+      {
+        'code': code,
+        'status': 'error',
+        'error': {'type': errorType, 'message': message},
+        'message': message,
+      };
+
+  String _nextId(String prefix) {
+    _idCounter += 1;
+    return '$prefix-${_idCounter.toString().padLeft(4, '0')}';
+  }
+
+  static bool _hasControlChars(String value) {
+    for (final unit in value.codeUnits) {
+      if (unit < 0x20 || unit == 0x7F) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Rejects C0 control chars (other than `\t`, `\n`, `\r`) and DEL / C1
+  /// controls (`0x7F..0x9F`), matching `TextService` content sanitization.
+  static bool _hasDisallowedMultilineControlChars(String value) {
+    for (final rune in value.runes) {
+      if ((rune < 0x20 && rune != 0x09 && rune != 0x0A && rune != 0x0D) ||
+          (rune >= 0x7F && rune <= 0x9F)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static ({String? value, Map<String, dynamic>? error}) _optString(
+    Map<String, dynamic> params,
+    String key, {
+    bool allowEmpty = true,
+  }) {
+    if (!params.containsKey(key) || params[key] == null) {
+      return (value: null, error: null);
+    }
+    final raw = params[key];
+    if (raw is! String) {
+      return (
+        value: null,
+        error: err(400, 'InvalidValue', "Parameter '$key' must be a string"),
+      );
+    }
+    if (!allowEmpty && raw.trim().isEmpty) {
+      return (
+        value: null,
+        error: err(
+          400,
+          'InvalidValue',
+          "Parameter '$key' must be a non-empty string",
+        ),
+      );
+    }
+    return (value: raw, error: null);
+  }
+
+  static ({int? value, Map<String, dynamic>? error}) _optInt(
+    Map<String, dynamic> params,
+    String key,
+  ) {
+    if (!params.containsKey(key) || params[key] == null) {
+      return (value: null, error: null);
+    }
+    final raw = params[key];
+    if (raw is! int) {
+      return (
+        value: null,
+        error: err(400, 'InvalidValue', "Parameter '$key' must be an integer"),
+      );
+    }
+    return (value: raw, error: null);
+  }
+
+  static ({double? value, Map<String, dynamic>? error}) _optDouble(
+    Map<String, dynamic> params,
+    String key,
+  ) {
+    if (!params.containsKey(key) || params[key] == null) {
+      return (value: null, error: null);
+    }
+    final raw = params[key];
+    if (raw is! num || !raw.isFinite) {
+      return (
+        value: null,
+        error: err(
+          400,
+          'InvalidValue',
+          "Parameter '$key' must be a finite number",
+        ),
+      );
+    }
+    return (value: raw.toDouble(), error: null);
+  }
+
+  static ({bool? value, Map<String, dynamic>? error}) _optBool(
+    Map<String, dynamic> params,
+    String key,
+  ) {
+    if (!params.containsKey(key) || params[key] == null) {
+      return (value: null, error: null);
+    }
+    final raw = params[key];
+    if (raw is! bool) {
+      return (
+        value: null,
+        error: err(400, 'InvalidValue', "Parameter '$key' must be a boolean"),
+      );
+    }
+    return (value: raw, error: null);
+  }
+
+  static ({String? value, Map<String, dynamic>? error}) _reqString(
+    Map<String, dynamic> params,
+    String key,
+  ) {
+    if (!params.containsKey(key) || params[key] == null) {
+      return (
+        value: null,
+        error: err(
+          400,
+          'MissingParameter',
+          "Missing required parameter '$key'",
+        ),
+      );
+    }
+    final raw = params[key];
+    if (raw is! String) {
+      return (
+        value: null,
+        error: err(400, 'InvalidValue', "Parameter '$key' must be a string"),
+      );
+    }
+    if (raw.trim().isEmpty) {
+      return (
+        value: null,
+        error: err(
+          400,
+          'MissingParameter',
+          "Missing required parameter '$key'",
+        ),
+      );
+    }
+    return (value: raw.trim(), error: null);
+  }
+
+  static Map<String, dynamic>? _validatePagination(
+    Map<String, dynamic> params, {
+    int defaultLimit = 20,
+    int maxLimit = maxDomainListLimit,
+  }) {
+    if (params.containsKey('offset')) {
+      final raw = params['offset'];
+      if (raw == null || raw is! int) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'offset' must be an integer",
+        );
+      }
+      if (raw < 0) {
+        return err(400, 'OutOfRange', "Parameter 'offset' must be >= 0");
+      }
+    }
+    if (params.containsKey('limit')) {
+      final raw = params['limit'];
+      if (raw == null || raw is! int) {
+        return err(400, 'InvalidValue', "Parameter 'limit' must be an integer");
+      }
+      if (raw < 1 || raw > maxLimit) {
+        return err(
+          400,
+          'OutOfRange',
+          "Parameter 'limit' must be between 1 and $maxLimit",
+        );
+      }
+    }
+    if (params.containsKey('search') && params['search'] != null) {
+      final raw = params['search'];
+      if (raw is! String || _hasControlChars(raw)) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'search' must be a single-line string",
+        );
+      }
+    }
+    return null;
+  }
+
+  static ({int offset, int limit, String? search}) _extractPagination(
+    Map<String, dynamic> params, {
+    int defaultLimit = 20,
+  }) {
+    final offset = (params['offset'] as int?) ?? 0;
+    final limit = (params['limit'] as int?) ?? defaultLimit;
+    final rawSearch = params['search'] as String?;
+    final trimmed = rawSearch?.trim();
+    return (
+      offset: offset,
+      limit: limit,
+      search: (trimmed != null && trimmed.isNotEmpty) ? trimmed : null,
+    );
+  }
+
+  static Map<String, dynamic> _paginate(
+    List<Map<String, dynamic>> allItems,
+    int offset,
+    int limit,
+  ) {
+    final total = allItems.length;
+    final start = offset.clamp(0, total);
+    final end = math.min(start + limit, total);
+    final slice = start < end
+        ? allItems.sublist(start, end).map(_cloneMap).toList()
+        : <Map<String, dynamic>>[];
+    return {'items': slice, 'total': total, 'offset': offset, 'limit': limit};
+  }
+
+  /// Resolves entity type across all 6 polymorphic `Entity` subtypes.
+  String? _entityTypeOf(String entityId) {
+    if (_tracks.any((t) => t['id'] == entityId)) return 'track';
+    if (_artists.any((a) => a['id'] == entityId)) return 'artist';
+    if (_albums.any((a) => a['id'] == entityId)) return 'album';
+    if (_works.any((w) => w['id'] == entityId)) return 'work';
+    if (_playlists.any((p) => p['id'] == entityId)) return 'playlist';
+    if (_tags.any((t) => t['id'] == entityId)) return 'tag';
+    return null;
+  }
+
+  /// Resolves non-tag content entity type (`entity_type != 'tag'`), matching
+  /// Core's tag/text attachment rules.
+  String? _contentEntityTypeOf(String entityId) {
+    final t = _entityTypeOf(entityId);
+    return (t == null || t == 'tag') ? null : t;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Hydration Helpers
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> _hydrateTrack(
+    Map<String, dynamic> rawTrack, {
+    String? anchorAlbumId,
+    int? anchorTrackNumber,
+  }) {
+    final track = _cloneMap(rawTrack);
+    final trackId = track['id'] as String;
+    final pcmHash = (track['pcm_hash'] as String?) ?? '';
+    final workId = track['work_id'] as String?;
+
+    String? workTitle;
+    if (workId != null && workId.isNotEmpty) {
+      final work = _findById(_works, workId);
+      if (work != null) {
+        workTitle = work['title'] as String?;
+      }
+    }
+
+    String? artistName = track['artist_name'] as String?;
+    final artistLinks =
+        _trackArtists.where((l) => l['track_id'] == trackId).toList()..sort(
+          (a, b) => ((a['position'] as int?) ?? 0).compareTo(
+            (b['position'] as int?) ?? 0,
+          ),
+        );
+    if (artistLinks.isNotEmpty) {
+      final primaryArtist = _findById(
+        _artists,
+        artistLinks.first['artist_id'] as String,
+      );
+      if (primaryArtist != null) {
+        if (artistName == null ||
+            artistName.isEmpty ||
+            !artistName.contains('&')) {
+          artistName = primaryArtist['name'] as String?;
+        }
+      }
+    }
+
+    String? albumTitle = track['album_title'] as String?;
+    int? trackNumber = track['track_number'] as int?;
+    if (anchorAlbumId != null) {
+      final album = _findById(_albums, anchorAlbumId);
+      if (album != null) {
+        albumTitle = album['title'] as String?;
+      }
+      if (anchorTrackNumber != null) {
+        trackNumber = anchorTrackNumber;
+      }
+    } else {
+      final albumLinks = _trackAlbums.where((l) => l['track_id'] == trackId);
+      if (albumLinks.isNotEmpty) {
+        final firstLink = albumLinks.first;
+        final album = _findById(_albums, firstLink['album_id'] as String);
+        if (album != null) {
+          albumTitle = album['title'] as String?;
+        }
+        trackNumber = (firstLink['position'] as int?) ?? trackNumber;
+      }
+    }
+
+    String? format = track['format'] as String?;
+    int? sampleRate = track['sample_rate'] as int?;
+    int? bitDepth = track['bit_depth'] as int?;
+    final audio = _findAudio(pcmHash);
+    if (audio != null) {
+      sampleRate = audio['sample_rate'] as int?;
+      bitDepth = audio['bit_depth'] as int?;
+      final audioAssetList = _assetsForAudio(pcmHash);
+      if (audioAssetList.isNotEmpty) {
+        final mime = (audioAssetList.first['mime_type'] as String?) ?? '';
+        format = MockLyraSeed.formatLabelForMime(mime);
+      }
+    }
+
+    return {
+      'id': track['id'],
+      'pcm_hash': pcmHash,
+      'work_id': workId,
+      'title': track['title'],
+      'recording_year': track['recording_year'],
+      'recording_month': track['recording_month'],
+      'recording_day': track['recording_day'],
+      'recording_location': track['recording_location'],
+      'duration': track['duration'],
+      'isrc': track['isrc'],
+      'musicbrainz_id': track['musicbrainz_id'],
+      'ytm_id': track['ytm_id'],
+      'spotify_id': track['spotify_id'],
+      'artist_name': artistName,
+      'album_title': albumTitle,
+      'work_title': workTitle,
+      'format': format,
+      'sample_rate': sampleRate,
+      'bit_depth': bitDepth,
+      'track_number': trackNumber,
+      if (track['iswc'] != null) 'iswc': track['iswc'],
+      if (track['genre'] != null) 'genre': track['genre'],
+      if (track['disc_number'] != null) 'disc_number': track['disc_number'],
+      'verified': track['verified'] ?? true,
+    };
+  }
+
+  Map<String, dynamic> _hydrateAudio(Map<String, dynamic> rawAudio) {
+    final audio = _cloneMap(rawAudio);
+    final pcmHash = audio['pcm_hash'] as String;
+    audio['assets'] = _assetsForAudio(pcmHash).map(_cloneMap).toList();
+    return audio;
+  }
+
+  Map<String, dynamic> _hydratePlaylist(Map<String, dynamic> rawPlaylist) {
+    final playlist = _cloneMap(rawPlaylist);
+    final id = playlist['id'] as String;
+    playlist['track_ids'] = List<String>.from(_playlistTracks[id] ?? const []);
+    return playlist;
+  }
+
+  List<Map<String, dynamic>> _assetsForAudio(String pcmHash) {
+    final hashes = _audioAssets
+        .where((l) => l['pcm_hash'] == pcmHash)
+        .map((l) => l['file_hash']!)
+        .toSet();
+    return _assets.where((a) => hashes.contains(a['file_hash'])).toList();
+  }
+
+  Map<String, dynamic>? _findById(List<Map<String, dynamic>> list, String id) {
+    for (final item in list) {
+      if (item['id'] == id) return item;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _findAudio(String pcmHash) {
+    for (final item in _audios) {
+      if (item['pcm_hash'] == pcmHash) return item;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _findAsset(String fileHash) {
+    for (final item in _assets) {
+      if (item['file_hash'] == fileHash) return item;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _findImage(String imageHash) {
+    for (final item in _images) {
+      if (item['image_hash'] == imageHash || item['file_hash'] == imageHash) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Works
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> listWorks(Map<String, dynamic> params) {
+    final errRes = _validatePagination(params);
+    if (errRes != null) return errRes;
+    final p = _extractPagination(params);
+
+    var filtered = _works;
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      filtered = _works.where((w) {
+        return ((w['title'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((w['iswc'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((w['composer'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((w['musicbrainz_id'] as String?) ?? '').toLowerCase().contains(q);
+      }).toList();
+    }
+    return ok(_paginate(filtered, p.offset, p.limit));
+  }
+
+  Map<String, dynamic> getWork(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final work = _findById(_works, idRes.value!);
+    if (work == null) {
+      return err(404, 'WorkNotFound', 'Work not found: ${idRes.value}');
+    }
+    return ok(_cloneMap(work));
+  }
+
+  Map<String, dynamic> getWorksByTitle(Map<String, dynamic> params) {
+    final titleRes = _reqString(params, 'title');
+    if (titleRes.error != null) return titleRes.error!;
+    final q = titleRes.value!.toLowerCase();
+    final matches = _works
+        .where((w) => ((w['title'] as String?) ?? '').toLowerCase().contains(q))
+        .map(_cloneMap)
+        .toList();
+    return ok(matches);
+  }
+
+  Map<String, dynamic>? _validateWorkYears(int? startYear, int? endYear) {
+    if (startYear != null && (startYear < 1 || startYear > 3000)) {
+      return err(400, 'OutOfRange', 'composition_start_year must be 1..3000');
+    }
+    if (endYear != null && (endYear < 1 || endYear > 3000)) {
+      return err(400, 'OutOfRange', 'composition_end_year must be 1..3000');
+    }
+    if (startYear != null && endYear != null && startYear > endYear) {
+      return err(
+        400,
+        'OutOfRange',
+        'composition_start_year cannot exceed composition_end_year',
+      );
+    }
+    return null;
+  }
+
+  Map<String, dynamic> createWork(Map<String, dynamic> params) {
+    final titleRes = _reqString(params, 'title');
+    if (titleRes.error != null) return titleRes.error!;
+    final idOpt = _optString(params, 'id');
+    if (idOpt.error != null) return idOpt.error!;
+    final startOpt = _optInt(params, 'composition_start_year');
+    if (startOpt.error != null) return startOpt.error!;
+    final endOpt = _optInt(params, 'composition_end_year');
+    if (endOpt.error != null) return endOpt.error!;
+    final dateTextOpt = _optString(params, 'composition_date_text');
+    if (dateTextOpt.error != null) return dateTextOpt.error!;
+    final iswcOpt = _optString(params, 'iswc');
+    if (iswcOpt.error != null) return iswcOpt.error!;
+    final mbOpt = _optString(params, 'musicbrainz_id');
+    if (mbOpt.error != null) return mbOpt.error!;
+    final composerOpt = _optString(params, 'composer');
+    if (composerOpt.error != null) return composerOpt.error!;
+    final lyricistOpt = _optString(params, 'lyricist');
+    if (lyricistOpt.error != null) return lyricistOpt.error!;
+    final movementOpt = _optString(params, 'movement');
+    if (movementOpt.error != null) return movementOpt.error!;
+
+    final yearErr = _validateWorkYears(startOpt.value, endOpt.value);
+    if (yearErr != null) return yearErr;
+
+    final iswc = iswcOpt.value;
+    if (iswc != null &&
+        iswc.isNotEmpty &&
+        _works.any((w) => w['iswc'] == iswc)) {
+      return err(409, 'Conflict', 'Duplicate ISWC: $iswc');
+    }
+
+    final id = (idOpt.value != null && idOpt.value!.isNotEmpty)
+        ? idOpt.value!
+        : _nextId('wrk');
+    final record = <String, dynamic>{
+      'id': id,
+      'title': titleRes.value!,
+      'composition_start_year': startOpt.value,
+      'composition_end_year': endOpt.value,
+      'composition_date_text': dateTextOpt.value,
+      'iswc': iswc,
+      'musicbrainz_id': mbOpt.value,
+      if (composerOpt.value != null) 'composer': composerOpt.value,
+      if (lyricistOpt.value != null) 'lyricist': lyricistOpt.value,
+      if (movementOpt.value != null) 'movement': movementOpt.value,
+    };
+    _works.add(record);
+    return ok(_cloneMap(record), code: 201, message: 'Create Work success.');
+  }
+
+  Map<String, dynamic> updateWork(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final work = _findById(_works, idRes.value!);
+    if (work == null) {
+      return err(404, 'WorkNotFound', 'Work not found: ${idRes.value}');
+    }
+
+    final titleOpt = _optString(params, 'title', allowEmpty: false);
+    if (titleOpt.error != null) return titleOpt.error!;
+    final startOpt = _optInt(params, 'composition_start_year');
+    if (startOpt.error != null) return startOpt.error!;
+    final endOpt = _optInt(params, 'composition_end_year');
+    if (endOpt.error != null) return endOpt.error!;
+    final dateTextOpt = _optString(params, 'composition_date_text');
+    if (dateTextOpt.error != null) return dateTextOpt.error!;
+    final iswcOpt = _optString(params, 'iswc');
+    if (iswcOpt.error != null) return iswcOpt.error!;
+    final mbOpt = _optString(params, 'musicbrainz_id');
+    if (mbOpt.error != null) return mbOpt.error!;
+    final composerOpt = _optString(params, 'composer');
+    if (composerOpt.error != null) return composerOpt.error!;
+    final lyricistOpt = _optString(params, 'lyricist');
+    if (lyricistOpt.error != null) return lyricistOpt.error!;
+    final movementOpt = _optString(params, 'movement');
+    if (movementOpt.error != null) return movementOpt.error!;
+
+    final effectiveStart =
+        (params.containsKey('composition_start_year') &&
+            params['composition_start_year'] != null)
+        ? startOpt.value
+        : work['composition_start_year'] as int?;
+    final effectiveEnd =
+        (params.containsKey('composition_end_year') &&
+            params['composition_end_year'] != null)
+        ? endOpt.value
+        : work['composition_end_year'] as int?;
+    final yearErr = _validateWorkYears(effectiveStart, effectiveEnd);
+    if (yearErr != null) return yearErr;
+
+    if (params.containsKey('iswc') &&
+        iswcOpt.value != null &&
+        iswcOpt.value!.isNotEmpty) {
+      final dup = _works.any(
+        (w) => w['id'] != work['id'] && w['iswc'] == iswcOpt.value,
+      );
+      if (dup) {
+        return err(409, 'Conflict', 'Duplicate ISWC: ${iswcOpt.value}');
+      }
+    }
+
+    const editableKeys = [
+      'title',
+      'composition_start_year',
+      'composition_end_year',
+      'composition_date_text',
+      'iswc',
+      'musicbrainz_id',
+      'composer',
+      'lyricist',
+      'movement',
+    ];
+    bool updated = false;
+    for (final k in editableKeys) {
+      if (params.containsKey(k) && params[k] != null) {
+        work[k] = params[k];
+        updated = true;
+      }
+    }
+    if (!updated) {
+      return err(400, 'InvalidValue', 'No update fields provided');
+    }
+    return ok(_cloneMap(work), message: 'Update Work success.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Tracks
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> listTracks(Map<String, dynamic> params) {
+    final errRes = _validatePagination(params);
+    if (errRes != null) return errRes;
+    final p = _extractPagination(params);
+
+    var hydrated = _tracks.map(_hydrateTrack).toList();
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      hydrated = hydrated.where((t) {
+        return ((t['title'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((t['artist_name'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((t['album_title'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((t['format'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((t['pcm_hash'] as String?) ?? '').toLowerCase().contains(q);
+      }).toList();
+    }
+    return ok(_paginate(hydrated, p.offset, p.limit));
+  }
+
+  Map<String, dynamic> getTrack(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final track = _findById(_tracks, idRes.value!);
+    if (track == null) {
+      return err(404, 'TrackNotFound', 'Track not found: ${idRes.value}');
+    }
+    return ok(_hydrateTrack(track));
+  }
+
+  Map<String, dynamic> getTracksByTitle(Map<String, dynamic> params) {
+    final titleRes = _reqString(params, 'title');
+    if (titleRes.error != null) return titleRes.error!;
+    final q = titleRes.value!.toLowerCase();
+    final matches = _tracks
+        .where((t) => ((t['title'] as String?) ?? '').toLowerCase().contains(q))
+        .map(_hydrateTrack)
+        .toList();
+    return ok(matches);
+  }
+
+  Map<String, dynamic>? _validateTrackFields(Map<String, dynamic> params) {
+    for (final key in [
+      'id',
+      'work_id',
+      'title',
+      'recording_location',
+      'isrc',
+      'iswc',
+      'musicbrainz_id',
+      'ytm_id',
+      'spotify_id',
+      'artist_name',
+      'album_title',
+      'format',
+      'genre',
+    ]) {
+      final r = _optString(params, key);
+      if (r.error != null) return r.error;
+    }
+    for (final key in [
+      'recording_year',
+      'recording_month',
+      'recording_day',
+      'duration',
+      'duration_ms',
+      'sample_rate',
+      'bit_depth',
+      'track_number',
+      'disc_number',
+    ]) {
+      final r = _optInt(params, key);
+      if (r.error != null) return r.error;
+    }
+    final ver = _optBool(params, 'verified');
+    if (ver.error != null) return ver.error;
+
+    final year = params['recording_year'] as int?;
+    if (year != null && (year < 1 || year > 3000)) {
+      return err(400, 'OutOfRange', 'recording_year must be 1..3000');
+    }
+    final month = params['recording_month'] as int?;
+    if (month != null && (month < 1 || month > 12)) {
+      return err(400, 'OutOfRange', 'recording_month must be 1..12');
+    }
+    final day = params['recording_day'] as int?;
+    if (day != null && (day < 1 || day > 31)) {
+      return err(400, 'OutOfRange', 'recording_day must be 1..31');
+    }
+    return null;
+  }
+
+  Map<String, dynamic> createTrack(Map<String, dynamic> params) {
+    final pcmRes = _reqString(params, 'pcm_hash');
+    if (pcmRes.error != null) return pcmRes.error!;
+    final fieldErr = _validateTrackFields(params);
+    if (fieldErr != null) return fieldErr;
+
+    final idOpt = params['id'] as String?;
+    final id = (idOpt != null && idOpt.isNotEmpty) ? idOpt : _nextId('trk');
+    final record = <String, dynamic>{
+      'id': id,
+      'pcm_hash': pcmRes.value!,
+      'work_id': params['work_id'],
+      'title': params['title'] ?? 'Untitled Track',
+      'recording_year': params['recording_year'],
+      'recording_month': params['recording_month'],
+      'recording_day': params['recording_day'],
+      'recording_location': params['recording_location'],
+      'duration': params['duration'] ?? params['duration_ms'],
+      'isrc': params['isrc'],
+      'iswc': params['iswc'],
+      'musicbrainz_id': params['musicbrainz_id'],
+      'ytm_id': params['ytm_id'],
+      'spotify_id': params['spotify_id'],
+      'artist_name': params['artist_name'],
+      'album_title': params['album_title'],
+      'format': params['format'],
+      'sample_rate': params['sample_rate'],
+      'bit_depth': params['bit_depth'],
+      'track_number': params['track_number'],
+      'disc_number': params['disc_number'],
+      'genre': params['genre'],
+      'verified': params['verified'] ?? true,
+    };
+    _tracks.add(record);
+    return ok(
+      _hydrateTrack(record),
+      code: 201,
+      message: 'Create Track success.',
+    );
+  }
+
+  Map<String, dynamic> updateTrack(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    if (params.containsKey('pcm_hash')) {
+      final pcmOpt = _optString(params, 'pcm_hash', allowEmpty: false);
+      if (pcmOpt.error != null) return pcmOpt.error!;
+    }
+    final fieldErr = _validateTrackFields(params);
+    if (fieldErr != null) return fieldErr;
+
+    final track = _findById(_tracks, idRes.value!);
+    if (track == null) {
+      return err(404, 'TrackNotFound', 'Track not found: ${idRes.value}');
+    }
+    const editableKeys = [
+      'pcm_hash',
+      'work_id',
+      'title',
+      'recording_year',
+      'recording_month',
+      'recording_day',
+      'recording_location',
+      'duration',
+      'isrc',
+      'iswc',
+      'musicbrainz_id',
+      'ytm_id',
+      'spotify_id',
+      'artist_name',
+      'album_title',
+      'format',
+      'sample_rate',
+      'bit_depth',
+      'track_number',
+      'disc_number',
+      'genre',
+      'verified',
+    ];
+    bool updated = false;
+    for (final k in editableKeys) {
+      if (params.containsKey(k) && params[k] != null) {
+        track[k] = params[k];
+        updated = true;
+      }
+    }
+    if (params.containsKey('duration_ms') &&
+        params['duration_ms'] != null &&
+        (!params.containsKey('duration') || params['duration'] == null)) {
+      track['duration'] = params['duration_ms'];
+      updated = true;
+    }
+    if (!updated) {
+      return err(400, 'InvalidValue', 'No update fields provided');
+    }
+    if (params.containsKey('pcm_hash') && params['pcm_hash'] != null) {
+      final audio = _findAudio(track['pcm_hash'] as String? ?? '');
+      if (audio != null) {
+        track.remove('format');
+        track.remove('sample_rate');
+        track.remove('bit_depth');
+      }
+    }
+    return ok(_hydrateTrack(track), message: 'Update Track success.');
+  }
+
+  Map<String, dynamic> importTrack(Map<String, dynamic> params) {
+    final pathRes = _reqString(params, 'source_path');
+    if (pathRes.error != null) return pathRes.error!;
+
+    final importLyricsOpt = _optBool(params, 'import_embedded_lyrics');
+    if (importLyricsOpt.error != null) return importLyricsOpt.error!;
+    if (params.containsKey('import_embedded_lyrics') &&
+        params['import_embedded_lyrics'] == null) {
+      return err(
+        400,
+        'InvalidValue',
+        "Parameter 'import_embedded_lyrics' must be a boolean",
+      );
+    }
+
+    final titleOpt = _optString(params, 'title');
+    if (titleOpt.error != null) return titleOpt.error!;
+    final artistOpt = _optString(params, 'artist');
+    if (artistOpt.error != null) return artistOpt.error!;
+    final albumOpt = _optString(params, 'album');
+    if (albumOpt.error != null) return albumOpt.error!;
+    final formatOpt = _optString(params, 'format');
+    if (formatOpt.error != null) return formatOpt.error!;
+    final pcmOpt = _optString(params, 'pcm_hash');
+    if (pcmOpt.error != null) return pcmOpt.error!;
+    final sourceTypeOpt = _optString(params, 'source_type');
+    if (sourceTypeOpt.error != null) return sourceTypeOpt.error!;
+    final noteOpt = _optString(params, 'note');
+    if (noteOpt.error != null) return noteOpt.error!;
+    final sampleRateOpt = _optInt(params, 'sample_rate');
+    if (sampleRateOpt.error != null) return sampleRateOpt.error!;
+    final bitDepthOpt = _optInt(params, 'bit_depth');
+    if (bitDepthOpt.error != null) return bitDepthOpt.error!;
+
+    final importLyrics = importLyricsOpt.value ?? true;
+    final trimmedPath = pathRes.value!;
+    final fileName = trimmedPath.split(RegExp(r'[/\\]')).last;
+    final extMatch = RegExp(r'\.([a-zA-Z0-9]+)$').firstMatch(fileName);
+    final ext = (extMatch?.group(1) ?? 'flac').toLowerCase();
+    final title = (titleOpt.value != null && titleOpt.value!.trim().isNotEmpty)
+        ? titleOpt.value!.trim()
+        : fileName.replaceAll(RegExp(r'\.[a-zA-Z0-9]+$'), '');
+    final artistName =
+        (artistOpt.value != null && artistOpt.value!.trim().isNotEmpty)
+        ? artistOpt.value!.trim()
+        : 'Imported Artist';
+    final albumTitle =
+        (albumOpt.value != null && albumOpt.value!.trim().isNotEmpty)
+        ? albumOpt.value!.trim()
+        : 'Imported Releases';
+    final sampleRate = sampleRateOpt.value ?? 44100;
+    final bitDepth = bitDepthOpt.value ?? 16;
+    final format =
+        (formatOpt.value != null && formatOpt.value!.trim().isNotEmpty)
+        ? formatOpt.value!.trim().toUpperCase()
+        : ext.toUpperCase();
+    final mimeType = _mimeForExtension(ext);
+
+    final trackId = _nextId('trk-imported');
+    final pcmHash = (pcmOpt.value != null && pcmOpt.value!.trim().isNotEmpty)
+        ? pcmOpt.value!.trim()
+        : MockLyraSeed.deterministicHex64('pcm:$trackId:$trimmedPath');
+    final fileHash = MockLyraSeed.deterministicHex64(
+      'file:$trackId:$trimmedPath',
+    );
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    var artist = _artists
+        .where(
+          (a) =>
+              (a['name'] as String).toLowerCase() == artistName.toLowerCase(),
+        )
+        .firstOrNull;
+    if (artist == null) {
+      artist = {
+        'id': _nextId('art'),
+        'name': artistName,
+        'role': 'main',
+        'musicbrainz_id': null,
+        'spotify_id': null,
+        'ytm_id': null,
+        'created_at': nowIso,
+      };
+      _artists.add(artist);
+    }
+
+    var album = _albums
+        .where(
+          (a) =>
+              (a['title'] as String).toLowerCase() == albumTitle.toLowerCase(),
+        )
+        .firstOrNull;
+    if (album == null) {
+      album = {
+        'id': _nextId('alb'),
+        'title': albumTitle,
+        'artist_name': artistName,
+        'release_year': DateTime.now().year,
+        'release_month': null,
+        'release_day': null,
+        'total_tracks': 1,
+        'cover_art_hash': null,
+        'cover_color': '#334155',
+        'format': format,
+        'created_at': nowIso,
+      };
+      _albums.add(album);
+    }
+
+    if (_findAsset(fileHash) == null) {
+      _assets.add({
+        'file_hash': fileHash,
+        'mime_type': mimeType,
+        'asset_type': 'audio',
+        'file_size': 64250000,
+        'created_at': nowIso,
+        'verified': true,
+      });
+    }
+    if (_findAudio(pcmHash) == null) {
+      _audios.add({
+        'pcm_hash': pcmHash,
+        'parent_hash': '',
+        'quality_score': bitDepth >= 24 ? 96 : 88,
+        'bit_depth': bitDepth,
+        'sample_rate': sampleRate,
+        'channels': 2,
+        'duration': 258.0,
+        'integrated_loudness': -14.0,
+        'true_peak': -0.5,
+      });
+    }
+    if (!_audioAssets.any(
+      (l) => l['pcm_hash'] == pcmHash && l['file_hash'] == fileHash,
+    )) {
+      _audioAssets.add({'pcm_hash': pcmHash, 'file_hash': fileHash});
+    }
+    _sourceData.add({
+      'id': _nextId('src'),
+      'file_hash': fileHash,
+      'source_type': sourceTypeOpt.value ?? 'local_import',
+      'original_path': trimmedPath,
+      'created_at': nowIso,
+      'note': noteOpt.value ?? '',
+    });
+
+    final trackRecord = <String, dynamic>{
+      'id': trackId,
+      'pcm_hash': pcmHash,
+      'work_id': null,
+      'title': title,
+      'recording_year': DateTime.now().year,
+      'recording_month': null,
+      'recording_day': null,
+      'recording_location': null,
+      'duration': 258000,
+      'isrc': null,
+      'musicbrainz_id': null,
+      'ytm_id': null,
+      'spotify_id': null,
+      'artist_name': artistName,
+      'album_title': albumTitle,
+      'track_number': 1,
+      'disc_number': 1,
+      'verified': true,
+    };
+    _tracks.insert(0, trackRecord);
+    _trackArtists.add({
+      'track_id': trackId,
+      'artist_id': artist['id'],
+      'role': 'main',
+      'position': 0,
+    });
+    _trackAlbums.add({
+      'track_id': trackId,
+      'album_id': album['id'],
+      'position': 1,
+    });
+
+    final importedTexts = <Map<String, dynamic>>[];
+    if (importLyrics) {
+      final lyricsContent = MockLyraSeed.sampleLyricsForTrack(
+        title,
+        artistName,
+      );
+      final saveRes = saveText({
+        'entity_id': trackId,
+        'role': 'lyrics',
+        'format': 'lrc',
+        'language': 'en',
+        'content': lyricsContent,
+      });
+      if (saveRes['code'] == 201 && saveRes['data'] is Map<String, dynamic>) {
+        final saved = _cloneMap(saveRes['data'] as Map<String, dynamic>)
+          ..remove('existing_same_slot_count');
+        importedTexts.add(saved);
+      }
+    }
+
+    final hydrated = _hydrateTrack(trackRecord);
+    return ok({
+      ...hydrated,
+      'track_id': trackId,
+      'artist_id': artist['id'],
+      'album_id': album['id'],
+      'cover_image_hash': null,
+      'imported_texts': importedTexts,
+    });
+  }
+
+  static String _mimeForExtension(String ext) {
+    switch (ext) {
+      case 'wav':
+        return 'audio/wav';
+      case 'mp3':
+        return 'audio/mpeg';
+      case 'm4a':
+      case 'aac':
+        return 'audio/aac';
+      case 'ogg':
+        return 'audio/ogg';
+      default:
+        return 'audio/flac';
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Artists & Albums & Relations
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> listArtists(Map<String, dynamic> params) {
+    final errRes = _validatePagination(params);
+    if (errRes != null) return errRes;
+    final p = _extractPagination(params);
+
+    var filtered = _artists;
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      filtered = _artists.where((a) {
+        return ((a['name'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((a['role'] as String?) ?? '').toLowerCase().contains(q);
+      }).toList();
+    }
+    return ok(_paginate(filtered, p.offset, p.limit));
+  }
+
+  Map<String, dynamic> getArtist(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final artist = _findById(_artists, idRes.value!);
+    if (artist == null) {
+      return err(404, 'ArtistNotFound', 'Artist not found: ${idRes.value}');
+    }
+    return ok(_cloneMap(artist));
+  }
+
+  Map<String, dynamic> getArtistsByName(Map<String, dynamic> params) {
+    final nameRes = _reqString(params, 'name');
+    if (nameRes.error != null) return nameRes.error!;
+    final q = nameRes.value!.toLowerCase();
+    final matches = _artists
+        .where((a) => ((a['name'] as String?) ?? '').toLowerCase().contains(q))
+        .map(_cloneMap)
+        .toList();
+    return ok(matches);
+  }
+
+  Map<String, dynamic> createArtist(Map<String, dynamic> params) {
+    final nameRes = _reqString(params, 'name');
+    if (nameRes.error != null) return nameRes.error!;
+    for (final k in ['id', 'role', 'musicbrainz_id', 'spotify_id', 'ytm_id']) {
+      final r = _optString(params, k);
+      if (r.error != null) return r.error!;
+    }
+    final idOpt = params['id'] as String?;
+    final id = (idOpt != null && idOpt.isNotEmpty) ? idOpt : _nextId('art');
+    final record = <String, dynamic>{
+      'id': id,
+      'name': nameRes.value!,
+      'role': params['role'] ?? 'main',
+      'musicbrainz_id': params['musicbrainz_id'],
+      'spotify_id': params['spotify_id'],
+      'ytm_id': params['ytm_id'],
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    _artists.add(record);
+    return ok(_cloneMap(record), code: 201, message: 'Create Artist success.');
+  }
+
+  Map<String, dynamic> updateArtist(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final nameOpt = _optString(params, 'name', allowEmpty: false);
+    if (nameOpt.error != null) return nameOpt.error!;
+    for (final k in ['role', 'musicbrainz_id', 'spotify_id', 'ytm_id']) {
+      final r = _optString(params, k);
+      if (r.error != null) return r.error!;
+    }
+    final artist = _findById(_artists, idRes.value!);
+    if (artist == null) {
+      return err(404, 'ArtistNotFound', 'Artist not found: ${idRes.value}');
+    }
+    const editableKeys = [
+      'name',
+      'role',
+      'musicbrainz_id',
+      'spotify_id',
+      'ytm_id',
+    ];
+    bool updated = false;
+    for (final k in editableKeys) {
+      if (params.containsKey(k) && params[k] != null) {
+        artist[k] = params[k];
+        updated = true;
+      }
+    }
+    if (!updated) {
+      return err(400, 'InvalidValue', 'No update fields provided');
+    }
+    return ok(_cloneMap(artist), message: 'Update Artist success.');
+  }
+
+  Map<String, dynamic> getArtistTracks(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'artist_id');
+    if (idRes.error != null) return idRes.error!;
+    final artistId = idRes.value!;
+    if (_findById(_artists, artistId) == null) {
+      return err(404, 'ArtistNotFound', 'Artist not found: $artistId');
+    }
+    final trackIds = _trackArtists
+        .where((l) => l['artist_id'] == artistId)
+        .map((l) => l['track_id'] as String)
+        .toSet();
+    final tracks = _tracks
+        .where((t) => trackIds.contains(t['id']))
+        .map(_hydrateTrack)
+        .toList();
+    return ok(tracks);
+  }
+
+  Map<String, dynamic> getArtistAlbums(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'artist_id');
+    if (idRes.error != null) return idRes.error!;
+    final artistId = idRes.value!;
+    if (_findById(_artists, artistId) == null) {
+      return err(404, 'ArtistNotFound', 'Artist not found: $artistId');
+    }
+    final trackIds = _trackArtists
+        .where((l) => l['artist_id'] == artistId)
+        .map((l) => l['track_id'] as String)
+        .toSet();
+    final albumIds = _trackAlbums
+        .where((l) => trackIds.contains(l['track_id']))
+        .map((l) => l['album_id'] as String)
+        .toSet();
+    final albums = _albums
+        .where((a) => albumIds.contains(a['id']))
+        .map(_cloneMap)
+        .toList();
+    return ok(albums);
+  }
+
+  Map<String, dynamic> listAlbums(Map<String, dynamic> params) {
+    final errRes = _validatePagination(params);
+    if (errRes != null) return errRes;
+    final p = _extractPagination(params);
+
+    var filtered = _albums;
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      filtered = _albums.where((a) {
+        return ((a['title'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((a['artist_name'] as String?) ?? '').toLowerCase().contains(q);
+      }).toList();
+    }
+    return ok(_paginate(filtered, p.offset, p.limit));
+  }
+
+  Map<String, dynamic> getAlbum(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final album = _findById(_albums, idRes.value!);
+    if (album == null) {
+      return err(404, 'AlbumNotFound', 'Album not found: ${idRes.value}');
+    }
+    return ok(_cloneMap(album));
+  }
+
+  Map<String, dynamic> getAlbumsByTitle(Map<String, dynamic> params) {
+    final titleRes = _reqString(params, 'title');
+    if (titleRes.error != null) return titleRes.error!;
+    final q = titleRes.value!.toLowerCase();
+    final matches = _albums
+        .where((a) => ((a['title'] as String?) ?? '').toLowerCase().contains(q))
+        .map(_cloneMap)
+        .toList();
+    return ok(matches);
+  }
+
+  Map<String, dynamic> createAlbum(Map<String, dynamic> params) {
+    final titleRes = _reqString(params, 'title');
+    if (titleRes.error != null) return titleRes.error!;
+    for (final k in [
+      'id',
+      'artist_name',
+      'artist',
+      'cover_art_hash',
+      'cover_color',
+      'format',
+    ]) {
+      final r = _optString(params, k);
+      if (r.error != null) return r.error!;
+    }
+    for (final k in [
+      'release_year',
+      'release_month',
+      'release_day',
+      'total_tracks',
+    ]) {
+      final r = _optInt(params, k);
+      if (r.error != null) return r.error!;
+    }
+    final idOpt = params['id'] as String?;
+    final id = (idOpt != null && idOpt.isNotEmpty) ? idOpt : _nextId('alb');
+    final record = <String, dynamic>{
+      'id': id,
+      'title': titleRes.value!,
+      'artist_name': params['artist_name'] ?? params['artist'],
+      'release_year': params['release_year'],
+      'release_month': params['release_month'],
+      'release_day': params['release_day'],
+      'total_tracks': params['total_tracks'] ?? 0,
+      'cover_art_hash': params['cover_art_hash'],
+      'cover_color': params['cover_color'] ?? '#1E293B',
+      'format': params['format'] ?? 'FLAC',
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    _albums.add(record);
+    return ok(_cloneMap(record), code: 201, message: 'Create Album success.');
+  }
+
+  Map<String, dynamic> updateAlbum(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final titleOpt = _optString(params, 'title', allowEmpty: false);
+    if (titleOpt.error != null) return titleOpt.error!;
+    for (final k in [
+      'artist_name',
+      'cover_art_hash',
+      'cover_color',
+      'format',
+    ]) {
+      final r = _optString(params, k);
+      if (r.error != null) return r.error!;
+    }
+    for (final k in [
+      'release_year',
+      'release_month',
+      'release_day',
+      'total_tracks',
+    ]) {
+      final r = _optInt(params, k);
+      if (r.error != null) return r.error!;
+    }
+    final album = _findById(_albums, idRes.value!);
+    if (album == null) {
+      return err(404, 'AlbumNotFound', 'Album not found: ${idRes.value}');
+    }
+    const editableKeys = [
+      'title',
+      'artist_name',
+      'release_year',
+      'release_month',
+      'release_day',
+      'total_tracks',
+      'cover_art_hash',
+      'cover_color',
+      'format',
+    ];
+    bool updated = false;
+    for (final k in editableKeys) {
+      if (params.containsKey(k) && params[k] != null) {
+        album[k] = params[k];
+        updated = true;
+      }
+    }
+    if (!updated) {
+      return err(400, 'InvalidValue', 'No update fields provided');
+    }
+    return ok(_cloneMap(album), message: 'Update Album success.');
+  }
+
+  Map<String, dynamic> getAlbumTracks(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'album_id');
+    if (idRes.error != null) return idRes.error!;
+    final albumId = idRes.value!;
+    if (_findById(_albums, albumId) == null) {
+      return err(404, 'AlbumNotFound', 'Album not found: $albumId');
+    }
+    final links = _trackAlbums.where((l) => l['album_id'] == albumId).toList()
+      ..sort(
+        (a, b) => ((a['position'] as int?) ?? 0).compareTo(
+          (b['position'] as int?) ?? 0,
+        ),
+      );
+
+    final result = <Map<String, dynamic>>[];
+    for (final link in links) {
+      final track = _findById(_tracks, link['track_id'] as String);
+      if (track != null) {
+        result.add(
+          _hydrateTrack(
+            track,
+            anchorAlbumId: albumId,
+            anchorTrackNumber: link['position'] as int?,
+          ),
+        );
+      }
+    }
+    return ok(result);
+  }
+
+  // Track-Artist relations
+  Map<String, dynamic> addTrackArtist(Map<String, dynamic> params) {
+    final trackRes = _reqString(params, 'track_id');
+    if (trackRes.error != null) return trackRes.error!;
+    final artistRes = _reqString(params, 'artist_id');
+    if (artistRes.error != null) return artistRes.error!;
+    final roleRes = _reqString(params, 'role');
+    if (roleRes.error != null) return roleRes.error!;
+    final role = roleRes.value!;
+    if (!MockLyraSeed.allowedArtistRoles.contains(role)) {
+      return err(
+        400,
+        'InvalidValue',
+        "Invalid 'role' '$role'. Must be one of ${MockLyraSeed.allowedArtistRoles.join(', ')}",
+      );
+    }
+    final posOpt = _optInt(params, 'position');
+    if (posOpt.error != null) return posOpt.error!;
+    final position = posOpt.value ?? 0;
+    if (position < 0) {
+      return err(400, 'OutOfRange', "Parameter 'position' must be >= 0");
+    }
+
+    final trackId = trackRes.value!;
+    final artistId = artistRes.value!;
+    if (_findById(_tracks, trackId) == null) {
+      return err(404, 'TrackNotFound', 'Track not found: $trackId');
+    }
+    if (_findById(_artists, artistId) == null) {
+      return err(404, 'ArtistNotFound', 'Artist not found: $artistId');
+    }
+    final exists = _trackArtists.any(
+      (l) => l['track_id'] == trackId && l['artist_id'] == artistId,
+    );
+    if (!exists) {
+      _trackArtists.add({
+        'track_id': trackId,
+        'artist_id': artistId,
+        'role': role,
+        'position': position,
+      });
+    }
+    return ok(
+      {
+        'track_id': trackId,
+        'artist_id': artistId,
+        'role': role,
+        'position': position,
+      },
+      code: 201,
+      message: 'Add TrackArtist success.',
+    );
+  }
+
+  Map<String, dynamic> updateTrackArtist(Map<String, dynamic> params) {
+    final trackRes = _reqString(params, 'track_id');
+    if (trackRes.error != null) return trackRes.error!;
+    final artistRes = _reqString(params, 'artist_id');
+    if (artistRes.error != null) return artistRes.error!;
+
+    final hasRole = params.containsKey('role');
+    final hasPosition = params.containsKey('position');
+    if (!hasRole && !hasPosition) {
+      return err(400, 'InvalidValue', 'No update fields provided');
+    }
+    if (hasRole) {
+      final roleOpt = _optString(params, 'role', allowEmpty: false);
+      if (roleOpt.error != null) return roleOpt.error!;
+      if (roleOpt.value == null ||
+          !MockLyraSeed.allowedArtistRoles.contains(roleOpt.value)) {
+        return err(
+          400,
+          'InvalidValue',
+          "Invalid 'role'. Must be one of ${MockLyraSeed.allowedArtistRoles.join(', ')}",
+        );
+      }
+    }
+    if (hasPosition) {
+      final posOpt = _optInt(params, 'position');
+      if (posOpt.error != null || posOpt.value == null) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'position' must be an integer",
+        );
+      }
+      if (posOpt.value! < 0) {
+        return err(400, 'OutOfRange', "Parameter 'position' must be >= 0");
+      }
+    }
+
+    final link = _trackArtists
+        .where(
+          (l) =>
+              l['track_id'] == trackRes.value &&
+              l['artist_id'] == artistRes.value,
+        )
+        .firstOrNull;
+    if (link == null) {
+      return err(404, 'RelationNotFound', 'Track-Artist relation not found');
+    }
+    if (hasRole) link['role'] = params['role'];
+    if (hasPosition) link['position'] = params['position'];
+    return ok(_cloneMap(link), message: 'Update TrackArtist success.');
+  }
+
+  Map<String, dynamic> removeTrackArtist(Map<String, dynamic> params) {
+    final trackRes = _reqString(params, 'track_id');
+    if (trackRes.error != null) return trackRes.error!;
+    final artistRes = _reqString(params, 'artist_id');
+    if (artistRes.error != null) return artistRes.error!;
+    final before = _trackArtists.length;
+    _trackArtists.removeWhere(
+      (l) =>
+          l['track_id'] == trackRes.value && l['artist_id'] == artistRes.value,
+    );
+    if (_trackArtists.length == before) {
+      return err(404, 'RelationNotFound', 'Track-Artist relation not found');
+    }
+    return ok({
+      'track_id': trackRes.value,
+      'artist_id': artistRes.value,
+    }, message: 'Remove TrackArtist success.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Playlists & Playlist_Track
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> listPlaylists(Map<String, dynamic> params) {
+    final errRes = _validatePagination(params);
+    if (errRes != null) return errRes;
+    final p = _extractPagination(params);
+
+    var hydrated = _playlists.map(_hydratePlaylist).toList();
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      hydrated = hydrated.where((pl) {
+        return ((pl['title'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((pl['description'] as String?) ?? '').toLowerCase().contains(q);
+      }).toList();
+    }
+    return ok(_paginate(hydrated, p.offset, p.limit));
+  }
+
+  Map<String, dynamic> getPlaylist(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final pl = _findById(_playlists, idRes.value!);
+    if (pl == null) {
+      return err(404, 'PlaylistNotFound', 'Playlist not found: ${idRes.value}');
+    }
+    return ok(_hydratePlaylist(pl));
+  }
+
+  Map<String, dynamic> getPlaylistsByTitle(Map<String, dynamic> params) {
+    final titleRes = _reqString(params, 'title');
+    if (titleRes.error != null) return titleRes.error!;
+    final q = titleRes.value!.toLowerCase();
+    final matches = _playlists
+        .where((p) => ((p['title'] as String?) ?? '').toLowerCase().contains(q))
+        .map(_hydratePlaylist)
+        .toList();
+    return ok(matches);
+  }
+
+  Map<String, dynamic> createPlaylist(Map<String, dynamic> params) {
+    final titleRes = _reqString(params, 'title');
+    if (titleRes.error != null) return titleRes.error!;
+    final idOpt = _optString(params, 'id');
+    if (idOpt.error != null) return idOpt.error!;
+    final descOpt = _optString(params, 'description');
+    if (descOpt.error != null) return descOpt.error!;
+
+    final trackIds = <String>[];
+    if (params.containsKey('track_ids') && params['track_ids'] != null) {
+      final rawTrackIds = params['track_ids'];
+      if (rawTrackIds is! List) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'track_ids' must be an array of strings",
+        );
+      }
+      for (final item in rawTrackIds) {
+        if (item is! String || item.trim().isEmpty) {
+          return err(
+            400,
+            'InvalidValue',
+            "All entries in 'track_ids' must be non-empty strings",
+          );
+        }
+        trackIds.add(item.trim());
+      }
+    }
+
+    final id = (idOpt.value != null && idOpt.value!.isNotEmpty)
+        ? idOpt.value!
+        : _nextId('pl');
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final record = <String, dynamic>{
+      'id': id,
+      'title': titleRes.value!,
+      'description': descOpt.value,
+      'created_at': nowIso,
+      'updated_at': nowIso,
+    };
+    _playlists.insert(0, record);
+    _playlistTracks[id] = trackIds;
+    return ok(
+      _hydratePlaylist(record),
+      code: 201,
+      message: 'Create Playlist success.',
+    );
+  }
+
+  Map<String, dynamic> updatePlaylist(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final titleOpt = _optString(params, 'title', allowEmpty: false);
+    if (titleOpt.error != null) return titleOpt.error!;
+    final descOpt = _optString(params, 'description');
+    if (descOpt.error != null) return descOpt.error!;
+
+    final pl = _findById(_playlists, idRes.value!);
+    if (pl == null) {
+      return err(404, 'PlaylistNotFound', 'Playlist not found: ${idRes.value}');
+    }
+    bool updated = false;
+    if (params.containsKey('title') && params['title'] != null) {
+      pl['title'] = titleOpt.value;
+      updated = true;
+    }
+    if (params.containsKey('description') && params['description'] != null) {
+      pl['description'] = descOpt.value;
+      updated = true;
+    }
+    if (!updated) {
+      return err(400, 'InvalidValue', 'No update fields provided');
+    }
+    pl['updated_at'] = DateTime.now().toUtc().toIso8601String();
+    return ok(_hydratePlaylist(pl), message: 'Update Playlist success.');
+  }
+
+  ({String? id, Map<String, dynamic>? error}) _extractPlaylistIdOrAlias(
+    Map<String, dynamic> params,
+  ) {
+    final hasId = params.containsKey('id') && params['id'] != null;
+    final hasPlId =
+        params.containsKey('playlist_id') && params['playlist_id'] != null;
+    if (!hasId && !hasPlId) {
+      return (
+        id: null,
+        error: err(
+          400,
+          'MissingParameter',
+          "Missing required parameter 'playlist_id' or 'id'",
+        ),
+      );
+    }
+    final idVal = params['id'];
+    final plIdVal = params['playlist_id'];
+    if ((hasId && (idVal is! String || idVal.trim().isEmpty)) ||
+        (hasPlId && (plIdVal is! String || plIdVal.trim().isEmpty))) {
+      return (
+        id: null,
+        error: err(400, 'InvalidValue', 'Invalid playlist identifier'),
+      );
+    }
+    if (hasId &&
+        hasPlId &&
+        (idVal as String).trim() != (plIdVal as String).trim()) {
+      return (
+        id: null,
+        error: err(
+          400,
+          'InvalidValue',
+          "Conflicting 'id' and 'playlist_id' parameters",
+        ),
+      );
+    }
+    final target = ((hasPlId ? plIdVal : idVal) as String).trim();
+    return (id: target, error: null);
+  }
+
+  Map<String, dynamic> deletePlaylist(Map<String, dynamic> params) {
+    final targetRes = _extractPlaylistIdOrAlias(params);
+    if (targetRes.error != null) return targetRes.error!;
+    final targetId = targetRes.id!;
+    final idx = _playlists.indexWhere((p) => p['id'] == targetId);
+    if (idx < 0) {
+      return err(404, 'PlaylistNotFound', 'Playlist not found: $targetId');
+    }
+    _playlists.removeAt(idx);
+    _playlistTracks.remove(targetId);
+    _entityTags.removeWhere((e) => e['entity_id'] == targetId);
+    _entityImages.removeWhere((e) => e['entity_id'] == targetId);
+    _entityTexts.removeWhere((e) => e['entity_id'] == targetId);
+    return ok({'id': targetId}, message: 'Delete Playlist success.');
+  }
+
+  Map<String, dynamic> addPlaylistTrack(Map<String, dynamic> params) {
+    final plRes = _reqString(params, 'playlist_id');
+    if (plRes.error != null) return plRes.error!;
+    final trackRes = _reqString(params, 'track_id');
+    if (trackRes.error != null) return trackRes.error!;
+    final posOpt = _optInt(params, 'position');
+    if (posOpt.error != null) return posOpt.error!;
+
+    final playlistId = plRes.value!;
+    final trackId = trackRes.value!;
+    final pl = _findById(_playlists, playlistId);
+    if (pl == null) {
+      return err(404, 'PlaylistNotFound', 'Playlist not found: $playlistId');
+    }
+    if (_findById(_tracks, trackId) == null) {
+      return err(404, 'TrackNotFound', 'Track not found: $trackId');
+    }
+    final list = _playlistTracks.putIfAbsent(playlistId, () => <String>[]);
+    if (!list.contains(trackId)) {
+      final pos = posOpt.value;
+      if (pos != null && pos >= 0 && pos <= list.length) {
+        list.insert(pos, trackId);
+      } else {
+        list.add(trackId);
+      }
+      pl['updated_at'] = DateTime.now().toUtc().toIso8601String();
+    }
+    return ok(
+      {'playlist_id': playlistId, 'track_id': trackId},
+      code: 201,
+      message: 'Add PlaylistTrack success.',
+    );
+  }
+
+  Map<String, dynamic> removePlaylistTrack(Map<String, dynamic> params) {
+    final plRes = _reqString(params, 'playlist_id');
+    if (plRes.error != null) return plRes.error!;
+    final trackRes = _reqString(params, 'track_id');
+    if (trackRes.error != null) return trackRes.error!;
+
+    final playlistId = plRes.value!;
+    final trackId = trackRes.value!;
+    final pl = _findById(_playlists, playlistId);
+    if (pl == null) {
+      return err(404, 'PlaylistNotFound', 'Playlist not found: $playlistId');
+    }
+    final list = _playlistTracks[playlistId] ?? <String>[];
+    final removed = list.remove(trackId);
+    if (!removed) {
+      return err(
+        404,
+        'RelationNotFound',
+        'Track $trackId not in playlist $playlistId',
+      );
+    }
+    pl['updated_at'] = DateTime.now().toUtc().toIso8601String();
+    return ok({
+      'playlist_id': playlistId,
+      'track_id': trackId,
+    }, message: 'Remove PlaylistTrack success.');
+  }
+
+  Map<String, dynamic> getPlaylistTracks(Map<String, dynamic> params) {
+    final targetRes = _extractPlaylistIdOrAlias(params);
+    if (targetRes.error != null) return targetRes.error!;
+    return ok(
+      List<String>.from(_playlistTracks[targetRes.id!] ?? const <String>[]),
+    );
+  }
+
+  Map<String, dynamic> reorderPlaylistTracks(Map<String, dynamic> params) {
+    final plRes = _reqString(params, 'playlist_id');
+    if (plRes.error != null) return plRes.error!;
+    if (!params.containsKey('old_index') || !params.containsKey('new_index')) {
+      return err(
+        400,
+        'MissingParameter',
+        "Missing required parameters 'old_index' and 'new_index'",
+      );
+    }
+    final oldIndex = params['old_index'];
+    final newIndex = params['new_index'];
+    if (oldIndex is! int || newIndex is! int) {
+      return err(
+        400,
+        'InvalidValue',
+        "'old_index' and 'new_index' must be integers",
+      );
+    }
+    final playlistId = plRes.value!;
+    final pl = _findById(_playlists, playlistId);
+    if (pl == null) {
+      return err(404, 'PlaylistNotFound', 'Playlist not found: $playlistId');
+    }
+    final list = _playlistTracks[playlistId] ?? <String>[];
+    if (list.isEmpty ||
+        oldIndex < 0 ||
+        newIndex < 0 ||
+        oldIndex >= list.length ||
+        newIndex >= list.length) {
+      return err(400, 'OutOfRange', 'Index out of range.');
+    }
+    if (oldIndex != newIndex) {
+      final moved = list.removeAt(oldIndex);
+      list.insert(newIndex, moved);
+      pl['updated_at'] = DateTime.now().toUtc().toIso8601String();
+    }
+    return ok({
+      'playlist_id': playlistId,
+      'track_ids': List<String>.from(list),
+    }, message: 'Reorder PlaylistTracks success.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Assets & Audio
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> listAssets(Map<String, dynamic> params) {
+    final errRes = _validatePagination(params);
+    if (errRes != null) return errRes;
+    final p = _extractPagination(params);
+
+    var filtered = _assets;
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      filtered = _assets.where((a) {
+        return ((a['file_hash'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((a['mime_type'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((a['asset_type'] as String?) ?? '').toLowerCase().contains(q);
+      }).toList();
+    }
+    return ok(_paginate(filtered, p.offset, p.limit));
+  }
+
+  Map<String, dynamic> getAsset(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'file_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final asset = _findAsset(hashRes.value!);
+    if (asset == null) {
+      return err(404, 'AssetNotFound', 'Asset not found: ${hashRes.value}');
+    }
+    return ok(_cloneMap(asset));
+  }
+
+  Map<String, dynamic> createAsset(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'file_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final mimeOpt = _optString(params, 'mime_type');
+    if (mimeOpt.error != null) return mimeOpt.error!;
+    final typeOpt = _optString(params, 'asset_type');
+    if (typeOpt.error != null) return typeOpt.error!;
+    final createdOpt = _optString(params, 'created_at');
+    if (createdOpt.error != null) return createdOpt.error!;
+    final pcmOpt = _optString(params, 'pcm_hash', allowEmpty: false);
+    if (pcmOpt.error != null) return pcmOpt.error!;
+    final sizeOpt = _optInt(params, 'file_size');
+    if (sizeOpt.error != null) return sizeOpt.error!;
+    final verOpt = _optBool(params, 'verified');
+    if (verOpt.error != null) return verOpt.error!;
+
+    final trimmed = hashRes.value!;
+    var asset = _findAsset(trimmed);
+    if (asset == null) {
+      asset = <String, dynamic>{
+        'file_hash': trimmed,
+        'mime_type': mimeOpt.value ?? 'application/octet-stream',
+        'asset_type': typeOpt.value ?? 'other',
+        'file_size': sizeOpt.value ?? 0,
+        'created_at':
+            createdOpt.value ?? DateTime.now().toUtc().toIso8601String(),
+        'verified': verOpt.value ?? true,
+      };
+      _assets.add(asset);
+    }
+
+    // Core CreateAsset atomically links Audio_Asset (creating Audio if absent)
+    // when pcm_hash is supplied.
+    if (pcmOpt.value != null) {
+      final pcmHash = pcmOpt.value!.trim();
+      if (_findAudio(pcmHash) == null) {
+        _audios.add({
+          'pcm_hash': pcmHash,
+          'parent_hash': '',
+          'quality_score': 0,
+          'bit_depth': 16,
+          'sample_rate': 44100,
+          'channels': 2,
+          'duration': 0.0,
+          'integrated_loudness': 0.0,
+          'true_peak': 0.0,
+        });
+      }
+      if (!_audioAssets.any(
+        (l) => l['pcm_hash'] == pcmHash && l['file_hash'] == trimmed,
+      )) {
+        _audioAssets.add({'pcm_hash': pcmHash, 'file_hash': trimmed});
+      }
+    }
+
+    return ok(_cloneMap(asset), code: 201, message: 'Create Asset success.');
+  }
+
+  Map<String, dynamic> updateAsset(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'file_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final mimeOpt = _optString(params, 'mime_type');
+    if (mimeOpt.error != null) return mimeOpt.error!;
+    final typeOpt = _optString(params, 'asset_type');
+    if (typeOpt.error != null) return typeOpt.error!;
+    final sizeOpt = _optInt(params, 'file_size');
+    if (sizeOpt.error != null) return sizeOpt.error!;
+    final verOpt = _optBool(params, 'verified');
+    if (verOpt.error != null) return verOpt.error!;
+
+    final asset = _findAsset(hashRes.value!);
+    if (asset == null) {
+      return err(404, 'AssetNotFound', 'Asset not found: ${hashRes.value}');
+    }
+    bool updated = false;
+    for (final k in ['mime_type', 'asset_type', 'file_size', 'verified']) {
+      if (params.containsKey(k) && params[k] != null) {
+        asset[k] = params[k];
+        updated = true;
+      }
+    }
+    if (!updated) {
+      return err(400, 'InvalidValue', 'No update fields provided');
+    }
+    return ok(_cloneMap(asset), message: 'Update Asset success.');
+  }
+
+  Map<String, dynamic> ingestAsset(Map<String, dynamic> params) {
+    final pathRes = _reqString(params, 'source_path');
+    if (pathRes.error != null) return pathRes.error!;
+    final sourceTypeOpt = _optString(params, 'source_type');
+    if (sourceTypeOpt.error != null) return sourceTypeOpt.error!;
+    final noteOpt = _optString(params, 'note');
+    if (noteOpt.error != null) return noteOpt.error!;
+
+    final trimmed = pathRes.value!;
+    final extMatch = RegExp(r'\.([a-zA-Z0-9]+)$').firstMatch(trimmed);
+    final ext = (extMatch?.group(1) ?? 'flac').toLowerCase();
+    final mimeType = _mimeForExtension(ext);
+    final fileHash = MockLyraSeed.deterministicHex64('ingest:$trimmed');
+    final pcmHash = MockLyraSeed.deterministicHex64('ingest-pcm:$trimmed');
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    var asset = _findAsset(fileHash);
+    if (asset == null) {
+      asset = {
+        'file_hash': fileHash,
+        'mime_type': mimeType,
+        'asset_type': 'audio',
+        'file_size': 32000000,
+        'created_at': nowIso,
+        'verified': true,
+      };
+      _assets.add(asset);
+      _sourceData.add({
+        'id': _nextId('src'),
+        'file_hash': fileHash,
+        'source_type': sourceTypeOpt.value ?? 'local_import',
+        'original_path': trimmed,
+        'created_at': nowIso,
+        'note': noteOpt.value ?? '',
+      });
+    }
+
+    var audio = _findAudio(pcmHash);
+    if (audio == null) {
+      audio = {
+        'pcm_hash': pcmHash,
+        'parent_hash': '',
+        'quality_score': 92,
+        'bit_depth': 24,
+        'sample_rate': 96000,
+        'channels': 2,
+        'duration': 240.0,
+        'integrated_loudness': -14.0,
+        'true_peak': -0.5,
+      };
+      _audios.add(audio);
+    }
+    if (!_audioAssets.any(
+      (l) => l['pcm_hash'] == pcmHash && l['file_hash'] == fileHash,
+    )) {
+      _audioAssets.add({'pcm_hash': pcmHash, 'file_hash': fileHash});
+    }
+
+    // Matches Core router.cpp:931-943 -> HTTP 200 with {asset, <asset_type>}
+    return ok({'asset': _cloneMap(asset), 'audio': _hydrateAudio(audio)});
+  }
+
+  Map<String, dynamic> getResourcePath(Map<String, dynamic> params) {
+    final fileOpt = _optString(params, 'file_hash', allowEmpty: false);
+    if (fileOpt.error != null) return fileOpt.error!;
+    final trackOpt = _optString(params, 'track_id', allowEmpty: false);
+    if (trackOpt.error != null) return trackOpt.error!;
+    final pcmOpt = _optString(params, 'pcm_hash', allowEmpty: false);
+    if (pcmOpt.error != null) return pcmOpt.error!;
+    final pinOpt = _optBool(params, 'pin_version');
+    if (pinOpt.error != null) return pinOpt.error!;
+
+    final fileHash = fileOpt.value?.trim();
+    final trackId = trackOpt.value?.trim();
+    final pcmHash = pcmOpt.value?.trim();
+
+    // Core priority: file_hash -> track_id -> pcm_hash (router.cpp:978-986)
+    String? resolvedFileHash;
+    if (fileHash != null && fileHash.isNotEmpty) {
+      resolvedFileHash = fileHash;
+    } else if (trackId != null && trackId.isNotEmpty) {
+      final track = _findById(_tracks, trackId);
+      if (track == null) {
+        return err(404, 'TrackNotFound', 'Track not found: $trackId');
+      }
+      final trackPcm = (track['pcm_hash'] as String?) ?? '';
+      if (_findAudio(trackPcm) == null) {
+        return err(404, 'AudioNotFound', 'Audio not found: $trackPcm');
+      }
+      final list = _assetsForAudio(trackPcm);
+      if (list.isNotEmpty) {
+        resolvedFileHash = list.first['file_hash'] as String;
+      }
+    } else if (pcmHash != null && pcmHash.isNotEmpty) {
+      if (_findAudio(pcmHash) == null) {
+        return err(404, 'AudioNotFound', 'Audio not found: $pcmHash');
+      }
+      final list = _assetsForAudio(pcmHash);
+      if (list.isNotEmpty) {
+        resolvedFileHash = list.first['file_hash'] as String;
+      }
+    } else {
+      return err(
+        400,
+        'MissingParameter',
+        "Provide one of 'file_hash', 'track_id', or 'pcm_hash'",
+      );
+    }
+
+    if (resolvedFileHash == null) {
+      return err(404, 'AssetNotFound', 'Resource asset not found');
+    }
+    final asset = _findAsset(resolvedFileHash);
+    if (asset == null) {
+      return err(404, 'AssetNotFound', 'Asset not found: $resolvedFileHash');
+    }
+    final mime = (asset['mime_type'] as String?) ?? 'audio/flac';
+    return ok({
+      'path': MockLyraSeed.buildCasObjectPath(resolvedFileHash, mime),
+      'mime_type': mime,
+      'file_hash': resolvedFileHash,
+    });
+  }
+
+  Map<String, dynamic> listAudio(Map<String, dynamic> params) {
+    final errRes = _validatePagination(params);
+    if (errRes != null) return errRes;
+    final p = _extractPagination(params);
+
+    var hydrated = _audios.map(_hydrateAudio).toList();
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      hydrated = hydrated
+          .where((a) => (a['pcm_hash'] as String).toLowerCase().contains(q))
+          .toList();
+    }
+    return ok(_paginate(hydrated, p.offset, p.limit));
+  }
+
+  Map<String, dynamic> getAudio(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'pcm_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final audio = _findAudio(hashRes.value!);
+    if (audio == null) {
+      return err(404, 'AudioNotFound', 'Audio not found: ${hashRes.value}');
+    }
+    return ok(_hydrateAudio(audio));
+  }
+
+  Map<String, dynamic> createAudio(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'pcm_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final parentOpt = _optString(params, 'parent_hash');
+    if (parentOpt.error != null) return parentOpt.error!;
+    final qualityOpt = _optInt(params, 'quality_score');
+    if (qualityOpt.error != null) return qualityOpt.error!;
+    final bitDepthOpt = _optInt(params, 'bit_depth');
+    if (bitDepthOpt.error != null) return bitDepthOpt.error!;
+    final sampleRateOpt = _optInt(params, 'sample_rate');
+    if (sampleRateOpt.error != null) return sampleRateOpt.error!;
+    final channelsOpt = _optInt(params, 'channels');
+    if (channelsOpt.error != null) return channelsOpt.error!;
+    final durOpt = _optDouble(params, 'duration');
+    if (durOpt.error != null) return durOpt.error!;
+    final durMsOpt = _optDouble(params, 'duration_ms');
+    if (durMsOpt.error != null) return durMsOpt.error!;
+    final lufsOpt = _optDouble(params, 'integrated_loudness');
+    if (lufsOpt.error != null) return lufsOpt.error!;
+    final peakOpt = _optDouble(params, 'true_peak');
+    if (peakOpt.error != null) return peakOpt.error!;
+
+    final trimmed = hashRes.value!;
+    final existing = _findAudio(trimmed);
+    if (existing != null) {
+      return ok(
+        _hydrateAudio(existing),
+        code: 201,
+        message: 'Create Audio success.',
+      );
+    }
+
+    double durationSec = 0.0;
+    if (durOpt.value != null) {
+      durationSec = durOpt.value! > 10000
+          ? durOpt.value! / 1000.0
+          : durOpt.value!;
+    } else if (durMsOpt.value != null) {
+      durationSec = durMsOpt.value! / 1000.0;
+    }
+
+    final record = <String, dynamic>{
+      'pcm_hash': trimmed,
+      'parent_hash': parentOpt.value ?? '',
+      'quality_score': qualityOpt.value ?? 0,
+      'bit_depth': bitDepthOpt.value ?? 16,
+      'sample_rate': sampleRateOpt.value ?? 44100,
+      'channels': channelsOpt.value ?? 2,
+      'duration': durationSec,
+      'integrated_loudness': lufsOpt.value ?? 0.0,
+      'true_peak': peakOpt.value ?? 0.0,
+    };
+    _audios.add(record);
+    return ok(
+      _hydrateAudio(record),
+      code: 201,
+      message: 'Create Audio success.',
+    );
+  }
+
+  Map<String, dynamic> updateAudio(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'pcm_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final parentOpt = _optString(params, 'parent_hash');
+    if (parentOpt.error != null) return parentOpt.error!;
+    final qualityOpt = _optInt(params, 'quality_score');
+    if (qualityOpt.error != null) return qualityOpt.error!;
+    final bitDepthOpt = _optInt(params, 'bit_depth');
+    if (bitDepthOpt.error != null) return bitDepthOpt.error!;
+    final sampleRateOpt = _optInt(params, 'sample_rate');
+    if (sampleRateOpt.error != null) return sampleRateOpt.error!;
+    final channelsOpt = _optInt(params, 'channels');
+    if (channelsOpt.error != null) return channelsOpt.error!;
+    final durOpt = _optDouble(params, 'duration');
+    if (durOpt.error != null) return durOpt.error!;
+    final durMsOpt = _optDouble(params, 'duration_ms');
+    if (durMsOpt.error != null) return durMsOpt.error!;
+    final lufsOpt = _optDouble(params, 'integrated_loudness');
+    if (lufsOpt.error != null) return lufsOpt.error!;
+    final peakOpt = _optDouble(params, 'true_peak');
+    if (peakOpt.error != null) return peakOpt.error!;
+
+    final audio = _findAudio(hashRes.value!);
+    if (audio == null) {
+      return err(404, 'AudioNotFound', 'Audio not found: ${hashRes.value}');
+    }
+    bool updated = false;
+    for (final k in [
+      'parent_hash',
+      'quality_score',
+      'bit_depth',
+      'sample_rate',
+      'channels',
+      'duration',
+      'integrated_loudness',
+      'true_peak',
+    ]) {
+      if (params.containsKey(k) && params[k] != null) {
+        audio[k] = params[k];
+        updated = true;
+      }
+    }
+    if (params.containsKey('duration_ms') &&
+        params['duration_ms'] != null &&
+        (!params.containsKey('duration') || params['duration'] == null)) {
+      audio['duration'] = durMsOpt.value! / 1000.0;
+      updated = true;
+    }
+    if (!updated) {
+      return err(400, 'InvalidValue', 'No update fields provided');
+    }
+    return ok(_hydrateAudio(audio), message: 'Update Audio success.');
+  }
+
+  Map<String, dynamic> getAudioVersions(Map<String, dynamic> params) {
+    final hasTrackId =
+        params.containsKey('track_id') && params['track_id'] != null;
+    final hasPcmHash =
+        params.containsKey('pcm_hash') && params['pcm_hash'] != null;
+    if (!hasTrackId && !hasPcmHash) {
+      return err(
+        400,
+        'MissingParameter',
+        "Provide either 'track_id' or 'pcm_hash'",
+      );
+    }
+    if (hasTrackId && hasPcmHash) {
+      return err(
+        400,
+        'InvalidValue',
+        "Provide only one of 'track_id' or 'pcm_hash', not both",
+      );
+    }
+
+    String targetPcmHash;
+    if (hasTrackId) {
+      final tid = params['track_id'];
+      if (tid is! String || tid.trim().isEmpty) {
+        return err(400, 'InvalidValue', "Invalid 'track_id'");
+      }
+      final track = _findById(_tracks, tid.trim());
+      if (track == null) {
+        return err(404, 'TrackNotFound', 'Track not found: $tid');
+      }
+      targetPcmHash = (track['pcm_hash'] as String?) ?? '';
+    } else {
+      final hash = params['pcm_hash'];
+      if (hash is! String || hash.trim().isEmpty) {
+        return err(400, 'InvalidValue', "Invalid 'pcm_hash'");
+      }
+      targetPcmHash = hash.trim();
+    }
+
+    final audio = _findAudio(targetPcmHash);
+    if (audio == null) {
+      return err(404, 'AudioNotFound', 'Audio not found: $targetPcmHash');
+    }
+
+    // Single-Level Star Topology with Core dangling-parent auto-heal
+    // (`sqlite_audio_repository.cpp:209-222`).
+    var parentHash = (audio['parent_hash'] as String?) ?? '';
+    if (parentHash.isNotEmpty &&
+        parentHash != targetPcmHash &&
+        _findAudio(parentHash) == null) {
+      audio['parent_hash'] = '';
+      parentHash = '';
+    }
+
+    final masterHash = (parentHash.isEmpty || parentHash == targetPcmHash)
+        ? targetPcmHash
+        : parentHash;
+
+    final master = _findAudio(masterHash);
+    final derived =
+        _audios
+            .where(
+              (a) =>
+                  a['pcm_hash'] != masterHash && a['parent_hash'] == masterHash,
+            )
+            .toList()
+          ..sort((a, b) {
+            final qCmp = ((b['quality_score'] as int?) ?? 0).compareTo(
+              (a['quality_score'] as int?) ?? 0,
+            );
+            if (qCmp != 0) return qCmp;
+            return (a['pcm_hash'] as String).compareTo(b['pcm_hash'] as String);
+          });
+
+    final versions = <Map<String, dynamic>>[
+      if (master != null) _hydrateAudio(master),
+      ...derived.map(_hydrateAudio),
+    ];
+    return ok(versions);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Cover Art
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> getAlbumCover(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'album_id');
+    if (idRes.error != null) return idRes.error!;
+    final albumId = idRes.value!;
+    if (_findById(_albums, albumId) == null) {
+      return err(404, 'AlbumNotFound', 'Album not found: $albumId');
+    }
+    final cover = _resolveDirectImage(albumId);
+    if (cover == null) {
+      return err(404, 'NotFound', 'No cover art found for album: $albumId');
+    }
+    return ok(cover);
+  }
+
+  Map<String, dynamic> getTrackCover(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'track_id');
+    if (idRes.error != null) return idRes.error!;
+    final trackId = idRes.value!;
+    if (_findById(_tracks, trackId) == null) {
+      return err(404, 'TrackNotFound', 'Track not found: $trackId');
+    }
+    var cover = _resolveDirectImage(trackId);
+    if (cover == null) {
+      final albumLink = _trackAlbums
+          .where((l) => l['track_id'] == trackId)
+          .firstOrNull;
+      if (albumLink != null) {
+        cover = _resolveDirectImage(albumLink['album_id'] as String);
+      }
+    }
+    if (cover == null) {
+      return err(404, 'NotFound', 'No cover art found for track: $trackId');
+    }
+    return ok(cover);
+  }
+
+  Map<String, dynamic> getArtistCover(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'artist_id');
+    if (idRes.error != null) return idRes.error!;
+    final artistId = idRes.value!;
+    if (_findById(_artists, artistId) == null) {
+      return err(404, 'ArtistNotFound', 'Artist not found: $artistId');
+    }
+    var cover = _resolveDirectImage(artistId);
+    if (cover == null) {
+      final trackIds = _trackArtists
+          .where((l) => l['artist_id'] == artistId)
+          .map((l) => l['track_id'] as String)
+          .toSet();
+      for (final link in _trackAlbums) {
+        if (trackIds.contains(link['track_id'])) {
+          cover = _resolveDirectImage(link['album_id'] as String);
+          if (cover != null) break;
+        }
+      }
+    }
+    if (cover == null) {
+      return err(404, 'NotFound', 'No cover art found for artist: $artistId');
+    }
+    return ok(cover);
+  }
+
+  Map<String, dynamic> getPlaylistCover(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'playlist_id');
+    if (idRes.error != null) return idRes.error!;
+    final playlistId = idRes.value!;
+    if (_findById(_playlists, playlistId) == null) {
+      return err(404, 'PlaylistNotFound', 'Playlist not found: $playlistId');
+    }
+    var cover = _resolveDirectImage(playlistId);
+    if (cover == null) {
+      for (final trackId in _playlistTracks[playlistId] ?? const <String>[]) {
+        final res = getTrackCover({'track_id': trackId});
+        if (res['code'] == 200 && res['data'] is Map<String, dynamic>) {
+          cover = res['data'] as Map<String, dynamic>;
+          break;
+        }
+      }
+    }
+    if (cover == null) {
+      return err(
+        404,
+        'NotFound',
+        'No cover art found for playlist: $playlistId',
+      );
+    }
+    return ok(cover);
+  }
+
+  Map<String, dynamic> getEntityImages(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'entity_id');
+    if (idRes.error != null) return idRes.error!;
+    final roleOpt = _optString(params, 'role', allowEmpty: false);
+    if (roleOpt.error != null) return roleOpt.error!;
+
+    final entityId = idRes.value!;
+    if (_entityTypeOf(entityId) == null) {
+      return err(404, 'NotFound', 'Entity not found: $entityId');
+    }
+    final roleFilter = roleOpt.value?.trim();
+    final links = _entityImages.where((l) {
+      if (l['entity_id'] != entityId) return false;
+      if (roleFilter != null && l['role'] != roleFilter) return false;
+      return true;
+    });
+    final results = <Map<String, dynamic>>[];
+    for (final link in links) {
+      final img = _findImage(link['image_hash'] as String);
+      if (img != null) {
+        results.add(
+          _formatCoverResult(img, roleOverride: link['role'] as String?),
+        );
+      }
+    }
+    return ok(results);
+  }
+
+  Map<String, dynamic>? _resolveDirectImage(String entityId) {
+    final links = _entityImages
+        .where((l) => l['entity_id'] == entityId)
+        .toList();
+    if (links.isEmpty) return null;
+    final preferred =
+        links.where((l) => l['role'] == 'front').firstOrNull ?? links.first;
+    final img = _findImage(preferred['image_hash'] as String);
+    if (img == null) return null;
+    return _formatCoverResult(img, roleOverride: preferred['role'] as String?);
+  }
+
+  Map<String, dynamic> _formatCoverResult(
+    Map<String, dynamic> img, {
+    String? roleOverride,
+  }) {
+    final fileHash = img['file_hash'] as String;
+    final mime = (img['mime_type'] as String?) ?? 'image/jpeg';
+    return {
+      'image_hash': img['image_hash'],
+      'file_hash': fileHash,
+      'path': MockLyraSeed.buildCasObjectPath(fileHash, mime),
+      'mime_type': mime,
+      'width': img['width'],
+      'height': img['height'],
+      'dominant_color': img['dominant_color'],
+      'role': roleOverride ?? img['role'],
+      if (img['file_size'] != null) 'file_size': img['file_size'],
+      if (img['color_format'] != null) 'color_format': img['color_format'],
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Tags & Entity_Tag
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> listTags(Map<String, dynamic> params) {
+    final errRes = _validatePagination(params);
+    if (errRes != null) return errRes;
+    final p = _extractPagination(params);
+
+    String? categoryFilter;
+    if (params.containsKey('category') && params['category'] != null) {
+      final rawCat = params['category'];
+      if (rawCat is! String || rawCat.trim().isEmpty) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'category' must be a non-empty string",
+        );
+      }
+      categoryFilter = rawCat.trim().toLowerCase();
+    }
+
+    var filtered = _tags;
+    if (categoryFilter != null) {
+      filtered = filtered
+          .where(
+            (t) =>
+                ((t['category'] as String?) ?? '').toLowerCase() ==
+                categoryFilter,
+          )
+          .toList();
+    }
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      filtered = filtered
+          .where(
+            (t) => ((t['name'] as String?) ?? '').toLowerCase().contains(q),
+          )
+          .toList();
+    }
+    return ok(_paginate(filtered, p.offset, p.limit));
+  }
+
+  Map<String, dynamic> createTag(Map<String, dynamic> params) {
+    final nameRes = _reqString(params, 'name');
+    if (nameRes.error != null) return nameRes.error!;
+    final idOpt = _optString(params, 'id');
+    if (idOpt.error != null) return idOpt.error!;
+
+    String category = 'general';
+    if (params.containsKey('category') && params['category'] != null) {
+      final rawCat = params['category'];
+      if (rawCat is! String || rawCat.trim().isEmpty) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'category' must be a non-empty string",
+        );
+      }
+      category = rawCat.trim();
+    }
+    final trimmedName = nameRes.value!;
+    final duplicate = _tags.any(
+      (t) => (t['name'] as String).toLowerCase() == trimmedName.toLowerCase(),
+    );
+    if (duplicate) {
+      return err(409, 'Conflict', 'Tag already exists: $trimmedName');
+    }
+
+    final id = (idOpt.value != null && idOpt.value!.isNotEmpty)
+        ? idOpt.value!
+        : _nextId('tag');
+    final record = <String, dynamic>{
+      'id': id,
+      'name': trimmedName,
+      'category': category,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    _tags.add(record);
+    return ok(_cloneMap(record), code: 201, message: 'Create Tag success.');
+  }
+
+  Map<String, dynamic> deleteTag(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final id = idRes.value!;
+    final idx = _tags.indexWhere((t) => t['id'] == id);
+    if (idx < 0) {
+      return err(404, 'TagNotFound', 'Tag not found: $id');
+    }
+    _tags.removeAt(idx);
+    _entityTags.removeWhere((e) => e['tag_id'] == id);
+    return ok({'id': id}, message: 'Delete Tag success.');
+  }
+
+  Map<String, dynamic> assignTag(Map<String, dynamic> params) {
+    final entityRes = _reqString(params, 'entity_id');
+    if (entityRes.error != null) return entityRes.error!;
+    final tagRes = _reqString(params, 'tag_id');
+    if (tagRes.error != null) return tagRes.error!;
+    final entityTypeErr = _validateOptionalTagEntityType(params['entity_type']);
+    if (entityTypeErr != null) return entityTypeErr;
+
+    final entityId = entityRes.value!;
+    final tagId = tagRes.value!;
+    final expectedType = params['entity_type'] as String?;
+    final actualType = _contentEntityTypeOf(entityId);
+    if (actualType == null ||
+        (expectedType != null && actualType != expectedType)) {
+      return err(404, 'NotFound', 'Entity not found: $entityId');
+    }
+    if (_findById(_tags, tagId) == null) {
+      return err(404, 'TagNotFound', 'Tag not found: $tagId');
+    }
+    final exists = _entityTags.any(
+      (e) => e['entity_id'] == entityId && e['tag_id'] == tagId,
+    );
+    if (!exists) {
+      _entityTags.add({'entity_id': entityId, 'tag_id': tagId});
+    }
+    return ok(
+      {'entity_id': entityId, 'tag_id': tagId},
+      code: 201,
+      message: 'Assign Tag success.',
+    );
+  }
+
+  Map<String, dynamic> removeTag(Map<String, dynamic> params) {
+    final entityRes = _reqString(params, 'entity_id');
+    if (entityRes.error != null) return entityRes.error!;
+    final tagRes = _reqString(params, 'tag_id');
+    if (tagRes.error != null) return tagRes.error!;
+    final entityTypeErr = _validateOptionalTagEntityType(params['entity_type']);
+    if (entityTypeErr != null) return entityTypeErr;
+
+    final entityId = entityRes.value!;
+    final tagId = tagRes.value!;
+    final expectedType = params['entity_type'] as String?;
+    final actualType = _contentEntityTypeOf(entityId);
+    if (actualType == null ||
+        (expectedType != null && actualType != expectedType)) {
+      return err(404, 'NotFound', 'Entity not found: $entityId');
+    }
+
+    final before = _entityTags.length;
+    _entityTags.removeWhere(
+      (e) => e['entity_id'] == entityId && e['tag_id'] == tagId,
+    );
+    if (_entityTags.length == before) {
+      return err(
+        404,
+        'RelationNotFound',
+        'Tag $tagId is not assigned to $entityId',
+      );
+    }
+    return ok({
+      'entity_id': entityId,
+      'tag_id': tagId,
+    }, message: 'Remove Tag success.');
+  }
+
+  Map<String, dynamic> getEntityTags(Map<String, dynamic> params) {
+    final entityRes = _reqString(params, 'entity_id');
+    if (entityRes.error != null) return entityRes.error!;
+    final entityTypeErr = _validateOptionalTagEntityType(params['entity_type']);
+    if (entityTypeErr != null) return entityTypeErr;
+
+    final entityId = entityRes.value!;
+    final expectedType = params['entity_type'] as String?;
+    final actualType = _contentEntityTypeOf(entityId);
+    if (actualType == null ||
+        (expectedType != null && actualType != expectedType)) {
+      return err(404, 'NotFound', 'Entity not found: $entityId');
+    }
+    final tagIds = _entityTags
+        .where((e) => e['entity_id'] == entityId)
+        .map((e) => e['tag_id']!)
+        .toSet();
+    final tags = _tags
+        .where((t) => tagIds.contains(t['id']))
+        .map(_cloneMap)
+        .toList();
+    return ok(tags);
+  }
+
+  Map<String, dynamic>? _validateOptionalTagEntityType(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is! String || !MockLyraSeed.allowedTagEntityTypes.contains(raw)) {
+      return err(
+        400,
+        'InvalidValue',
+        "Parameter 'entity_type' must be one of ${MockLyraSeed.allowedTagEntityTypes.join(', ')}",
+      );
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Source_Data
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> getSourceDataByAsset(Map<String, dynamic> params) {
+    final rawHash =
+        params['file_hash'] ??
+        params['fileHash'] ??
+        params['asset_hash'] ??
+        params['hash'];
+    if (rawHash == null) {
+      return err(
+        400,
+        'MissingParameter',
+        "Missing required parameter 'file_hash'",
+      );
+    }
+    if (rawHash is! String) {
+      return err(400, 'InvalidValue', "Parameter 'file_hash' must be a string");
+    }
+    if (rawHash.trim().isEmpty) {
+      return err(
+        400,
+        'MissingParameter',
+        "Missing required parameter 'file_hash'",
+      );
+    }
+    final hash = rawHash.trim();
+    if (_findAsset(hash) == null) {
+      return err(404, 'AssetNotFound', 'Asset not found: $hash');
+    }
+    final record = _sourceData.where((s) => s['file_hash'] == hash).firstOrNull;
+    if (record == null) {
+      return err(404, 'NotFound', 'No Source_Data found for asset: $hash');
+    }
+    return ok(_cloneMap(record));
+  }
+
+  Map<String, dynamic> createSourceData(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'file_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final idOpt = _optString(params, 'id');
+    if (idOpt.error != null) return idOpt.error!;
+    final typeOpt = _optString(params, 'source_type');
+    if (typeOpt.error != null) return typeOpt.error!;
+    final pathOpt = _optString(params, 'original_path');
+    if (pathOpt.error != null) return pathOpt.error!;
+    final noteOpt = _optString(params, 'note');
+    if (noteOpt.error != null) return noteOpt.error!;
+
+    final trimmedHash = hashRes.value!;
+    if (_findAsset(trimmedHash) == null) {
+      return err(404, 'AssetNotFound', 'Asset not found: $trimmedHash');
+    }
+    final id = (idOpt.value != null && idOpt.value!.isNotEmpty)
+        ? idOpt.value!
+        : _nextId('src');
+    final record = <String, dynamic>{
+      'id': id,
+      'file_hash': trimmedHash,
+      'source_type': typeOpt.value ?? '',
+      'original_path': pathOpt.value ?? '',
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+      'note': noteOpt.value ?? '',
+    };
+    _sourceData.add(record);
+    return ok(
+      _cloneMap(record),
+      code: 201,
+      message: 'Create SourceData success.',
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Text & Entity_Text (Lyrics)
+  // ---------------------------------------------------------------------------
+
+  static ({String? value, Map<String, dynamic>? error})
+  _validateOptionalTextLanguage(dynamic rawLang) {
+    if (rawLang == null) {
+      return (value: null, error: null);
+    }
+    if (rawLang is! String || _hasControlChars(rawLang)) {
+      return (
+        value: null,
+        error: err(
+          400,
+          'InvalidValue',
+          "Parameter 'language' must be a valid single-line string",
+        ),
+      );
+    }
+    if (utf8.encode(rawLang).length > maxLanguageBytes) {
+      return (
+        value: null,
+        error: err(
+          400,
+          'InvalidValue',
+          "Parameter 'language' exceeds $maxLanguageBytes bytes",
+        ),
+      );
+    }
+    if (rawLang.isNotEmpty && rawLang.trim().isEmpty) {
+      return (
+        value: null,
+        error: err(
+          400,
+          'InvalidValue',
+          "Parameter 'language' cannot be whitespace-only",
+        ),
+      );
+    }
+    return (value: rawLang.trim(), error: null);
+  }
+
+  Map<String, dynamic> saveText(Map<String, dynamic> params) {
+    final entityRes = _reqString(params, 'entity_id');
+    if (entityRes.error != null) return entityRes.error!;
+    final roleRes = _reqString(params, 'role');
+    if (roleRes.error != null) return roleRes.error!;
+    final entityId = entityRes.value!;
+    final role = roleRes.value!;
+
+    if (!MockLyraSeed.allowedTextRoles.contains(role)) {
+      return err(400, 'InvalidValue', "Unsupported text role '$role'");
+    }
+
+    final hasContent =
+        params.containsKey('content') && params['content'] != null;
+    final hasTextHash =
+        params.containsKey('text_hash') && params['text_hash'] != null;
+    if (!hasContent && !hasTextHash) {
+      return err(
+        400,
+        'MissingParameter',
+        "Provide either 'content' or 'text_hash'",
+      );
+    }
+    if (hasContent && hasTextHash) {
+      return err(
+        400,
+        'InvalidValue',
+        "Provide only one of 'content' or 'text_hash', not both",
+      );
+    }
+
+    // Validate all request parameters before entity existence lookup
+    String? validatedTextHash;
+    String? validatedNormalizedContent;
+    String? validatedFormat;
+    String validatedLanguage = '';
+    int validatedContentBytes = 0;
+
+    if (hasTextHash) {
+      if (params.containsKey('format') || params.containsKey('language')) {
+        return err(
+          400,
+          'InvalidValue',
+          "'format' and 'language' cannot be provided when attaching by 'text_hash'",
+        );
+      }
+      final rawHash = params['text_hash'];
+      if (rawHash is! String || rawHash.trim().isEmpty) {
+        return err(400, 'InvalidValue', "Invalid 'text_hash'");
+      }
+      validatedTextHash = rawHash.trim();
+    } else {
+      final rawContent = params['content'];
+      final rawFormat = params['format'];
+      if (rawContent is! String) {
+        return err(400, 'InvalidValue', "Parameter 'content' must be a string");
+      }
+      if (rawContent.trim().isEmpty ||
+          _hasDisallowedMultilineControlChars(rawContent)) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'content' must be non-blank valid text without control characters",
+        );
+      }
+      if (rawFormat == null) {
+        return err(
+          400,
+          'MissingParameter',
+          "Missing required parameter 'format'",
+        );
+      }
+      if (rawFormat is! String || rawFormat.trim().isEmpty) {
+        return err(400, 'InvalidValue', "Invalid 'format'");
+      }
+      if (!MockLyraSeed.allowedTextFormats.contains(rawFormat)) {
+        return err(400, 'InvalidValue', "Unsupported text format '$rawFormat'");
+      }
+      final langRes = _validateOptionalTextLanguage(params['language']);
+      if (langRes.error != null) return langRes.error!;
+      validatedLanguage = langRes.value ?? '';
+      validatedFormat = rawFormat;
+      validatedNormalizedContent = rawContent
+          .replaceAll('\r\n', '\n')
+          .replaceAll('\r', '\n');
+      validatedContentBytes = utf8.encode(validatedNormalizedContent).length;
+      if (validatedContentBytes > maxTextContentBytes) {
+        return err(
+          400,
+          'OutOfRange',
+          'Text content exceeds 2 MiB maximum limit',
+        );
+      }
+    }
+
+    if (_contentEntityTypeOf(entityId) == null) {
+      return err(404, 'NotFound', 'Entity not found: $entityId');
+    }
+
+    late Map<String, dynamic> textMeta;
+    late String language;
+
+    if (hasTextHash) {
+      final existing = _texts
+          .where((t) => t['text_hash'] == validatedTextHash)
+          .firstOrNull;
+      if (existing == null) {
+        return err(404, 'NotFound', 'Text not found: $validatedTextHash');
+      }
+      textMeta = existing;
+      language = (existing['language'] as String?) ?? '';
+    } else {
+      language = validatedLanguage;
+      final textHash = MockLyraSeed.deterministicHex64(
+        'text:$validatedFormat:$language:$validatedNormalizedContent',
+      );
+      final existing = _texts
+          .where((t) => t['text_hash'] == textHash)
+          .firstOrNull;
+      if (existing != null) {
+        textMeta = existing;
+      } else {
+        final fileHash = MockLyraSeed.deterministicHex64('file:$textHash');
+        if (_findAsset(fileHash) == null) {
+          _assets.add({
+            'file_hash': fileHash,
+            'mime_type': MockLyraSeed.mimeTypeForTextFormat(validatedFormat!),
+            'asset_type': 'text',
+            'file_size': validatedContentBytes,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+            'verified': true,
+          });
+        }
+        textMeta = {
+          'text_hash': textHash,
+          'file_hash': fileHash,
+          'language': language,
+          'encoding': 'utf-8',
+          'format': validatedFormat,
+        };
+        _texts.add(textMeta);
+        _textContents[textHash] = validatedNormalizedContent!;
+      }
+    }
+
+    final textHash = textMeta['text_hash'] as String;
+    final sameSlotCount = _entityTexts.where((l) {
+      if (l['entity_id'] != entityId ||
+          l['role'] != role ||
+          l['text_hash'] == textHash) {
+        return false;
+      }
+      final linkedText = _texts
+          .where((t) => t['text_hash'] == l['text_hash'])
+          .firstOrNull;
+      return ((linkedText?['language'] as String?) ?? '') == language;
+    }).length;
+
+    // ON CONFLICT(entity_id, text_hash) DO UPDATE SET role = excluded.role
+    final existingLink = _entityTexts
+        .where((l) => l['entity_id'] == entityId && l['text_hash'] == textHash)
+        .firstOrNull;
+    if (existingLink != null) {
+      existingLink['role'] = role;
+    } else {
+      _entityTexts.add({
+        'entity_id': entityId,
+        'text_hash': textHash,
+        'role': role,
+      });
+    }
+
+    return ok(
+      {
+        'text_hash': textMeta['text_hash'],
+        'file_hash': textMeta['file_hash'],
+        'language': textMeta['language'],
+        'encoding': textMeta['encoding'],
+        'format': textMeta['format'],
+        'role': role,
+        'existing_same_slot_count': sameSlotCount,
+      },
+      code: 201,
+      message: 'Save Text success.',
+    );
+  }
+
+  Map<String, dynamic> getText(Map<String, dynamic> params) {
+    final hasTextHash =
+        params.containsKey('text_hash') && params['text_hash'] != null;
+    final hasEntityId =
+        params.containsKey('entity_id') && params['entity_id'] != null;
+    if (!hasTextHash && !hasEntityId) {
+      return err(
+        400,
+        'MissingParameter',
+        "Provide either 'text_hash' or 'entity_id'",
+      );
+    }
+    if (hasTextHash && hasEntityId) {
+      return err(
+        400,
+        'InvalidValue',
+        "Provide only one of 'text_hash' or 'entity_id', not both",
+      );
+    }
+
+    if (hasTextHash) {
+      if (params.containsKey('role') || params.containsKey('language')) {
+        return err(
+          400,
+          'InvalidValue',
+          "'role' and 'language' cannot be used with 'text_hash'",
+        );
+      }
+      final rawHash = params['text_hash'];
+      if (rawHash is! String || rawHash.trim().isEmpty) {
+        return err(400, 'InvalidValue', "Invalid 'text_hash'");
+      }
+      final text = _texts
+          .where((t) => t['text_hash'] == rawHash.trim())
+          .firstOrNull;
+      if (text == null) {
+        return err(404, 'NotFound', 'Text not found: $rawHash');
+      }
+      return ok({
+        'text_hash': text['text_hash'],
+        'file_hash': text['file_hash'],
+        'language': text['language'],
+        'encoding': text['encoding'],
+        'format': text['format'],
+        'role': null,
+        'content': _textContents[text['text_hash']] ?? '',
+      });
+    }
+
+    final entityId = params['entity_id'];
+    if (entityId is! String || entityId.trim().isEmpty) {
+      return err(400, 'InvalidValue', "Invalid 'entity_id'");
+    }
+    final role = params['role'];
+    if (role != null &&
+        (role is! String || !MockLyraSeed.allowedTextRoles.contains(role))) {
+      return err(400, 'InvalidValue', "Invalid 'role'");
+    }
+    final langRes = _validateOptionalTextLanguage(params['language']);
+    if (langRes.error != null) return langRes.error!;
+    final language = langRes.value;
+
+    if (_contentEntityTypeOf(entityId.trim()) == null) {
+      return err(404, 'NotFound', 'Entity not found: $entityId');
+    }
+
+    final matches = _entityTexts.where((l) {
+      if (l['entity_id'] != entityId.trim()) return false;
+      if (role != null && l['role'] != role) return false;
+      if (language != null) {
+        final text = _texts
+            .where((t) => t['text_hash'] == l['text_hash'])
+            .firstOrNull;
+        if (((text?['language'] as String?) ?? '') != language) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+
+    if (matches.isEmpty) {
+      return err(
+        404,
+        'NotFound',
+        'No matching text found for entity $entityId',
+      );
+    }
+    if (matches.length > 1) {
+      return err(
+        409,
+        'Conflict',
+        'Multiple texts match query for entity $entityId; specify role/language or text_hash',
+      );
+    }
+
+    final link = matches.first;
+    final text = _texts
+        .where((t) => t['text_hash'] == link['text_hash'])
+        .firstOrNull;
+    if (text == null) {
+      return err(404, 'NotFound', 'Text record missing');
+    }
+    return ok({
+      'text_hash': text['text_hash'],
+      'file_hash': text['file_hash'],
+      'language': text['language'],
+      'encoding': text['encoding'],
+      'format': text['format'],
+      'role': link['role'],
+      'content': _textContents[text['text_hash']] ?? '',
+    });
+  }
+
+  Map<String, dynamic> getEntityTexts(Map<String, dynamic> params) {
+    final entityRes = _reqString(params, 'entity_id');
+    if (entityRes.error != null) return entityRes.error!;
+    final role = params['role'];
+    if (role != null &&
+        (role is! String || !MockLyraSeed.allowedTextRoles.contains(role))) {
+      return err(400, 'InvalidValue', "Invalid 'role'");
+    }
+    final langRes = _validateOptionalTextLanguage(params['language']);
+    if (langRes.error != null) return langRes.error!;
+    final language = langRes.value;
+
+    final entityId = entityRes.value!;
+    if (_contentEntityTypeOf(entityId) == null) {
+      return err(404, 'NotFound', 'Entity not found: $entityId');
+    }
+
+    final results = <Map<String, dynamic>>[];
+    for (final link in _entityTexts) {
+      if (link['entity_id'] != entityId) continue;
+      if (role != null && link['role'] != role) continue;
+      final text = _texts
+          .where((t) => t['text_hash'] == link['text_hash'])
+          .firstOrNull;
+      if (text == null) continue;
+      if (language != null &&
+          ((text['language'] as String?) ?? '') != language) {
+        continue;
+      }
+      results.add({
+        'text_hash': text['text_hash'],
+        'file_hash': text['file_hash'],
+        'language': text['language'],
+        'encoding': text['encoding'],
+        'format': text['format'],
+        'role': link['role'],
+      });
+    }
+    return ok(results);
+  }
+
+  Map<String, dynamic> unlinkText(Map<String, dynamic> params) {
+    final entityRes = _reqString(params, 'entity_id');
+    if (entityRes.error != null) return entityRes.error!;
+    final hashRes = _reqString(params, 'text_hash');
+    if (hashRes.error != null) return hashRes.error!;
+
+    final entityId = entityRes.value!;
+    final textHash = hashRes.value!;
+    if (_contentEntityTypeOf(entityId) == null) {
+      return err(404, 'NotFound', 'Entity not found: $entityId');
+    }
+    final before = _entityTexts.length;
+    _entityTexts.removeWhere(
+      (l) => l['entity_id'] == entityId && l['text_hash'] == textHash,
+    );
+    if (_entityTexts.length == before) {
+      return err(
+        404,
+        'RelationNotFound',
+        'Text $textHash is not linked to entity $entityId',
+      );
+    }
+    return ok({
+      'entity_id': entityId,
+      'text_hash': textHash,
+    }, message: 'Unlink Text success.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: CAS Maintenance (`cas.*`)
+  // ---------------------------------------------------------------------------
+
+  Set<String> _referencedAssetHashes() {
+    final referenced = <String>{};
+    for (final link in _audioAssets) {
+      referenced.add(link['file_hash']!);
+    }
+    for (final img in _images) {
+      referenced.add(img['file_hash'] as String);
+    }
+    for (final txt in _texts) {
+      referenced.add(txt['file_hash'] as String);
+    }
+    return referenced;
+  }
+
+  List<Map<String, dynamic>> _collectCurrentOrphans() {
+    final referenced = _referencedAssetHashes();
+    final orphans = <Map<String, dynamic>>[];
+
+    for (final asset in _assets) {
+      final hash = asset['file_hash'] as String;
+      if (referenced.contains(hash)) continue;
+      final mime =
+          (asset['mime_type'] as String?) ?? 'application/octet-stream';
+      final assetType = (asset['asset_type'] as String?) ?? 'other';
+      final sdList = _sourceData
+          .where((s) => s['file_hash'] == hash)
+          .map(
+            (s) => {
+              'id': s['id'],
+              'source_type': s['source_type'],
+              'original_path': s['original_path'],
+              'created_at': s['created_at'],
+              'note': s['note'],
+            },
+          )
+          .toList();
+      final inspection = _orphanInspections[hash] != null
+          ? _cloneMap(_orphanInspections[hash]!)
+          : _defaultInspectionFor(assetType, mime);
+
+      orphans.add({
+        'file_hash': hash,
+        'source': 'db_orphan',
+        'path': MockLyraSeed.buildCasObjectPath(hash, mime),
+        'file_exists': true,
+        'file_size': (asset['file_size'] as int?) ?? 0,
+        'mime_type': mime,
+        'asset_type': assetType,
+        'created_at': asset['created_at'],
+        'source_data': sdList,
+        'inspection': inspection,
+      });
+    }
+
+    for (final untracked in _diskUntracked) {
+      orphans.add({
+        'file_hash': untracked['file_hash'],
+        'source': 'disk_untracked',
+        'path': untracked['path'],
+        'file_exists': untracked['file_exists'] ?? true,
+        'file_size': (untracked['file_size'] as int?) ?? 0,
+        'mime_type': untracked['mime_type'] ?? 'application/octet-stream',
+        'asset_type': untracked['asset_type'] ?? 'other',
+        'created_at': null,
+        'source_data': <Map<String, dynamic>>[],
+        'inspection': untracked['inspection'] != null
+            ? _cloneMap(untracked['inspection'] as Map<String, dynamic>)
+            : null,
+      });
+    }
+
+    return orphans;
+  }
+
+  Map<String, dynamic> _defaultInspectionFor(String assetType, String mime) {
+    final extUpper = MockLyraSeed.extensionForMime(mime).toUpperCase();
+    switch (assetType) {
+      case 'audio':
+        return {
+          'kind': 'audio',
+          'format': extUpper,
+          'duration': 180.0,
+          'sample_rate': 44100,
+          'channels': 2,
+          'has_cover_art': false,
+          'title': null,
+          'artist': null,
+          'album': null,
+        };
+      case 'image':
+        return {
+          'kind': 'image',
+          'format': extUpper,
+          'width': 1000,
+          'height': 1000,
+        };
+      case 'text':
+        return {
+          'kind': 'text',
+          'format': extUpper,
+          'preview': '',
+          'truncated': false,
+        };
+      default:
+        return {'kind': 'other', 'format': extUpper};
+    }
+  }
+
+  Map<String, dynamic> getCasStats() {
+    int totalBytes = 0;
+    int audioBytes = 0;
+    int imageBytes = 0;
+    int textBytes = 0;
+    int otherBytes = 0;
+
+    for (final asset in _assets) {
+      final size = (asset['file_size'] as int?) ?? 0;
+      final type = ((asset['asset_type'] as String?) ?? 'other').toLowerCase();
+      totalBytes += size;
+      switch (type) {
+        case 'audio':
+          audioBytes += size;
+          break;
+        case 'image':
+          imageBytes += size;
+          break;
+        case 'text':
+          textBytes += size;
+          break;
+        default:
+          otherBytes += size;
+          break;
+      }
+    }
+
+    int diskUntrackedBytes = 0;
+    for (final u in _diskUntracked) {
+      diskUntrackedBytes += (u['file_size'] as int?) ?? 0;
+    }
+
+    final totalObjects = _assets.length;
+    final diskObjects = totalObjects + _diskUntracked.length;
+    final diskBytes = totalBytes + diskUntrackedBytes;
+    final hasDiskMismatch =
+        diskObjects != totalObjects || diskBytes != totalBytes;
+
+    final orphans = _collectCurrentOrphans();
+    int orphanedBytes = 0;
+    for (final o in orphans) {
+      orphanedBytes += (o['file_size'] as int?) ?? 0;
+    }
+
+    return ok({
+      'total_objects': totalObjects,
+      'total_bytes': totalBytes,
+      'audio_bytes': audioBytes,
+      'image_bytes': imageBytes,
+      'text_bytes': textBytes,
+      'other_bytes': otherBytes,
+      'disk_objects': diskObjects,
+      'disk_bytes': diskBytes,
+      'has_disk_mismatch': hasDiskMismatch,
+      'waveform_cache_bytes': _waveformCacheBytes,
+      'database_bytes': _databaseSizeBytes + _walSizeBytes,
+      'orphaned_count': orphans.length,
+      'orphaned_bytes': orphanedBytes,
+    });
+  }
+
+  Map<String, dynamic> verifyCasAll() {
+    final mismatches = <Map<String, dynamic>>[];
+    int valid = 0;
+    int missing = 0;
+    int corrupted = 0;
+
+    for (final asset in _assets) {
+      final hash = asset['file_hash'] as String;
+      final verified = (asset['verified'] as bool?) ?? true;
+      if (verified) {
+        valid += 1;
+      } else {
+        corrupted += 1;
+        final mime =
+            (asset['mime_type'] as String?) ?? 'application/octet-stream';
+        mismatches.add({
+          'file_hash': hash,
+          'reason': 'hash_mismatch',
+          'expected_hash': hash,
+          'actual_hash': MockLyraSeed.deterministicHex64('corrupted:$hash'),
+          'path': MockLyraSeed.buildCasObjectPath(hash, mime),
+        });
+      }
+    }
+
+    for (final untracked in _diskUntracked) {
+      final hash = untracked['file_hash'] as String;
+      mismatches.add({
+        'file_hash': hash,
+        'reason': 'untracked',
+        'expected_hash': null,
+        'actual_hash': hash,
+        'path': untracked['path'],
+      });
+    }
+
+    return ok({
+      'checked': _assets.length,
+      'valid': valid,
+      'missing': missing,
+      'corrupted': corrupted,
+      'untracked': _diskUntracked.length,
+      'mismatches': mismatches,
+    });
+  }
+
+  Map<String, dynamic> pruneCasOrphans(Map<String, dynamic> params) {
+    if (params.containsKey('dry_run') && params['dry_run'] is! bool) {
+      return err(400, 'InvalidValue', "Parameter 'dry_run' must be a boolean");
+    }
+    Set<String>? filterHashes;
+    if (params.containsKey('file_hashes')) {
+      final rawHashes = params['file_hashes'];
+      if (rawHashes is! List) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'file_hashes' must be an array of strings",
+        );
+      }
+      filterHashes = <String>{};
+      for (final item in rawHashes) {
+        if (item is! String || item.isEmpty || _hasControlChars(item)) {
+          return err(
+            400,
+            'InvalidValue',
+            "Every item in 'file_hashes' must be a non-empty valid string",
+          );
+        }
+        filterHashes.add(item);
+      }
+    }
+
+    final dryRun = (params['dry_run'] as bool?) ?? false;
+    final allOrphans = _collectCurrentOrphans();
+    final matched = filterHashes == null
+        ? allOrphans
+        : allOrphans
+              .where((o) => filterHashes!.contains(o['file_hash']))
+              .toList();
+
+    int freedBytes = 0;
+    for (final o in matched) {
+      freedBytes += (o['file_size'] as int?) ?? 0;
+    }
+
+    if (!dryRun) {
+      final dbHashesToDelete = matched
+          .where((o) => o['source'] == 'db_orphan')
+          .map((o) => o['file_hash'] as String)
+          .toSet();
+      final diskHashesToDelete = matched
+          .where((o) => o['source'] == 'disk_untracked')
+          .map((o) => o['file_hash'] as String)
+          .toSet();
+
+      _assets.removeWhere((a) => dbHashesToDelete.contains(a['file_hash']));
+      _sourceData.removeWhere((s) => dbHashesToDelete.contains(s['file_hash']));
+      for (final h in dbHashesToDelete) {
+        _orphanInspections.remove(h);
+      }
+      _diskUntracked.removeWhere(
+        (u) => diskHashesToDelete.contains(u['file_hash']),
+      );
+    }
+
+    return ok({
+      'dry_run': dryRun,
+      'deleted_count': matched.length,
+      'freed_bytes': freedBytes,
+      'orphans': matched,
+    });
+  }
+
+  Map<String, dynamic> clearCasWaveforms() {
+    final clearedFiles = _waveformCacheFiles;
+    final freedBytes = _waveformCacheBytes;
+    _waveformCacheFiles = 0;
+    _waveformCacheBytes = 0;
+    return ok({'cleared_files': clearedFiles, 'freed_bytes': freedBytes});
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Database Maintenance & 20-Table Explorer (`db.*`)
+  // Exact 1:1 column alignment with `core/src/services/database_context.cpp`
+  // ---------------------------------------------------------------------------
+
+  ({List<String> columns, List<Map<String, dynamic>> rows}) _projectTable(
+    String tableName,
+  ) {
+    switch (tableName) {
+      case 'Entity':
+        final rows = <Map<String, dynamic>>[
+          ..._tracks.map(
+            (t) => {
+              'id': t['id'],
+              'entity_type': 'track',
+              'created_at': '2026-01-15T10:30:00.000Z',
+              'updated_at': '2026-01-15T10:30:00.000Z',
+            },
+          ),
+          ..._artists.map(
+            (a) => {
+              'id': a['id'],
+              'entity_type': 'artist',
+              'created_at': a['created_at'],
+              'updated_at': a['created_at'],
+            },
+          ),
+          ..._albums.map(
+            (a) => {
+              'id': a['id'],
+              'entity_type': 'album',
+              'created_at': a['created_at'],
+              'updated_at': a['created_at'],
+            },
+          ),
+          ..._works.map(
+            (w) => {
+              'id': w['id'],
+              'entity_type': 'work',
+              'created_at': '2026-01-01T00:00:00.000Z',
+              'updated_at': '2026-01-01T00:00:00.000Z',
+            },
+          ),
+          ..._playlists.map(
+            (p) => {
+              'id': p['id'],
+              'entity_type': 'playlist',
+              'created_at': p['created_at'],
+              'updated_at': p['updated_at'] ?? p['created_at'],
+            },
+          ),
+          ..._tags.map(
+            (t) => {
+              'id': t['id'],
+              'entity_type': 'tag',
+              'created_at': t['created_at'],
+              'updated_at': t['created_at'],
+            },
+          ),
+        ];
+        return (
+          columns: ['id', 'entity_type', 'created_at', 'updated_at'],
+          rows: rows,
+        );
+      case 'Track':
+        return (
+          columns: [
+            'id',
+            'work_id',
+            'pcm_hash',
+            'title',
+            'recording_year',
+            'recording_month',
+            'recording_day',
+            'recording_location',
+            'duration',
+            'isrc',
+            'musicbrainz_id',
+            'ytm_id',
+            'spotify_id',
+          ],
+          rows: _tracks
+              .map(
+                (t) => {
+                  'id': t['id'],
+                  'work_id': t['work_id'],
+                  'pcm_hash': t['pcm_hash'],
+                  'title': t['title'],
+                  'recording_year': t['recording_year'],
+                  'recording_month': t['recording_month'],
+                  'recording_day': t['recording_day'],
+                  'recording_location': t['recording_location'],
+                  'duration': t['duration'],
+                  'isrc': t['isrc'],
+                  'musicbrainz_id': t['musicbrainz_id'],
+                  'ytm_id': t['ytm_id'],
+                  'spotify_id': t['spotify_id'],
+                },
+              )
+              .toList(),
+        );
+      case 'Artist':
+        return (
+          columns: ['id', 'name', 'musicbrainz_id', 'spotify_id', 'ytm_id'],
+          rows: _artists
+              .map(
+                (a) => {
+                  'id': a['id'],
+                  'name': a['name'],
+                  'musicbrainz_id': a['musicbrainz_id'],
+                  'spotify_id': a['spotify_id'],
+                  'ytm_id': a['ytm_id'],
+                },
+              )
+              .toList(),
+        );
+      case 'Album':
+        return (
+          columns: [
+            'id',
+            'title',
+            'release_year',
+            'release_month',
+            'release_day',
+          ],
+          rows: _albums
+              .map(
+                (a) => {
+                  'id': a['id'],
+                  'title': a['title'],
+                  'release_year': a['release_year'],
+                  'release_month': a['release_month'],
+                  'release_day': a['release_day'],
+                },
+              )
+              .toList(),
+        );
+      case 'Work':
+        return (
+          columns: [
+            'id',
+            'title',
+            'composition_start_year',
+            'composition_end_year',
+            'composition_date_text',
+            'iswc',
+            'musicbrainz_id',
+          ],
+          rows: _works
+              .map(
+                (w) => {
+                  'id': w['id'],
+                  'title': w['title'],
+                  'composition_start_year': w['composition_start_year'],
+                  'composition_end_year': w['composition_end_year'],
+                  'composition_date_text': w['composition_date_text'],
+                  'iswc': w['iswc'],
+                  'musicbrainz_id': w['musicbrainz_id'],
+                },
+              )
+              .toList(),
+        );
+      case 'Playlist':
+        return (
+          columns: ['id', 'title', 'description'],
+          rows: _playlists
+              .map(
+                (p) => {
+                  'id': p['id'],
+                  'title': p['title'],
+                  'description': p['description'],
+                },
+              )
+              .toList(),
+        );
+      case 'Tag':
+        return (
+          columns: ['id', 'name', 'category', 'created_at'],
+          rows: _tags.map(_cloneMap).toList(),
+        );
+      case 'Asset':
+        return (
+          columns: [
+            'file_hash',
+            'mime_type',
+            'asset_type',
+            'file_size',
+            'created_at',
+          ],
+          rows: _assets
+              .map(
+                (a) => {
+                  'file_hash': a['file_hash'],
+                  'mime_type': a['mime_type'],
+                  'asset_type': a['asset_type'],
+                  'file_size': a['file_size'],
+                  'created_at': a['created_at'],
+                },
+              )
+              .toList(),
+        );
+      case 'Audio':
+        return (
+          columns: [
+            'pcm_hash',
+            'parent_hash',
+            'quality_score',
+            'bit_depth',
+            'sample_rate',
+            'channels',
+            'duration',
+            'integrated_loudness',
+            'true_peak',
+          ],
+          rows: _audios.map(_cloneMap).toList(),
+        );
+      case 'Image':
+        return (
+          columns: [
+            'image_hash',
+            'file_hash',
+            'width',
+            'height',
+            'dominant_color',
+          ],
+          rows: _images
+              .map(
+                (i) => {
+                  'image_hash': i['image_hash'],
+                  'file_hash': i['file_hash'],
+                  'width': i['width'],
+                  'height': i['height'],
+                  'dominant_color': i['dominant_color'],
+                },
+              )
+              .toList(),
+        );
+      case 'Text':
+        return (
+          columns: ['text_hash', 'file_hash', 'language', 'encoding', 'format'],
+          rows: _texts.map(_cloneMap).toList(),
+        );
+      case 'Source_Data':
+        return (
+          columns: [
+            'id',
+            'file_hash',
+            'source_type',
+            'original_path',
+            'created_at',
+            'note',
+          ],
+          rows: _sourceData.map(_cloneMap).toList(),
+        );
+      case 'System_Config':
+        // Core only persists writable settings (never storage.* or detected_cpu_cores).
+        final cfgJson = _buildConfigJson();
+        final rows = <Map<String, dynamic>>[];
+        for (final sectionName in ['database', 'audio', 'ingestion']) {
+          final section = cfgJson[sectionName] as Map<String, dynamic>;
+          for (final kv in section.entries) {
+            if (sectionName == 'ingestion' && kv.key == 'detected_cpu_cores') {
+              continue;
+            }
+            rows.add({
+              'key': '$sectionName.${kv.key}',
+              'value': kv.value?.toString() ?? '',
+              'updated_at': _configUpdatedAt,
+            });
+          }
+        }
+        return (columns: ['key', 'value', 'updated_at'], rows: rows);
+      case 'Audio_Asset':
+        return (
+          columns: ['pcm_hash', 'file_hash'],
+          rows: _audioAssets.map((l) => Map<String, dynamic>.from(l)).toList(),
+        );
+      case 'Track_Artist':
+        return (
+          columns: ['track_id', 'artist_id', 'role', 'position'],
+          rows: _trackArtists.map(_cloneMap).toList(),
+        );
+      case 'Track_Album':
+        return (
+          columns: ['track_id', 'album_id', 'position'],
+          rows: _trackAlbums
+              .map(
+                (l) => {
+                  'track_id': l['track_id'],
+                  'album_id': l['album_id'],
+                  'position': l['position'],
+                },
+              )
+              .toList(),
+        );
+      case 'Playlist_Track':
+        final rows = <Map<String, dynamic>>[];
+        for (final entry in _playlistTracks.entries) {
+          for (int i = 0; i < entry.value.length; i++) {
+            rows.add({
+              'playlist_id': entry.key,
+              'track_id': entry.value[i],
+              'position': i,
+            });
+          }
+        }
+        return (columns: ['playlist_id', 'track_id', 'position'], rows: rows);
+      case 'Entity_Images':
+        return (
+          columns: ['entity_id', 'image_hash', 'role'],
+          rows: _entityImages.map(_cloneMap).toList(),
+        );
+      case 'Entity_Tag':
+        return (
+          columns: ['entity_id', 'tag_id'],
+          rows: _entityTags.map((l) => Map<String, dynamic>.from(l)).toList(),
+        );
+      case 'Entity_Text':
+        return (
+          columns: ['entity_id', 'text_hash', 'role'],
+          rows: _entityTexts
+              .map(
+                (l) => {
+                  'entity_id': l['entity_id'],
+                  'text_hash': l['text_hash'],
+                  'role': l['role'],
+                },
+              )
+              .toList(),
+        );
+      default:
+        return (columns: const [], rows: const []);
+    }
+  }
+
+  Map<String, dynamic> getDbStats() {
+    final tableStats = MockLyraSeed.allowedTables.map((spec) {
+      final name = spec['table_name'] as String;
+      final projected = _projectTable(name);
+      return {
+        'table_name': name,
+        'record_count': projected.rows.length,
+        'role': spec['role'],
+        'is_junction': spec['is_junction'],
+        'details': null,
+      };
+    }).toList();
+
+    final pageCount = (_databaseSizeBytes / _pageSizeBytes).ceil();
+    return ok({
+      'database_path': MockLyraSeed.mockDatabasePath,
+      'database_size_bytes': _databaseSizeBytes,
+      'wal_size_bytes': _walSizeBytes,
+      'wal_uncommitted_pages': _walUncommittedPages,
+      'reclaimable_size_bytes': _reclaimableSizeBytes,
+      'integrity_status': _integrityStatus,
+      'page_size_bytes': _pageSizeBytes,
+      'page_count': pageCount,
+      'schema_version': _schemaVersion,
+      'sqlite_version': _sqliteVersion,
+      'journal_mode': _journalMode,
+      'table_stats': tableStats,
+    });
+  }
+
+  Map<String, dynamic> browseDbTable(Map<String, dynamic> params) {
+    final table = params['table'];
+    if (table == null) {
+      return err(400, 'MissingParameter', "Missing required parameter 'table'");
+    }
+    if (table is! String || table.isEmpty || _hasControlChars(table)) {
+      return err(400, 'InvalidValue', "Invalid 'table' parameter");
+    }
+    final allowed = MockLyraSeed.allowedTables.any(
+      (spec) => spec['table_name'] == table,
+    );
+    if (!allowed) {
+      return err(
+        400,
+        'InvalidValue',
+        "Table '$table' is not in the allowed schema whitelist",
+      );
+    }
+
+    final pageErr = _validatePagination(
+      params,
+      defaultLimit: 50,
+      maxLimit: maxBrowseLimit,
+    );
+    if (pageErr != null) return pageErr;
+    final p = _extractPagination(params, defaultLimit: 50);
+
+    final projected = _projectTable(table);
+    final tableTotal = projected.rows.length;
+    var filtered = projected.rows;
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      filtered = projected.rows.where((row) {
+        return row.values.any(
+          (v) => v != null && v.toString().toLowerCase().contains(q),
+        );
+      }).toList();
+    }
+
+    final total = filtered.length;
+    final start = p.offset.clamp(0, total);
+    final end = math.min(start + p.limit, total);
+    final pageRows = start < end
+        ? filtered.sublist(start, end).map(_cloneMap).toList()
+        : <Map<String, dynamic>>[];
+
+    return ok({
+      'table': table,
+      'columns': projected.columns,
+      'rows': pageRows,
+      'total': total,
+      'table_total': tableTotal,
+      'offset': p.offset,
+      'limit': p.limit,
+    });
+  }
+
+  Map<String, dynamic> checkpointDb() {
+    final frames = _walUncommittedPages;
+    _walUncommittedPages = 0;
+    _walSizeBytes = 0;
+    return ok({
+      'busy': false,
+      'log_frames': frames,
+      'checkpointed_frames': frames,
+      'remaining_frames': 0,
+      'wal_size_bytes': _walSizeBytes,
+    });
+  }
+
+  Map<String, dynamic> vacuumDb() {
+    final before = _databaseSizeBytes + _walSizeBytes;
+    final reclaimed = math.min(_reclaimableSizeBytes, _databaseSizeBytes);
+    _databaseSizeBytes = math.max(
+      _pageSizeBytes,
+      _databaseSizeBytes - reclaimed,
+    );
+    _reclaimableSizeBytes = 0;
+    _walSizeBytes = 0;
+    _walUncommittedPages = 0;
+    final after = _databaseSizeBytes;
+    return ok({
+      'size_before_bytes': before,
+      'size_after_bytes': after,
+      'reclaimed_bytes': math.max(0, before - after),
+      'checkpoint_busy': false,
+    });
+  }
+
+  Map<String, dynamic> integrityCheckDb() {
+    _integrityStatus = 'OK';
+    return ok({'ok': true, 'status': 'OK', 'errors': <String>[]});
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Audio Resolution, Comparison, Devices, & System Config
+  // ---------------------------------------------------------------------------
+
+  ({MockResolvedAudioTarget? target, Map<String, dynamic>? error})
+  resolveAudioTargetChecked(Map<String, dynamic> params) {
+    const targetKeys = [
+      'file_path',
+      'file_hash',
+      'asset_id',
+      'track_id',
+      'id',
+      'pcm_hash',
+      'audio_id',
+    ];
+    for (final key in targetKeys) {
+      final check = _optString(params, key);
+      if (check.error != null) {
+        return (target: null, error: check.error);
+      }
+      // Match Core `reject_empty_string_keys` (`router.cpp:1658-1666`).
+      if (check.value != null && check.value!.trim().isEmpty) {
+        return (
+          target: null,
+          error: err(
+            400,
+            'MissingParameter',
+            "Parameter '$key' must not be empty",
+          ),
+        );
+      }
+    }
+
+    final filePath = (params['file_path'] as String?)?.trim();
+    final fileHash = ((params['file_hash'] ?? params['asset_id']) as String?)
+        ?.trim();
+    final trackId = ((params['track_id'] ?? params['id']) as String?)?.trim();
+    final pcmHash = ((params['pcm_hash'] ?? params['audio_id']) as String?)
+        ?.trim();
+
+    if ((filePath == null || filePath.isEmpty) &&
+        (fileHash == null || fileHash.isEmpty) &&
+        (trackId == null || trackId.isEmpty) &&
+        (pcmHash == null || pcmHash.isEmpty)) {
+      return (
+        target: null,
+        error: err(
+          400,
+          'MissingParameter',
+          "Provide one of 'file_path', 'file_hash', 'track_id', or 'pcm_hash'",
+        ),
+      );
+    }
+
+    // Core precedence (`router.cpp:1676-1688`):
+    // file_path -> file_hash/asset_id -> track_id/id -> pcm_hash/audio_id
+    if (filePath != null && filePath.isNotEmpty) {
+      for (final link in _audioAssets) {
+        if (filePath.contains(link['file_hash']!)) {
+          final audio = _findAudio(link['pcm_hash']!);
+          if (audio != null) {
+            return (
+              target: MockResolvedAudioTarget(
+                filePath: filePath,
+                durationSeconds: ((audio['duration'] as num?) ?? 180.0)
+                    .toDouble(),
+                pcmHash: audio['pcm_hash'] as String,
+              ),
+              error: null,
+            );
+          }
+        }
+      }
+      return (
+        target: MockResolvedAudioTarget(
+          filePath: filePath,
+          durationSeconds: 180.0,
+        ),
+        error: null,
+      );
+    }
+
+    if (fileHash != null && fileHash.isNotEmpty) {
+      final asset = _findAsset(fileHash);
+      if (asset == null) {
+        return (
+          target: null,
+          error: err(404, 'AssetNotFound', 'Asset not found: $fileHash'),
+        );
+      }
+      final link = _audioAssets
+          .where((l) => l['file_hash'] == fileHash)
+          .firstOrNull;
+      final audio = link != null ? _findAudio(link['pcm_hash']!) : null;
+      final mime = (asset['mime_type'] as String?) ?? 'audio/flac';
+      return (
+        target: MockResolvedAudioTarget(
+          filePath: MockLyraSeed.buildCasObjectPath(fileHash, mime),
+          durationSeconds: ((audio?['duration'] as num?) ?? 180.0).toDouble(),
+          pcmHash: audio?['pcm_hash'] as String?,
+        ),
+        error: null,
+      );
+    }
+
+    if (trackId != null && trackId.isNotEmpty) {
+      final track = _findById(_tracks, trackId);
+      if (track == null) {
+        return (
+          target: null,
+          error: err(404, 'TrackNotFound', 'Track not found: $trackId'),
+        );
+      }
+      final trackPcm = (track['pcm_hash'] as String?) ?? '';
+      final resolved = _resolveTargetByPcmHash(
+        trackPcm,
+        fallbackDurationSec:
+            ((track['duration'] as num?)?.toDouble() ?? 180000.0) / 1000.0,
+      );
+      if (resolved == null) {
+        return (
+          target: null,
+          error: err(404, 'AudioNotFound', 'Audio not found: $trackPcm'),
+        );
+      }
+      return (target: resolved, error: null);
+    }
+
+    final resolved = _resolveTargetByPcmHash(pcmHash!);
+    if (resolved == null) {
+      return (
+        target: null,
+        error: err(404, 'AudioNotFound', 'Audio not found: $pcmHash'),
+      );
+    }
+    return (target: resolved, error: null);
+  }
+
+  MockResolvedAudioTarget? _resolveTargetByPcmHash(
+    String pcmHash, {
+    double fallbackDurationSec = 180.0,
+  }) {
+    final audio = _findAudio(pcmHash);
+    if (audio == null) return null;
+    final assets = _assetsForAudio(pcmHash);
+    final fileHash = assets.isNotEmpty
+        ? assets.first['file_hash'] as String
+        : pcmHash;
+    final mime = assets.isNotEmpty
+        ? ((assets.first['mime_type'] as String?) ?? 'audio/flac')
+        : 'audio/flac';
+    return MockResolvedAudioTarget(
+      filePath: MockLyraSeed.buildCasObjectPath(fileHash, mime),
+      durationSeconds:
+          ((audio['duration'] as num?)?.toDouble() ?? fallbackDurationSec),
+      pcmHash: pcmHash,
+    );
+  }
+
+  /// Resolves waveform target matching Core `router.cpp:1894-1920` (`track_id`
+  /// checked first, rejecting empty target strings fail-fast, and verifying
+  /// entity existence in `_tracks` and `_audios`).
+  ({String? pcmHash, Map<String, dynamic>? error}) resolveWaveformPcmHash(
+    Map<String, dynamic> params,
+  ) {
+    final trackOpt = _optString(params, 'track_id');
+    if (trackOpt.error != null) return (pcmHash: null, error: trackOpt.error);
+    final pcmOpt = _optString(params, 'pcm_hash');
+    if (pcmOpt.error != null) return (pcmHash: null, error: pcmOpt.error);
+
+    if (trackOpt.value != null && trackOpt.value!.trim().isEmpty) {
+      return (
+        pcmHash: null,
+        error: err(
+          400,
+          'MissingParameter',
+          "Parameter 'track_id' must not be empty",
+        ),
+      );
+    }
+    if (pcmOpt.value != null && pcmOpt.value!.trim().isEmpty) {
+      return (
+        pcmHash: null,
+        error: err(
+          400,
+          'MissingParameter',
+          "Parameter 'pcm_hash' must not be empty",
+        ),
+      );
+    }
+
+    final trackId = trackOpt.value?.trim();
+    final pcmHash = pcmOpt.value?.trim();
+    if (trackId == null && pcmHash == null) {
+      return (
+        pcmHash: null,
+        error: err(
+          400,
+          'MissingParameter',
+          "Provide either 'track_id' or 'pcm_hash'",
+        ),
+      );
+    }
+
+    if (trackId != null) {
+      final track = _findById(_tracks, trackId);
+      if (track == null) {
+        return (
+          pcmHash: null,
+          error: err(404, 'TrackNotFound', 'Track not found: $trackId'),
+        );
+      }
+      final trackPcm = (track['pcm_hash'] as String?) ?? '';
+      if (_findAudio(trackPcm) == null) {
+        return (
+          pcmHash: null,
+          error: err(404, 'AudioNotFound', 'Audio not found: $trackPcm'),
+        );
+      }
+      return (pcmHash: trackPcm, error: null);
+    }
+
+    if (_findAudio(pcmHash!) == null) {
+      return (
+        pcmHash: null,
+        error: err(404, 'AudioNotFound', 'Audio not found: $pcmHash'),
+      );
+    }
+    return (pcmHash: pcmHash, error: null);
+  }
+
+  Map<String, dynamic> compareAudioVersions(Map<String, dynamic> params) {
+    final candidates = <Map<String, dynamic>>[];
+
+    final trackOpt = _optString(params, 'track_id');
+    if (trackOpt.error != null) return trackOpt.error!;
+    final trackId = trackOpt.value?.trim();
+    final pcmHashes = params['pcm_hashes'];
+
+    if (trackId != null && trackId.isNotEmpty) {
+      final versionsRes = getAudioVersions({'track_id': trackId});
+      if (versionsRes['code'] != 200) return versionsRes;
+      candidates.addAll(
+        (versionsRes['data'] as List).cast<Map<String, dynamic>>(),
+      );
+    } else if (pcmHashes != null) {
+      if (pcmHashes is! List || pcmHashes.isEmpty) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'pcm_hashes' must be a non-empty array of strings",
+        );
+      }
+      for (final h in pcmHashes) {
+        if (h is! String || h.trim().isEmpty) {
+          return err(
+            400,
+            'InvalidValue',
+            "All entries in 'pcm_hashes' must be non-empty strings",
+          );
+        }
+        final audio = _findAudio(h.trim());
+        if (audio == null) {
+          return err(404, 'AudioNotFound', 'Audio not found: $h');
+        }
+        candidates.add(_hydrateAudio(audio));
+      }
+    } else {
+      return err(
+        400,
+        'MissingParameter',
+        "Provide either 'track_id' or non-empty 'pcm_hashes'",
+      );
+    }
+
+    final versions = candidates.map((a) {
+      final assets =
+          (a['assets'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+      final mime = assets.isNotEmpty
+          ? ((assets.first['mime_type'] as String?) ?? 'audio/flac')
+          : 'audio/flac';
+      final format = MockLyraSeed.formatLabelForMime(mime);
+      final isLossless = format == 'FLAC' || format == 'WAV' || format == 'DSD';
+      final fileSize = assets.isNotEmpty
+          ? (assets.first['file_size'] as int? ?? 0)
+          : 0;
+      return {
+        'pcm_hash': a['pcm_hash'],
+        'format': format,
+        'quality_score': a['quality_score'],
+        'is_lossless': isLossless,
+        'file_size': fileSize,
+        'is_master': ((a['parent_hash'] as String?) ?? '').isEmpty,
+      };
+    }).toList();
+
+    versions.sort((a, b) {
+      final losslessCmp =
+          ((b['is_lossless'] as bool) ? 1 : 0) -
+          ((a['is_lossless'] as bool) ? 1 : 0);
+      if (losslessCmp != 0) return losslessCmp;
+      return ((b['quality_score'] as int?) ?? 0).compareTo(
+        (a['quality_score'] as int?) ?? 0,
+      );
+    });
+
+    return ok({
+      'recommended_master': versions.isNotEmpty
+          ? versions.first['pcm_hash']
+          : '',
+      'versions': versions,
+    });
+  }
+
+  bool _isKnownAudioDevice(String deviceId) =>
+      _audioDevices.any((d) => d['id'] == deviceId);
+
+  Map<String, dynamic> listAudioDevices() => ok({
+    'devices': _cloneListOfMaps(_audioDevices),
+    'current_device_id': _audioOutputDeviceId,
+  });
+
+  Map<String, dynamic> setAudioOutputDevice(Map<String, dynamic> params) {
+    if (!params.containsKey('device_id') || params['device_id'] == null) {
+      return err(
+        400,
+        'MissingParameter',
+        "Missing required parameter 'device_id'",
+      );
+    }
+    final raw = params['device_id'];
+    if (raw is! String || raw.isEmpty || !_isKnownAudioDevice(raw)) {
+      return err(400, 'InvalidValue', "Unknown audio device '$raw'");
+    }
+    _audioOutputDeviceId = raw;
+    _engineConfig = _engineConfig.copyWith(
+      audio: _engineConfig.audio.copyWith(outputDeviceId: _audioOutputDeviceId),
+    );
+    _configUpdatedAt = DateTime.now().toUtc().toIso8601String();
+    return ok({
+      'device_id': _audioOutputDeviceId,
+      'success': true,
+    }, message: 'Output device updated successfully.');
+  }
+
+  Map<String, dynamic> _buildConfigJson() {
+    final json = _engineConfig.toJson();
+    final audio = Map<String, dynamic>.from(
+      json['audio'] as Map<String, dynamic>,
+    );
+    audio['volume'] = _audioVolume;
+    json['audio'] = audio;
+    return json;
+  }
+
+  Map<String, dynamic> getSystemConfig() => ok(_buildConfigJson());
+
+  Map<String, dynamic> setSystemConfig(Map<String, dynamic> params) {
+    if (params.isEmpty) {
+      return err(400, 'InvalidValue', 'No settings provided to update');
+    }
+
+    const allowedSections = {'storage', 'database', 'audio', 'ingestion'};
+    const readOnlyStorageKeys = {
+      'storage_root',
+      'database_path',
+      'cas_objects_dir',
+    };
+    const allowedDatabaseKeys = {
+      'cache_size_kb',
+      'mmap_size_bytes',
+      'busy_timeout_ms',
+      'wal_autocheckpoint',
+    };
+    const allowedAudioKeys = {
+      'output_device_id',
+      'volume',
+      'buffer_size_frames',
+      'exclusive_mode',
+      'volume_mode',
+      'resampler_quality',
+      'dsd_mode',
+    };
+    const allowedIngestionKeys = {
+      'parallel_threads',
+      'detected_cpu_cores',
+      'mode',
+    };
+
+    int settingCount = 0;
+    for (final entry in params.entries) {
+      final section = entry.key;
+      final value = entry.value;
+      if (!allowedSections.contains(section)) {
+        return err(400, 'InvalidValue', "Unknown config section '$section'");
+      }
+      if (value is! Map) {
+        return err(
+          400,
+          'InvalidValue',
+          "Config section '$section' must be a JSON object",
+        );
+      }
+      if (value.isEmpty) {
+        return err(
+          400,
+          'InvalidValue',
+          "Config section '$section' must not be empty",
+        );
+      }
+      for (final kv in value.entries) {
+        final key = kv.key.toString();
+        final v = kv.value;
+        settingCount += 1;
+        if (v == null) {
+          return err(
+            400,
+            'InvalidValue',
+            "Config key '$section.$key' cannot be null",
+          );
+        }
+        if (section == 'storage') {
+          if (readOnlyStorageKeys.contains(key)) {
+            return err(
+              400,
+              'InvalidValue',
+              "Config key 'storage.$key' is read-only",
+            );
+          }
+          return err(400, 'InvalidValue', "Unknown config key 'storage.$key'");
+        }
+        if (section == 'database') {
+          if (!allowedDatabaseKeys.contains(key)) {
+            return err(
+              400,
+              'InvalidValue',
+              "Unknown config key 'database.$key'",
+            );
+          }
+          if (v is! int) {
+            return err(
+              400,
+              'InvalidValue',
+              "Config key 'database.$key' must be an integer",
+            );
+          }
+          if (key == 'cache_size_kb' && (v < 1024 || v > 4194304)) {
+            return err(
+              400,
+              'OutOfRange',
+              'database.cache_size_kb must be 1024..4194304',
+            );
+          }
+          if (key == 'mmap_size_bytes' && (v < 0 || v > 107374182400)) {
+            return err(
+              400,
+              'OutOfRange',
+              'database.mmap_size_bytes must be 0..107374182400',
+            );
+          }
+          if (key == 'busy_timeout_ms' && v < 1000) {
+            return err(
+              400,
+              'OutOfRange',
+              'database.busy_timeout_ms must be >= 1000',
+            );
+          }
+          if (key == 'wal_autocheckpoint' && v < 10) {
+            return err(
+              400,
+              'OutOfRange',
+              'database.wal_autocheckpoint must be >= 10',
+            );
+          }
+        }
+        if (section == 'audio') {
+          if (!allowedAudioKeys.contains(key)) {
+            return err(400, 'InvalidValue', "Unknown config key 'audio.$key'");
+          }
+          if (key == 'output_device_id') {
+            if (v is! String || v.isEmpty || !_isKnownAudioDevice(v)) {
+              return err(
+                400,
+                'InvalidValue',
+                "Unknown audio.output_device_id '$v'",
+              );
+            }
+          }
+          if (key == 'volume') {
+            if (v is! num || !v.isFinite) {
+              return err(
+                400,
+                'InvalidValue',
+                'audio.volume must be a finite number',
+              );
+            }
+            if (v < 0.0 || v > 1.0) {
+              return err(400, 'OutOfRange', 'audio.volume must be 0.0..1.0');
+            }
+          }
+          if (key == 'exclusive_mode' && v is! bool) {
+            return err(
+              400,
+              'InvalidValue',
+              'audio.exclusive_mode must be a boolean',
+            );
+          }
+          if (key == 'volume_mode' &&
+              (v is! String || !{'linear', 'log', 'fixed'}.contains(v))) {
+            return err(400, 'InvalidValue', "Invalid audio.volume_mode '$v'");
+          }
+          if (key == 'resampler_quality' &&
+              (v is! String ||
+                  !{'native', 'sinc_medium', 'soxr_hq'}.contains(v))) {
+            return err(
+              400,
+              'InvalidValue',
+              "Invalid audio.resampler_quality '$v'",
+            );
+          }
+          if (key == 'dsd_mode' &&
+              (v is! String || !{'dop', 'pcm_transcode'}.contains(v))) {
+            return err(400, 'InvalidValue', "Invalid audio.dsd_mode '$v'");
+          }
+          if (key == 'buffer_size_frames') {
+            if (v is! int) {
+              return err(
+                400,
+                'InvalidValue',
+                'audio.buffer_size_frames must be an integer',
+              );
+            }
+            if (v < 32 || v > 8192) {
+              return err(
+                400,
+                'OutOfRange',
+                'audio.buffer_size_frames must be 32..8192',
+              );
+            }
+          }
+        }
+        if (section == 'ingestion') {
+          if (!allowedIngestionKeys.contains(key)) {
+            return err(
+              400,
+              'InvalidValue',
+              "Unknown config key 'ingestion.$key'",
+            );
+          }
+          if (key == 'detected_cpu_cores') {
+            return err(
+              400,
+              'InvalidValue',
+              "Config key 'ingestion.detected_cpu_cores' is read-only",
+            );
+          }
+          if (key == 'mode' &&
+              (v is! String || !{'fast', 'full'}.contains(v))) {
+            return err(400, 'InvalidValue', "Invalid ingestion.mode '$v'");
+          }
+          if (key == 'parallel_threads') {
+            if (v is! int) {
+              return err(
+                400,
+                'InvalidValue',
+                'ingestion.parallel_threads must be an integer',
+              );
+            }
+            if (v < 0 || v > 1024) {
+              return err(
+                400,
+                'OutOfRange',
+                'ingestion.parallel_threads must be 0..1024',
+              );
+            }
+          }
+        }
+      }
+    }
+    if (settingCount == 0) {
+      return err(400, 'InvalidValue', 'No settings provided to update');
+    }
+
+    final currentJson = _buildConfigJson();
+    for (final entry in params.entries) {
+      final section = entry.key;
+      final patch = entry.value as Map;
+      if (currentJson[section] is Map) {
+        (currentJson[section] as Map<String, dynamic>).addAll(
+          patch.map((k, v) => MapEntry(k.toString(), v)),
+        );
+      }
+    }
+    final updatedAudio = currentJson['audio'] as Map<String, dynamic>;
+    if (updatedAudio['volume'] is num) {
+      _audioVolume = (updatedAudio['volume'] as num).toDouble();
+    }
+    _engineConfig = EngineConfig.fromJson(currentJson);
+    if (_engineConfig.audio.outputDeviceId.isNotEmpty) {
+      _audioOutputDeviceId = _engineConfig.audio.outputDeviceId;
+    }
+    _configUpdatedAt = DateTime.now().toUtc().toIso8601String();
+
+    return ok({
+      ..._buildConfigJson(),
+      'success': true,
+    }, message: 'Engine configuration updated successfully.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Deep Clone Helpers
+  // ---------------------------------------------------------------------------
+
+  static Map<String, dynamic> _cloneMap(Map<String, dynamic> source) {
+    final result = <String, dynamic>{};
+    for (final entry in source.entries) {
+      result[entry.key] = _cloneValue(entry.value);
+    }
+    return result;
+  }
+
+  static List<Map<String, dynamic>> _cloneListOfMaps(
+    List<Map<String, dynamic>> source,
+  ) => source.map(_cloneMap).toList();
+
+  static dynamic _cloneValue(dynamic value) {
+    if (value is Map<String, dynamic>) {
+      return _cloneMap(value);
+    }
+    if (value is Map) {
+      return value.map((k, v) => MapEntry(k.toString(), _cloneValue(v)));
+    }
+    if (value is List) {
+      return value.map(_cloneValue).toList();
+    }
+    return value;
+  }
+}

@@ -601,7 +601,9 @@ void main() {
         final cover = await albumRepo.getAlbumCover('alb-001');
         expect(cover, isNotNull);
 
-        final srcData = await sourceDataRepo.getSourceDataByAssetHash('7f83b1');
+        final srcData = await sourceDataRepo.getSourceDataByAssetHash(
+          assets.first.fileHash,
+        );
         expect(srcData, isNotNull);
       },
     );

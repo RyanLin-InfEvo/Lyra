@@ -218,13 +218,15 @@ void main() {
     );
 
     test('executeCommand audio control actions return valid states', () async {
-      final playRes = await bridge.executeCommand('audio.play');
+      final playRes = await bridge.executeCommand('audio.play', {
+        'track_id': 'trk-001',
+      });
       expect(playRes['code'], equals(200));
-      expect(playRes['data']['state'], equals('playing'));
+      expect(playRes['data']['state'], equals('PLAYING'));
 
       final pauseRes = await bridge.executeCommand('audio.pause');
       expect(pauseRes['code'], equals(200));
-      expect(pauseRes['data']['state'], equals('paused'));
+      expect(pauseRes['data']['state'], equals('PAUSED'));
 
       final stateRes = await bridge.executeCommand('audio.get_state');
       expect(stateRes['code'], equals(200));

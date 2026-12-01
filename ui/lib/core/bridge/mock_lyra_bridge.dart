@@ -3,13 +3,16 @@
 
 import 'dart:async';
 
-import '../../features/cas_pool/models/engine_config.dart';
 import 'lyra_bridge.dart';
+import 'mock_audio_player.dart';
+import 'mock_lyra_state.dart';
 
-/// Pure Dart implementation of [LyraBridge] providing mock responses.
+/// Pure Dart implementation of [LyraBridge] providing a single stateful mock
+/// backend aligned 1:1 with the Lyra Core JSON-RPC and event contracts.
 ///
-/// Designed to run in web browsers and headless test environments with
-/// zero dependency on `dart:ffi`, `dart:io`, or background isolates.
+/// Designed to run identically in Flutter Web (Cloudflare Demo UI), Desktop
+/// (`--dart-define=LYRA_MOCK=true`), and headless test environments with zero
+/// dependency on `dart:ffi` or `dart:io`.
 class MockLyraBridge implements LyraBridge {
   bool _initialized = false;
   bool _disposed = false;
@@ -17,10 +20,18 @@ class MockLyraBridge implements LyraBridge {
   final StreamController<Map<String, dynamic>> _eventController =
       StreamController<Map<String, dynamic>>.broadcast();
   final Map<String, MockCommandHandler> _mockHandlers = {};
-  String _mockAudioOutputDeviceId = 'default';
-  EngineConfig _mockEngineConfig = EngineConfig.defaults();
+  final MockLyraState _state = MockLyraState();
+  late final MockAudioPlayer _audioPlayer;
 
-  MockLyraBridge() {
+  MockLyraBridge({
+    Duration playbackTickInterval = const Duration(milliseconds: 250),
+  }) {
+    _audioPlayer = MockAudioPlayer(
+      emitEvent: emitMockEvent,
+      getConfig: () => _state.engineConfig,
+      getOutputDeviceId: () => _state.audioOutputDeviceId,
+      tickInterval: playbackTickInterval,
+    );
     registerDefaultMockHandlers();
   }
 
@@ -33,6 +44,9 @@ class MockLyraBridge implements LyraBridge {
   /// Whether this bridge has been disposed.
   bool get isDisposed => _disposed;
 
+  /// Whether the internal simulated playback timer is currently active.
+  bool get hasActivePlaybackTimer => _audioPlayer.hasActiveTimer;
+
   @override
   Stream<Map<String, dynamic>> get events => _eventController.stream;
 
@@ -42,6 +56,16 @@ class MockLyraBridge implements LyraBridge {
   void emitMockEvent(Map<String, dynamic> event) {
     if (!_disposed && !_eventController.isClosed) {
       _eventController.add(event);
+    }
+  }
+
+  /// Deterministically advances simulated playback by [elapsed].
+  ///
+  /// Intended for unit and widget tests that want deterministic progression
+  /// without waiting on wall-clock timers.
+  void advancePlayback(Duration elapsed) {
+    if (!_disposed) {
+      _audioPlayer.advance(elapsed);
     }
   }
 
@@ -119,7 +143,7 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers.remove(action);
   }
 
-  /// Clears all custom mock handlers and restores default handlers.
+  /// Clears all custom mock handlers and restores default stateful handlers.
   void clearMockHandlers() {
     _mockHandlers.clear();
     registerDefaultMockHandlers();
@@ -144,7 +168,7 @@ class MockLyraBridge implements LyraBridge {
       return await handler(params);
     }
 
-    // Default mock response generator for unhandled actions
+    // Default mock response generator for unregistered custom actions
     return {
       'code': 200,
       'status': 'success',
@@ -154,921 +178,334 @@ class MockLyraBridge implements LyraBridge {
     };
   }
 
-  /// Registers standard mock responses for built-in Lyra commands.
+  /// Registers stateful mock handlers for all 89 Core RPC commands.
   void registerDefaultMockHandlers() {
-    _mockAudioOutputDeviceId = 'default';
-    _mockEngineConfig = EngineConfig.defaults();
+    _state.reset();
+    _audioPlayer.reset();
 
-    // --- Works Mock Handlers ---
-    _mockHandlers['ListWorks'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'items': [
-          {
-            'id': 'wrk-001',
-            'title': 'Symphony No. 5 in C minor, Op. 67',
-            'composition_start_year': 1804,
-            'composition_end_year': 1808,
-            'composition_date_text': '1804-1808',
-            'iswc': 'T-000.000.001-0',
-            'musicbrainz_id': 'mb-wrk-001',
-          },
-          {
-            'id': 'wrk-002',
-            'title': 'Hotel California',
-            'composition_start_year': 1976,
-            'composition_end_year': 1976,
-            'iswc': 'T-000.000.002-1',
-            'musicbrainz_id': 'mb-wrk-002',
-          },
-        ],
-        'total': 2,
-        'offset': params['offset'] ?? 0,
-        'limit': params['limit'] ?? 50,
-      },
-    };
+    // --- Works ---
+    _mockHandlers['ListWorks'] = (p) => _state.listWorks(p);
+    _mockHandlers['GetWork'] = (p) => _state.getWork(p);
+    _mockHandlers['GetWorksByTitle'] = (p) => _state.getWorksByTitle(p);
+    _mockHandlers['CreateWork'] = (p) => _state.createWork(p);
+    _mockHandlers['UpdateWork'] = (p) => _state.updateWork(p);
 
-    _mockHandlers['GetWork'] = (params) async {
-      final id = params['id'] as String? ?? 'wrk-001';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'id': id,
-          'title': id == 'wrk-002'
-              ? 'Hotel California'
-              : 'Symphony No. 5 in C minor, Op. 67',
-          'composition_start_year': id == 'wrk-002' ? 1976 : 1804,
-          'composition_end_year': id == 'wrk-002' ? 1976 : 1808,
-          'composition_date_text': id == 'wrk-002' ? '1976' : '1804-1808',
-          'iswc': id == 'wrk-002' ? 'T-000.000.002-1' : 'T-000.000.001-0',
-          'musicbrainz_id': id == 'wrk-002' ? 'mb-wrk-002' : 'mb-wrk-001',
-        },
-      };
-    };
+    // --- Tracks ---
+    _mockHandlers['ListTracks'] = (p) => _state.listTracks(p);
+    _mockHandlers['GetTrack'] = (p) => _state.getTrack(p);
+    _mockHandlers['GetTracksByTitle'] = (p) => _state.getTracksByTitle(p);
+    _mockHandlers['CreateTrack'] = (p) => _state.createTrack(p);
+    _mockHandlers['UpdateTrack'] = (p) => _state.updateTrack(p);
+    _mockHandlers['ImportTrack'] = (p) => _state.importTrack(p);
 
-    _mockHandlers['GetWorksByTitle'] = (params) async {
-      final title = params['title'] as String? ?? '';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': [
-          {
-            'id': 'wrk-001',
-            'title': title.isNotEmpty
-                ? title
-                : 'Symphony No. 5 in C minor, Op. 67',
-            'composition_start_year': 1804,
-            'composition_end_year': 1808,
-          },
-        ],
-      };
-    };
+    // --- Artists ---
+    _mockHandlers['ListArtists'] = (p) => _state.listArtists(p);
+    _mockHandlers['GetArtist'] = (p) => _state.getArtist(p);
+    _mockHandlers['GetArtistsByName'] = (p) => _state.getArtistsByName(p);
+    _mockHandlers['CreateArtist'] = (p) => _state.createArtist(p);
+    _mockHandlers['UpdateArtist'] = (p) => _state.updateArtist(p);
+    _mockHandlers['GetArtistTracks'] = (p) => _state.getArtistTracks(p);
+    _mockHandlers['GetArtistAlbums'] = (p) => _state.getArtistAlbums(p);
 
-    _mockHandlers['CreateWork'] = (params) async => {
-      'code': 201,
-      'status': 'success',
-      'data': {
-        'id':
-            params['id'] ??
-            'wrk-created-${DateTime.now().millisecondsSinceEpoch}',
-        'title': params['title'] ?? 'New Work',
-        if (params.containsKey('composition_start_year'))
-          'composition_start_year': params['composition_start_year'],
-        if (params.containsKey('composition_end_year'))
-          'composition_end_year': params['composition_end_year'],
-        if (params.containsKey('composition_date_text'))
-          'composition_date_text': params['composition_date_text'],
-        if (params.containsKey('iswc')) 'iswc': params['iswc'],
-        if (params.containsKey('musicbrainz_id'))
-          'musicbrainz_id': params['musicbrainz_id'],
-      },
-    };
+    // --- Albums ---
+    _mockHandlers['ListAlbums'] = (p) => _state.listAlbums(p);
+    _mockHandlers['GetAlbum'] = (p) => _state.getAlbum(p);
+    _mockHandlers['GetAlbumsByTitle'] = (p) => _state.getAlbumsByTitle(p);
+    _mockHandlers['CreateAlbum'] = (p) => _state.createAlbum(p);
+    _mockHandlers['UpdateAlbum'] = (p) => _state.updateAlbum(p);
+    _mockHandlers['GetAlbumTracks'] = (p) => _state.getAlbumTracks(p);
 
-    _mockHandlers['UpdateWork'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'id': params['id'] ?? 'wrk-001',
-        'title': params['title'] ?? 'Updated Work',
-        ...params,
-      },
-    };
+    // --- Track-Artist ---
+    _mockHandlers['AddTrackArtist'] = (p) => _state.addTrackArtist(p);
+    _mockHandlers['UpdateTrackArtist'] = (p) => _state.updateTrackArtist(p);
+    _mockHandlers['RemoveTrackArtist'] = (p) => _state.removeTrackArtist(p);
 
-    // --- Tracks Mock Handlers ---
-    _mockHandlers['ListTracks'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'items': [
-          {
-            'id': 'trk-001',
-            'title': 'Hotel California (Live on MTV 1994)',
-            'pcm_hash':
-                '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
-            'duration': 432000,
-            'duration_ms': 432000,
-            'artist': 'Eagles',
-            'artist_name': 'Eagles',
-            'album': 'Hell Freezes Over',
-            'album_title': 'Hell Freezes Over',
-            'format': 'FLAC',
-            'sample_rate': 96000,
-            'bit_depth': 24,
-            'verified': true,
-          },
-          {
-            'id': 'trk-002',
-            'title': 'So What',
-            'pcm_hash':
-                'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-            'duration': 562000,
-            'duration_ms': 562000,
-            'artist': 'Miles Davis',
-            'artist_name': 'Miles Davis',
-            'album': 'Kind of Blue',
-            'album_title': 'Kind of Blue',
-            'format': 'FLAC',
-            'sample_rate': 44100,
-            'bit_depth': 16,
-            'verified': true,
-          },
-        ],
-        'total': 2,
-        'offset': params['offset'] ?? 0,
-        'limit': params['limit'] ?? 20,
-      },
-    };
+    // --- Playlists & Playlist-Track ---
+    _mockHandlers['ListPlaylists'] = (p) => _state.listPlaylists(p);
+    _mockHandlers['GetPlaylist'] = (p) => _state.getPlaylist(p);
+    _mockHandlers['GetPlaylistsByTitle'] = (p) => _state.getPlaylistsByTitle(p);
+    _mockHandlers['CreatePlaylist'] = (p) => _state.createPlaylist(p);
+    _mockHandlers['UpdatePlaylist'] = (p) => _state.updatePlaylist(p);
+    _mockHandlers['DeletePlaylist'] = (p) => _state.deletePlaylist(p);
+    _mockHandlers['AddPlaylistTrack'] = (p) => _state.addPlaylistTrack(p);
+    _mockHandlers['RemovePlaylistTrack'] = (p) => _state.removePlaylistTrack(p);
+    _mockHandlers['GetPlaylistTracks'] = (p) => _state.getPlaylistTracks(p);
+    _mockHandlers['ReorderPlaylistTracks'] = (p) =>
+        _state.reorderPlaylistTracks(p);
 
-    _mockHandlers['GetTrack'] = (params) async {
-      final id = params['id'] as String?;
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'id': id ?? 'trk-001',
-          'title': 'Hotel California (Live on MTV 1994)',
-          'pcm_hash':
-              '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
-          'duration': 432000,
-          'duration_ms': 432000,
-          'artist_name': 'Eagles',
-          'album_title': 'Hell Freezes Over',
-          'format': 'FLAC',
-          'sample_rate': 96000,
-          'bit_depth': 24,
-          'verified': true,
-        },
-      };
-    };
+    // --- Assets ---
+    _mockHandlers['ListAssets'] = (p) => _state.listAssets(p);
+    _mockHandlers['GetAsset'] = (p) => _state.getAsset(p);
+    _mockHandlers['CreateAsset'] = (p) => _state.createAsset(p);
+    _mockHandlers['UpdateAsset'] = (p) => _state.updateAsset(p);
+    _mockHandlers['IngestAsset'] = (p) => _state.ingestAsset(p);
+    _mockHandlers['GetResourcePath'] = (p) => _state.getResourcePath(p);
 
-    _mockHandlers['GetTracksByTitle'] = (params) async {
-      final title = params['title'] as String? ?? '';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': [
-          {
-            'id': 'trk-001',
-            'title': title.isNotEmpty
-                ? title
-                : 'Hotel California (Live on MTV 1994)',
-            'pcm_hash':
-                '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
-            'duration_ms': 432000,
-            'artist_name': 'Eagles',
-            'album_title': 'Hell Freezes Over',
-          },
-        ],
-      };
-    };
+    // --- Audio Entities & Versions ---
+    _mockHandlers['ListAudio'] = (p) => _state.listAudio(p);
+    _mockHandlers['GetAudio'] = (p) => _state.getAudio(p);
+    _mockHandlers['CreateAudio'] = (p) => _state.createAudio(p);
+    _mockHandlers['UpdateAudio'] = (p) => _state.updateAudio(p);
+    _mockHandlers['GetAudioVersions'] = (p) => _state.getAudioVersions(p);
 
-    _mockHandlers['CreateTrack'] = (params) async => {
-      'code': 201,
-      'status': 'success',
-      'data': {
-        'id':
-            params['id'] ??
-            'trk-created-${DateTime.now().millisecondsSinceEpoch}',
-        'pcm_hash': params['pcm_hash'] ?? 'mock_pcm_hash',
-        'title': params['title'] ?? 'New Track',
-        ...params,
-      },
-    };
+    // --- Cover Art ---
+    _mockHandlers['GetAlbumCover'] = (p) => _state.getAlbumCover(p);
+    _mockHandlers['GetTrackCover'] = (p) => _state.getTrackCover(p);
+    _mockHandlers['GetArtistCover'] = (p) => _state.getArtistCover(p);
+    _mockHandlers['GetPlaylistCover'] = (p) => _state.getPlaylistCover(p);
+    _mockHandlers['GetEntityImages'] = (p) => _state.getEntityImages(p);
 
-    _mockHandlers['UpdateTrack'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {'id': params['id'] ?? 'trk-001', ...params},
-    };
+    // --- Tags (Core dot-names + legacy aliases) ---
+    _mockHandlers['tag.list'] = (p) => _state.listTags(p);
+    _mockHandlers['ListTags'] = (p) => _state.listTags(p);
+    _mockHandlers['tag.create'] = (p) => _state.createTag(p);
+    _mockHandlers['CreateTag'] = (p) => _state.createTag(p);
+    _mockHandlers['tag.delete'] = (p) => _state.deleteTag(p);
+    _mockHandlers['DeleteTag'] = (p) => _state.deleteTag(p);
+    _mockHandlers['tag.assign'] = (p) => _state.assignTag(p);
+    _mockHandlers['AssignTag'] = (p) => _state.assignTag(p);
+    _mockHandlers['tag.remove'] = (p) => _state.removeTag(p);
+    _mockHandlers['RemoveTag'] = (p) => _state.removeTag(p);
+    _mockHandlers['tag.get_entity_tags'] = (p) => _state.getEntityTags(p);
+    _mockHandlers['GetEntityTags'] = (p) => _state.getEntityTags(p);
 
-    _mockHandlers['ImportTrack'] = (params) async {
-      final sourcePath = params['source_path'] as String? ?? 'track.flac';
-      final fileName = sourcePath.split(RegExp(r'[/\\]')).last;
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'track_id': 'trk-imported-${DateTime.now().millisecondsSinceEpoch}',
-          'id': 'trk-imported-${DateTime.now().millisecondsSinceEpoch}',
-          'title': fileName.replaceAll(RegExp(r'\.[a-zA-Z0-9]+$'), ''),
-          'pcm_hash':
-              'mock_pcm_${DateTime.now().millisecondsSinceEpoch.toRadixString(16)}',
-          'format': 'FLAC',
-          'sample_rate': 44100,
-          'bit_depth': 16,
-        },
-      };
-    };
+    // --- Source Data (Core dot-names + legacy aliases) ---
+    _mockHandlers['source_data.get_by_asset'] = (p) =>
+        _state.getSourceDataByAsset(p);
+    _mockHandlers['GetSourceDataByAssetHash'] = (p) =>
+        _state.getSourceDataByAsset(p);
+    _mockHandlers['GetSourceDataByAsset'] = (p) =>
+        _state.getSourceDataByAsset(p);
+    _mockHandlers['source_data.create'] = (p) => _state.createSourceData(p);
+    _mockHandlers['CreateSourceData'] = (p) => _state.createSourceData(p);
 
-    // --- Albums Mock Handlers ---
-    _mockHandlers['ListAlbums'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'items': [
-          {
-            'id': 'alb-001',
-            'title': 'Kind of Blue',
-            'artist': 'Miles Davis',
-            'artist_name': 'Miles Davis',
-            'release_year': 1959,
-            'cover_art_hash': 'img-cover-001',
-            'total_tracks': 5,
-            'format': 'FLAC',
-          },
-          {
-            'id': 'alb-002',
-            'title': 'Hell Freezes Over',
-            'artist': 'Eagles',
-            'artist_name': 'Eagles',
-            'release_year': 1994,
-            'cover_art_hash': 'img-cover-002',
-            'total_tracks': 15,
-            'format': 'FLAC',
-          },
-        ],
-        'total': 2,
-        'offset': params['offset'] ?? 0,
-        'limit': params['limit'] ?? 20,
-      },
-    };
+    // --- Text & Lyrics (`text.*`) ---
+    _mockHandlers['text.save'] = (p) => _state.saveText(p);
+    _mockHandlers['text.get'] = (p) => _state.getText(p);
+    _mockHandlers['text.get_entity_texts'] = (p) => _state.getEntityTexts(p);
+    _mockHandlers['text.unlink'] = (p) => _state.unlinkText(p);
 
-    _mockHandlers['GetAlbum'] = (params) async {
-      final id = params['id'] as String? ?? 'alb-001';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'id': id,
-          'title': id == 'alb-002' ? 'Hell Freezes Over' : 'Kind of Blue',
-          'artist_name': id == 'alb-002' ? 'Eagles' : 'Miles Davis',
-          'release_year': id == 'alb-002' ? 1994 : 1959,
-          'cover_art_hash': 'img-cover-$id',
-          'total_tracks': id == 'alb-002' ? 15 : 5,
-          'format': 'FLAC',
-        },
-      };
-    };
+    // --- CAS Maintenance (`cas.*`) ---
+    _mockHandlers['cas.stats'] = (_) => _state.getCasStats();
+    _mockHandlers['cas.verify_all'] = (_) => _state.verifyCasAll();
+    _mockHandlers['cas.prune_orphans'] = (p) => _state.pruneCasOrphans(p);
+    _mockHandlers['cas.clear_waveforms'] = (_) => _state.clearCasWaveforms();
 
-    _mockHandlers['GetAlbumsByTitle'] = (params) async {
-      final title = params['title'] as String? ?? '';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': [
-          {
-            'id': 'alb-001',
-            'title': title.isNotEmpty ? title : 'Kind of Blue',
-            'artist_name': 'Miles Davis',
-            'release_year': 1959,
-          },
-        ],
-      };
-    };
+    // --- Database Maintenance & 20-Table Explorer (`db.*`) ---
+    _mockHandlers['db.stats'] = (_) => _state.getDbStats();
+    _mockHandlers['db.browse_table'] = (p) => _state.browseDbTable(p);
+    _mockHandlers['db.checkpoint'] = (_) => _state.checkpointDb();
+    _mockHandlers['db.vacuum'] = (_) => _state.vacuumDb();
+    _mockHandlers['db.integrity_check'] = (_) => _state.integrityCheckDb();
 
-    _mockHandlers['GetAlbumCover'] = (params) async {
-      final albumId = params['album_id'] as String? ?? 'alb-001';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'image_hash': 'img-cover-$albumId',
-          'file_hash': 'file-cover-$albumId',
-          'path': '/storage/covers/$albumId.jpg',
-          'mime_type': 'image/jpeg',
-          'width': 1000,
-          'height': 1000,
-          'dominant_color': '#1E293B',
-          'role': 'front',
-        },
-      };
-    };
+    // --- Audio Playback Transport & Analysis (`audio.*`) ---
+    _mockHandlers['audio.play'] = _handleAudioPlay;
+    _mockHandlers['audio.pause'] = _handleAudioPause;
+    _mockHandlers['audio.resume'] = _handleAudioResume;
+    _mockHandlers['audio.seek'] = _handleAudioSeek;
+    _mockHandlers['audio.stop'] = (_) => MockLyraState.ok(_audioPlayer.stop());
+    _mockHandlers['audio.set_volume'] = _handleAudioSetVolume;
+    _mockHandlers['audio.get_state'] = (_) =>
+        MockLyraState.ok(_audioPlayer.getStateJson());
+    _mockHandlers['audio.preload_next'] = _handleAudioQueueNext;
+    _mockHandlers['audio.queue_next'] = _handleAudioQueueNext;
+    _mockHandlers['audio.list_devices'] = (_) => _state.listAudioDevices();
+    _mockHandlers['audio.set_output_device'] = (p) =>
+        _state.setAudioOutputDevice(p);
+    _mockHandlers['audio.compare_versions'] = (p) =>
+        _state.compareAudioVersions(p);
+    _mockHandlers['audio.get_waveform'] = _handleAudioGetWaveform;
 
-    _mockHandlers['CreateAlbum'] = (params) async => {
-      'code': 201,
-      'status': 'success',
-      'data': {
-        'id':
-            params['id'] ??
-            'alb-created-${DateTime.now().millisecondsSinceEpoch}',
-        'title': params['title'] ?? 'New Album',
-        ...params,
-      },
-    };
+    // --- System Config (`system.*`) ---
+    _mockHandlers['system.get_config'] = (_) => _state.getSystemConfig();
+    _mockHandlers['system.set_config'] = _handleSystemSetConfig;
+  }
 
-    _mockHandlers['UpdateAlbum'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {'id': params['id'] ?? 'alb-001', ...params},
-    };
-
-    // --- Artists Mock Handlers ---
-    _mockHandlers['ListArtists'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'items': [
-          {
-            'id': 'art-001',
-            'name': 'Miles Davis',
-            'musicbrainz_id': 'mb-art-001',
-            'role': 'main',
-          },
-          {
-            'id': 'art-002',
-            'name': 'Eagles',
-            'musicbrainz_id': 'mb-art-002',
-            'role': 'main',
-          },
-        ],
-        'total': 2,
-        'offset': params['offset'] ?? 0,
-        'limit': params['limit'] ?? 20,
-      },
-    };
-
-    _mockHandlers['GetArtist'] = (params) async {
-      final id = params['id'] as String? ?? 'art-001';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'id': id,
-          'name': id == 'art-002' ? 'Eagles' : 'Miles Davis',
-          'musicbrainz_id': 'mb-art-$id',
-          'role': 'main',
-        },
-      };
-    };
-
-    _mockHandlers['GetArtistsByName'] = (params) async {
-      final name = params['name'] as String? ?? '';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': [
-          {'id': 'art-001', 'name': name.isNotEmpty ? name : 'Miles Davis'},
-        ],
-      };
-    };
-
-    _mockHandlers['GetArtistCover'] = (params) async {
-      final artistId = params['artist_id'] as String? ?? 'art-001';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'image_hash': 'img-art-$artistId',
-          'file_hash': 'file-art-$artistId',
-          'path': '/storage/artists/$artistId.jpg',
-          'mime_type': 'image/jpeg',
-          'width': 800,
-          'height': 800,
-          'dominant_color': '#334155',
-          'role': 'artist_avatar',
-        },
-      };
-    };
-
-    _mockHandlers['CreateArtist'] = (params) async => {
-      'code': 201,
-      'status': 'success',
-      'data': {
-        'id':
-            params['id'] ??
-            'art-created-${DateTime.now().millisecondsSinceEpoch}',
-        'name': params['name'] ?? 'New Artist',
-        ...params,
-      },
-    };
-
-    _mockHandlers['UpdateArtist'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {'id': params['id'] ?? 'art-001', ...params},
-    };
-
-    // --- Playlists Mock Handlers ---
-    _mockHandlers['ListPlaylists'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'items': [
-          {
-            'id': 'pl-001',
-            'title': 'Audiophile Reference',
-            'description': 'Master quality benchmark tracks',
-            'track_ids': ['trk-001', 'trk-002'],
-            'created_at': '2026-01-01T00:00:00.000Z',
-            'updated_at': '2026-01-02T00:00:00.000Z',
-          },
-        ],
-        'total': 1,
-        'offset': params['offset'] ?? 0,
-        'limit': params['limit'] ?? 20,
-      },
-    };
-
-    _mockHandlers['GetPlaylist'] = (params) async {
-      final id = params['id'] as String? ?? 'pl-001';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'id': id,
-          'title': 'Audiophile Reference',
-          'description': 'Master quality benchmark tracks',
-          'track_ids': ['trk-001', 'trk-002'],
-          'created_at': '2026-01-01T00:00:00.000Z',
-          'updated_at': '2026-01-02T00:00:00.000Z',
-        },
-      };
-    };
-
-    _mockHandlers['GetPlaylistsByTitle'] = (params) async {
-      final title = params['title'] as String? ?? '';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': [
-          {
-            'id': 'pl-001',
-            'title': title.isNotEmpty ? title : 'Audiophile Reference',
-            'track_ids': ['trk-001', 'trk-002'],
-          },
-        ],
-      };
-    };
-
-    _mockHandlers['CreatePlaylist'] = (params) async => {
-      'code': 201,
-      'status': 'success',
-      'data': {
-        'id':
-            params['id'] ??
-            'pl-created-${DateTime.now().millisecondsSinceEpoch}',
-        'title': params['title'] ?? 'New Playlist',
-        'description': params['description'],
-        'track_ids': params['track_ids'] ?? [],
-        'created_at': DateTime.now().toIso8601String(),
-        'updated_at': DateTime.now().toIso8601String(),
-      },
-    };
-
-    _mockHandlers['UpdatePlaylist'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {'id': params['id'] ?? 'pl-001', ...params},
-    };
-
-    _mockHandlers['AddPlaylistTrack'] = (params) async => {
-      'code': 201,
-      'status': 'success',
-      'message': 'Add PlaylistTrack success.',
-    };
-
-    _mockHandlers['RemovePlaylistTrack'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'message': 'Remove PlaylistTrack success.',
-    };
-
-    _mockHandlers['GetPlaylistTracks'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': ['trk-001', 'trk-002'],
-    };
-
-    _mockHandlers['GetPlaylistCover'] = (params) async {
-      final playlistId = params['playlist_id'] as String? ?? 'pl-001';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'image_hash': 'img-pl-$playlistId',
-          'file_hash': 'file-pl-$playlistId',
-          'path': '/storage/playlists/$playlistId.jpg',
-          'mime_type': 'image/jpeg',
-          'width': 600,
-          'height': 600,
-          'dominant_color': '#475569',
-          'role': 'front',
-        },
-      };
-    };
-
-    // --- Assets Mock Handlers ---
-    _mockHandlers['ListAssets'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'items': [
-          {
-            'file_hash':
-                '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
-            'mime_type': 'audio/flac',
-            'asset_type': 'audio',
-            'file_size': 45218900,
-            'created_at': '2026-01-01T00:00:00.000Z',
-            'verified': true,
-          },
-        ],
-        'total': 1,
-        'offset': params['offset'] ?? 0,
-        'limit': params['limit'] ?? 50,
-      },
-    };
-
-    _mockHandlers['GetAsset'] = (params) async {
-      final hash =
-          params['file_hash'] as String? ??
-          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'file_hash': hash,
-          'mime_type': 'audio/flac',
-          'asset_type': 'audio',
-          'file_size': 45218900,
-          'created_at': '2026-01-01T00:00:00.000Z',
-          'verified': true,
-        },
-      };
-    };
-
-    _mockHandlers['CreateAsset'] = (params) async => {
-      'code': 201,
-      'status': 'success',
-      'data': {
-        'file_hash': params['file_hash'] ?? 'mock_asset_hash',
-        ...params,
-      },
-    };
-
-    _mockHandlers['UpdateAsset'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'file_hash': params['file_hash'] ?? 'mock_asset_hash',
-        ...params,
-      },
-    };
-
-    _mockHandlers['GetResourcePath'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'path':
-            '/storage/cas/7f/83/7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069.flac',
-        'mime_type': 'audio/flac',
-      },
-    };
-
-    // --- Audio Mock Handlers ---
-    _mockHandlers['ListAudio'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'items': [
-          {
-            'pcm_hash':
-                '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
-            'parent_hash': 'parent_file_hash_001',
-            'quality_score': 98,
-            'bit_depth': 24,
-            'sample_rate': 96000,
-            'channels': 2,
-            'duration_ms': 432000.0,
-            'integrated_loudness': -14.2,
-            'true_peak': -0.5,
-          },
-        ],
-        'total': 1,
-        'offset': params['offset'] ?? 0,
-        'limit': params['limit'] ?? 50,
-      },
-    };
-
-    _mockHandlers['GetAudio'] = (params) async {
-      final hash =
-          params['pcm_hash'] as String? ??
-          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'pcm_hash': hash,
-          'parent_hash': 'parent_file_hash_001',
-          'quality_score': 98,
-          'bit_depth': 24,
-          'sample_rate': 96000,
-          'channels': 2,
-          'duration_ms': 432000.0,
-          'integrated_loudness': -14.2,
-          'true_peak': -0.5,
-        },
-      };
-    };
-
-    _mockHandlers['CreateAudio'] = (params) async => {
-      'code': 201,
-      'status': 'success',
-      'data': {'pcm_hash': params['pcm_hash'] ?? 'mock_pcm_hash', ...params},
-    };
-
-    _mockHandlers['UpdateAudio'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {'pcm_hash': params['pcm_hash'] ?? 'mock_pcm_hash', ...params},
-    };
-
-    _mockHandlers['audio.get_waveform'] = (params) async {
-      final pcmHash =
-          params['pcm_hash']?.toString() ??
-          params['track_id']?.toString() ??
-          'mock_pcm_hash';
-      final int pts = (params['points'] as num?)?.toInt() ?? 120;
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'pcm_hash': pcmHash,
-          'points': pts,
-          'peaks': List.generate(pts, (_) => [-0.5, 0.5]),
-          'rms': List.generate(pts, (_) => 0.35),
-        },
-      };
-    };
-
-    // --- Tag Mock Handlers ---
-    Future<Map<String, dynamic>> tagListHandler(
-      Map<String, dynamic> params,
-    ) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'items': [
-          {
-            'id': 'tag-001',
-            'name': 'Audiophile Master',
-            'category': 'quality',
-            'created_at': '2026-01-01T00:00:00.000Z',
-          },
-          {
-            'id': 'tag-002',
-            'name': 'Jazz',
-            'category': 'genre',
-            'created_at': '2026-01-01T00:00:00.000Z',
-          },
-        ],
-        'total': 2,
-        'offset': params['offset'] ?? 0,
-        'limit': params['limit'] ?? 50,
-      },
-    };
-    _mockHandlers['tag.list'] = tagListHandler;
-    _mockHandlers['ListTags'] = tagListHandler;
-
-    Future<Map<String, dynamic>> tagCreateHandler(
-      Map<String, dynamic> params,
-    ) async => {
-      'code': 201,
-      'status': 'success',
-      'data': {
-        'id':
-            params['id'] ??
-            'tag-created-${DateTime.now().millisecondsSinceEpoch}',
-        'name': params['name'] ?? 'New Tag',
-        'category': params['category'] ?? 'general',
-        'created_at': DateTime.now().toIso8601String(),
-      },
-    };
-    _mockHandlers['tag.create'] = tagCreateHandler;
-    _mockHandlers['CreateTag'] = tagCreateHandler;
-
-    Future<Map<String, dynamic>> tagAssignHandler(
-      Map<String, dynamic> params,
-    ) async => {
-      'code': 200,
-      'status': 'success',
-      'message': 'Tag assigned successfully.',
-    };
-    _mockHandlers['tag.assign'] = tagAssignHandler;
-    _mockHandlers['AssignTag'] = tagAssignHandler;
-
-    Future<Map<String, dynamic>> tagRemoveHandler(
-      Map<String, dynamic> params,
-    ) async => {
-      'code': 200,
-      'status': 'success',
-      'message': 'Tag removed successfully.',
-    };
-    _mockHandlers['tag.remove'] = tagRemoveHandler;
-    _mockHandlers['RemoveTag'] = tagRemoveHandler;
-
-    Future<Map<String, dynamic>> tagGetEntityTagsHandler(
-      Map<String, dynamic> params,
-    ) async => {
-      'code': 200,
-      'status': 'success',
-      'data': [
-        {
-          'id': 'tag-001',
-          'name': 'Audiophile Master',
-          'category': 'quality',
-          'created_at': '2026-01-01T00:00:00.000Z',
-        },
-      ],
-    };
-    _mockHandlers['tag.get_entity_tags'] = tagGetEntityTagsHandler;
-    _mockHandlers['GetEntityTags'] = tagGetEntityTagsHandler;
-
-    // --- Source Data Mock Handlers ---
-    Future<Map<String, dynamic>> sourceDataGetHandler(
-      Map<String, dynamic> params,
-    ) async {
-      final fileHash =
-          (params['file_hash'] ??
-                  params['fileHash'] ??
-                  params['asset_hash'] ??
-                  params['hash'])
-              as String? ??
-          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069';
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {
-          'id': 'src-001',
-          'file_hash': fileHash,
-          'source_type': 'cd_rip',
-          'original_path': '/media/cdrom/track01.wav',
-          'created_at': '2026-01-01T00:00:00.000Z',
-          'note': 'EAC AccurateRip log: 100% confidence',
-        },
-      };
+  Map<String, dynamic> _handleAudioPlay(Map<String, dynamic> params) {
+    double startPos = 0.0;
+    final rawStart =
+        params['start_position'] ?? params['start_position_seconds'];
+    if (rawStart != null) {
+      if (rawStart is! num || !rawStart.isFinite || rawStart < 0) {
+        return MockLyraState.err(
+          400,
+          'InvalidValue',
+          "Parameter 'start_position' must be a non-negative finite number",
+        );
+      }
+      startPos = rawStart.toDouble();
     }
 
-    _mockHandlers['source_data.get_by_asset'] = sourceDataGetHandler;
-    _mockHandlers['GetSourceDataByAssetHash'] = sourceDataGetHandler;
-    _mockHandlers['GetSourceDataByAsset'] = sourceDataGetHandler;
+    final resolved = _state.resolveAudioTargetChecked(params);
+    if (resolved.error != null) {
+      return resolved.error!;
+    }
 
-    Future<Map<String, dynamic>> sourceDataCreateHandler(
-      Map<String, dynamic> params,
-    ) async => {
-      'code': 201,
-      'status': 'success',
-      'data': {
-        'id':
-            params['id'] ??
-            'src-created-${DateTime.now().millisecondsSinceEpoch}',
-        'file_hash': params['file_hash'] ?? '',
-        'source_type': params['source_type'] ?? 'digital_download',
-        'original_path': params['original_path'] ?? '',
-        'created_at': DateTime.now().toIso8601String(),
-        'note': params['note'] ?? '',
-      },
-    };
-    _mockHandlers['source_data.create'] = sourceDataCreateHandler;
-    _mockHandlers['CreateSourceData'] = sourceDataCreateHandler;
+    return MockLyraState.ok(
+      _audioPlayer.play(resolved.target!, startPositionSeconds: startPos),
+    );
+  }
 
-    // --- Audio Control Mock Handlers ---
-    _mockHandlers['audio.play'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {'state': 'playing'},
-    };
+  Map<String, dynamic> _handleAudioPause(Map<String, dynamic> params) {
+    if (!_audioPlayer.pause()) {
+      return MockLyraState.err(
+        400,
+        'InvalidValue',
+        'Cannot pause playback: audio is not playing',
+      );
+    }
+    return MockLyraState.ok(_audioPlayer.getStateJson());
+  }
 
-    _mockHandlers['audio.pause'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {'state': 'paused'},
-    };
+  Map<String, dynamic> _handleAudioResume(Map<String, dynamic> params) {
+    if (!_audioPlayer.resume()) {
+      return MockLyraState.err(
+        400,
+        'InvalidValue',
+        'Cannot resume playback: audio is not paused',
+      );
+    }
+    return MockLyraState.ok(_audioPlayer.getStateJson());
+  }
 
-    _mockHandlers['audio.resume'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {'state': 'playing'},
-    };
+  Map<String, dynamic> _handleAudioSeek(Map<String, dynamic> params) {
+    // Mirrors Core router.cpp:1735-1763 (`position` falls through to
+    // `position_seconds` when absent or null).
+    final rawPos = params['position'] ?? params['position_seconds'];
+    if (rawPos == null) {
+      return MockLyraState.err(
+        400,
+        'MissingParameter',
+        "Missing required parameter 'position'",
+      );
+    }
+    if (rawPos is! num || !rawPos.isFinite) {
+      return MockLyraState.err(
+        400,
+        'InvalidValue',
+        "Parameter 'position' must be a finite number",
+      );
+    }
+    bool relative = false;
+    if (params.containsKey('relative') && params['relative'] != null) {
+      final rawRel = params['relative'];
+      if (rawRel is! bool) {
+        return MockLyraState.err(
+          400,
+          'InvalidValue',
+          "Parameter 'relative' must be a boolean",
+        );
+      }
+      relative = rawRel;
+    }
 
-    _mockHandlers['audio.stop'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {'state': 'stopped'},
-    };
+    if (!_audioPlayer.seek(rawPos.toDouble(), relative: relative)) {
+      return MockLyraState.err(
+        400,
+        'InvalidValue',
+        'Cannot seek playback: no active track',
+      );
+    }
+    return MockLyraState.ok(_audioPlayer.getStateJson());
+  }
 
-    _mockHandlers['audio.get_state'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'state': 'idle',
-        'volume': 1.0,
-        'position_ms': 0,
-        'duration_ms': 0,
-      },
-    };
+  Map<String, dynamic> _handleAudioSetVolume(Map<String, dynamic> params) {
+    if (!params.containsKey('volume') || params['volume'] == null) {
+      return MockLyraState.err(
+        400,
+        'MissingParameter',
+        "Missing required parameter 'volume'",
+      );
+    }
+    final rawVol = params['volume'];
+    if (rawVol is! num || !rawVol.isFinite) {
+      return MockLyraState.err(
+        400,
+        'InvalidValue',
+        "Parameter 'volume' must be a finite number",
+      );
+    }
+    final vol = rawVol.toDouble();
+    if (vol < 0.0 || vol > 1.0) {
+      return MockLyraState.err(
+        400,
+        'OutOfRange',
+        "Parameter 'volume' must be between 0.0 and 1.0",
+      );
+    }
+    _state.setAudioVolume(vol);
+    return MockLyraState.ok(_audioPlayer.setVolume(vol));
+  }
 
-    // --- Audio Device Switcher Mock Handlers ---
-    _mockHandlers['audio.list_devices'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': {
-        'devices': [
-          {
-            'id': 'default',
-            'name': 'Default System Audio',
-            'is_default': true,
-            'min_channels': 2,
-            'max_channels': 2,
-            'min_sample_rate': 44100,
-            'max_sample_rate': 48000,
-          },
-          {
-            'id': 'usb-dac-01',
-            'name': 'USB Audio DAC (Hi-Res PCM 192kHz)',
-            'is_default': false,
-            'min_channels': 2,
-            'max_channels': 8,
-            'min_sample_rate': 44100,
-            'max_sample_rate': 192000,
-          },
-          {
-            'id': 'headphones-01',
-            'name': 'Headphones (3.5mm)',
-            'is_default': false,
-            'min_channels': 2,
-            'max_channels': 2,
-            'min_sample_rate': 44100,
-            'max_sample_rate': 96000,
-          },
-        ],
-        'current_device_id': _mockAudioOutputDeviceId,
-      },
-    };
+  Map<String, dynamic> _handleAudioQueueNext(Map<String, dynamic> params) {
+    final hasOtherIds =
+        params['track_id'] != null ||
+        params['id'] != null ||
+        params['pcm_hash'] != null ||
+        params['audio_id'] != null ||
+        params['file_hash'] != null ||
+        params['asset_id'] != null;
+    final rawFilePath = params['file_path'];
+    final isClearRequest =
+        !hasOtherIds &&
+        (params.isEmpty ||
+            (params.containsKey('file_path') &&
+                (rawFilePath == null ||
+                    (rawFilePath is String && rawFilePath.trim().isEmpty))));
+    if (isClearRequest) {
+      return MockLyraState.ok(_audioPlayer.queueNext(null));
+    }
 
-    _mockHandlers['audio.set_output_device'] = (params) async {
-      final deviceId = params['device_id'] as String? ?? 'default';
-      _mockAudioOutputDeviceId = deviceId;
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {'device_id': deviceId, 'success': true},
-        'message': 'Output device updated successfully.',
-      };
-    };
+    final resolved = _state.resolveAudioTargetChecked(params);
+    if (resolved.error != null) {
+      return resolved.error!;
+    }
+    return MockLyraState.ok(_audioPlayer.queueNext(resolved.target));
+  }
 
-    // --- System Engine Config Mock Handlers ---
-    _mockHandlers['system.get_config'] = (params) async => {
-      'code': 200,
-      'status': 'success',
-      'data': _mockEngineConfig.toJson(),
-    };
+  Map<String, dynamic> _handleAudioGetWaveform(Map<String, dynamic> params) {
+    final resolved = _state.resolveWaveformPcmHash(params);
+    if (resolved.error != null) {
+      return resolved.error!;
+    }
 
-    _mockHandlers['system.set_config'] = (params) async {
-      // Merge incoming partial or full config parameters
-      final currentJson = _mockEngineConfig.toJson();
-      for (final entry in params.entries) {
-        final key = entry.key.toString();
-        final value = entry.value;
-        if (value is Map && currentJson[key] is Map) {
-          (currentJson[key] as Map<String, dynamic>).addAll(
-            value.map((k, v) => MapEntry(k.toString(), v)),
-          );
-        } else if (value != null) {
-          currentJson[key] = value;
+    int pts = 300;
+    if (params.containsKey('points')) {
+      final rawPts = params['points'];
+      if (rawPts is! int) {
+        return MockLyraState.err(
+          400,
+          'InvalidValue',
+          "Parameter 'points' must be an integer",
+        );
+      }
+      if (rawPts < 30 || rawPts > 1200) {
+        return MockLyraState.err(
+          400,
+          'OutOfRange',
+          "Parameter 'points' must be between 30 and 1200",
+        );
+      }
+      pts = rawPts;
+    }
+
+    return MockLyraState.ok(
+      MockAudioPlayer.generateWaveform(pcmHash: resolved.pcmHash!, points: pts),
+    );
+  }
+
+  Map<String, dynamic> _handleSystemSetConfig(Map<String, dynamic> params) {
+    final result = _state.setSystemConfig(params);
+    if (result['code'] == 200) {
+      final audioPatch = params['audio'];
+      if (audioPatch is Map && audioPatch['volume'] is num) {
+        final vol = (audioPatch['volume'] as num).toDouble();
+        if (vol.isFinite && vol >= 0.0 && vol <= 1.0) {
+          _audioPlayer.setVolume(vol);
         }
       }
-      _mockEngineConfig = EngineConfig.fromJson(currentJson);
-
-      return {
-        'code': 200,
-        'status': 'success',
-        'data': {..._mockEngineConfig.toJson(), 'success': true},
-        'message': 'Engine configuration updated successfully.',
-      };
-    };
+    }
+    return result;
   }
 
   @override
@@ -1076,6 +513,7 @@ class MockLyraBridge implements LyraBridge {
     if (_disposed) return;
     _disposed = true;
     _initialized = false;
+    _audioPlayer.dispose();
     if (!_eventController.isClosed) {
       await _eventController.close();
     }
