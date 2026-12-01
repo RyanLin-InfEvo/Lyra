@@ -40,6 +40,8 @@ class AudioDeviceController extends ChangeNotifier {
     ),
   ];
 
+  final ValueChanged<String>? onDeviceChanged;
+
   List<AudioDevice> _devices;
   String _currentDeviceId;
   bool _isLoading = false;
@@ -51,6 +53,7 @@ class AudioDeviceController extends ChangeNotifier {
     List<AudioDevice>? initialDevices,
     String initialDeviceId = 'default',
     bool autoLoad = true,
+    this.onDeviceChanged,
   }) : _bridge = bridge ?? LyraBridge.instance,
        _devices = initialDevices ?? defaultInitialDevices,
        _currentDeviceId = initialDeviceId {
@@ -71,6 +74,13 @@ class AudioDeviceController extends ChangeNotifier {
       if (device.id == _currentDeviceId) {
         return device;
       }
+    }
+    if (_currentDeviceId == 'default') {
+      return const AudioDevice(
+        id: 'default',
+        name: 'Default System Audio',
+        isDefault: true,
+      );
     }
     return _devices.isNotEmpty ? _devices.first : null;
   }
@@ -147,6 +157,7 @@ class AudioDeviceController extends ChangeNotifier {
         _safeNotifyListeners();
         return false;
       }
+      onDeviceChanged?.call(_currentDeviceId);
       return true;
     } catch (e) {
       _currentDeviceId = previousId;
@@ -154,5 +165,16 @@ class AudioDeviceController extends ChangeNotifier {
       _safeNotifyListeners();
       return false;
     }
+  }
+
+  /// Synchronizes the active [deviceId] locally without dispatching a redundant RPC.
+  ///
+  /// Used for bidirectional state sync when the output device is updated from
+  /// Engine Settings (`BackendSettingsController`).
+  void syncCurrentDevice(String deviceId) {
+    if (_disposed || deviceId.isEmpty || _currentDeviceId == deviceId) return;
+    _currentDeviceId = deviceId;
+    _errorMessage = null;
+    _safeNotifyListeners();
   }
 }

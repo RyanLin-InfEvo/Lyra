@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -301,7 +304,17 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = CasController(initialTab: CasTab.backendSettings);
+        final bridge = MockLyraBridge();
+        await bridge.initialize();
+        addTearDown(bridge.dispose);
+
+        final completer = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler('cas.verify_all', (_) => completer.future);
+
+        final controller = CasController(
+          bridge: bridge,
+          initialTab: CasTab.backendSettings,
+        );
         addTearDown(controller.dispose);
 
         bool verifyAllCalled = false;
@@ -327,7 +340,18 @@ void main() {
         expect(find.text('Verifying Storage Integrity...'), findsOneWidget);
 
         // Finish verification
-        await tester.pump(const Duration(milliseconds: 300));
+        completer.complete({
+          'code': 200,
+          'status': 'success',
+          'data': {
+            'checked': 2,
+            'valid': 2,
+            'missing': 0,
+            'corrupted': 0,
+            'untracked': 0,
+            'mismatches': const <Map<String, dynamic>>[],
+          },
+        });
         await tester.pumpAndSettle();
 
         expect(verifyAllCalled, isTrue);
@@ -336,18 +360,24 @@ void main() {
     );
 
     testWidgets(
-      'Prune Orphans button in Engine Settings opens LyraDialog and allows cancel or confirm',
+      'Prune Orphans button in Engine Settings opens OrphanInspectionDialog and allows cancel or selective confirm',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
+        final bridge = MockLyraBridge();
+        await bridge.initialize();
+        addTearDown(bridge.dispose);
+
         final controller = CasController(
+          bridge: bridge,
           initialTab: CasTab.backendSettings,
-          initialOrphanedCount: 3,
-          initialOrphanedBytes: 12 * 1024 * 1024,
         );
         addTearDown(controller.dispose);
+        await controller.loadStats();
+        final initialOrphans = controller.orphanedCount;
+        expect(initialOrphans, greaterThan(1));
 
         await tester.pumpWidget(_buildCasViewTest(controller: controller));
         await tester.pumpAndSettle();
@@ -356,33 +386,52 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Storage & Cache Maintenance'), findsOneWidget);
-        expect(find.text('Prune Orphans (12.0 MB)'), findsOneWidget);
+        expect(find.textContaining('Prune Orphans'), findsOneWidget);
 
-        // Open Dialog
-        await tester.tap(find.text('Prune Orphans (12.0 MB)'));
+        // Open Orphan Inspection Dialog (dry_run: true)
+        await tester.tap(find.textContaining('Prune Orphans'));
         await tester.pumpAndSettle();
 
         expect(find.byType(LyraDialog), findsOneWidget);
-        expect(find.text('Prune Orphaned Blobs'), findsOneWidget);
+        expect(find.text('Inspect Orphaned Blobs'), findsOneWidget);
+        expect(find.text('DB Orphan'), findsWidgets);
+        expect(find.text('Disk Untracked'), findsWidgets);
 
         // Click Cancel
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
 
         expect(find.byType(LyraDialog), findsNothing);
-        expect(controller.orphanedCount, equals(3));
+        expect(controller.orphanedCount, equals(initialOrphans));
 
-        // Re-open and Confirm Prune
-        await tester.tap(find.text('Prune Orphans (12.0 MB)'));
+        // Re-open, expand first orphan to verify inspection & Source_Data, then confirm selective delete
+        await tester.tap(find.textContaining('Prune Orphans'));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('Confirm Prune'));
-        await tester.pump(const Duration(milliseconds: 100));
+        final firstOrphan = controller.lastInspectedOrphans.first;
+        await tester.tap(
+          find.byKey(Key('orphan_expand_${firstOrphan.fileHash}')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Provenance (Source_Data)'), findsOneWidget);
+
+        // Uncheck all but the first orphan, then confirm selective deletion
+        await tester.tap(
+          find.byKey(const Key('orphan_select_all_checkbox')).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(Key('orphan_checkbox_${firstOrphan.fileHash}')).first,
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('orphan_dialog_confirm_button')).first,
+        );
         await tester.pumpAndSettle();
 
         expect(find.byType(LyraDialog), findsNothing);
-        expect(controller.orphanedCount, equals(0));
-        expect(find.text('Prune Orphans'), findsOneWidget);
+        expect(controller.orphanedCount, equals(initialOrphans - 1));
       },
     );
 
@@ -769,7 +818,17 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = CasController(initialTab: CasTab.backendSettings);
+        final bridge = MockLyraBridge();
+        await bridge.initialize();
+        addTearDown(bridge.dispose);
+
+        final completer = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler('cas.verify_all', (_) => completer.future);
+
+        final controller = CasController(
+          bridge: bridge,
+          initialTab: CasTab.backendSettings,
+        );
         addTearDown(controller.dispose);
 
         bool verifyAllCalled = false;
@@ -793,10 +852,119 @@ void main() {
         expect(verifyAllCalled, isFalse);
         expect(find.text('Verifying Storage Integrity...'), findsOneWidget);
 
-        await tester.pump(const Duration(milliseconds: 300));
+        completer.complete({
+          'code': 200,
+          'status': 'success',
+          'data': {
+            'checked': 2,
+            'valid': 2,
+            'missing': 0,
+            'corrupted': 0,
+            'untracked': 0,
+            'mismatches': const <Map<String, dynamic>>[],
+          },
+        });
         await tester.pumpAndSettle();
 
         expect(verifyAllCalled, isTrue);
+      },
+    );
+
+    testWidgets(
+      'CasStorageTab displays DB/Disk mismatch warning icon and tooltip when hasDiskMismatch is true',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final controller = CasController(
+          initialStats: const CasStats(
+            totalObjects: 10,
+            totalBytes: 50 * 1024 * 1024,
+            audioBytes: 40 * 1024 * 1024,
+            imageBytes: 5 * 1024 * 1024,
+            textBytes: 2 * 1024 * 1024,
+            otherBytes: 3 * 1024 * 1024,
+            diskObjects: 12,
+            diskBytes: 58 * 1024 * 1024,
+            hasDiskMismatch: true,
+            waveformCacheBytes: 4 * 1024 * 1024,
+            databaseBytes: 8 * 1024 * 1024,
+            orphanedCount: 2,
+            orphanedBytes: 8 * 1024 * 1024,
+          ),
+        );
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(_buildCasViewTest(controller: controller));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Text '), findsOneWidget);
+        expect(find.text('Other '), findsOneWidget);
+        expect(
+          find.byKey(const Key('cas_disk_mismatch_warning')),
+          findsOneWidget,
+        );
+
+        final tooltip = tester.widget<Tooltip>(
+          find.byKey(const Key('cas_disk_mismatch_tooltip')),
+        );
+        expect(tooltip.message, contains('DB: 10 objects (50.0 MB)'));
+        expect(tooltip.message, contains('Disk: 12 objects (58.0 MB)'));
+        expect(tooltip.message, contains('Verify Integrity'));
+        expect(tooltip.message, contains('Prune Orphans'));
+      },
+    );
+
+    testWidgets(
+      'OrphanInspectionDialog keeps dialog open and displays error when selective prune fails',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final bridge = MockLyraBridge();
+        await bridge.initialize();
+        addTearDown(bridge.dispose);
+
+        final controller = CasController(
+          bridge: bridge,
+          initialTab: CasTab.backendSettings,
+        );
+        addTearDown(controller.dispose);
+        await controller.loadStats();
+
+        bool onPrunedCalled = false;
+        await tester.pumpWidget(
+          _buildCasViewTest(controller: controller, onVerifyAll: () {}),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Storage & Maintenance'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.textContaining('Prune Orphans'));
+        await tester.pumpAndSettle();
+        expect(find.text('Inspect Orphaned Blobs'), findsOneWidget);
+
+        // Make actual prune fail after dry-run succeeded
+        bridge.registerMockHandler('cas.prune_orphans', (_) {
+          return {
+            'code': 500,
+            'status': 'error',
+            'error': {'type': 'IoError', 'message': 'Permission denied'},
+          };
+        });
+
+        await tester.tap(
+          find.byKey(const Key('orphan_dialog_confirm_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        // Dialog must remain open and show the error message
+        expect(onPrunedCalled, isFalse);
+        expect(find.text('Inspect Orphaned Blobs'), findsOneWidget);
+        expect(find.textContaining('Permission denied'), findsOneWidget);
       },
     );
 

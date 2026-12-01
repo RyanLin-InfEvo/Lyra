@@ -16,20 +16,24 @@ import 'controllers/database_explorer_controller.dart';
 import 'widgets/backend_settings_tab.dart';
 import 'widgets/cas_storage_tab.dart';
 import 'widgets/database_explorer_tab.dart';
+import 'widgets/orphan_inspection_dialog.dart';
 
 export 'controllers/backend_settings_controller.dart';
 export 'controllers/cas_controller.dart';
 export 'controllers/database_explorer_controller.dart';
+export 'models/cas_models.dart';
 export 'models/database_stats.dart';
 export 'models/engine_config.dart';
 export 'widgets/backend_settings_tab.dart';
 export 'widgets/cas_storage_tab.dart';
 export 'widgets/database_explorer_tab.dart';
+export 'widgets/orphan_inspection_dialog.dart';
 
 /// Top-level workbench view for Content Addressable Storage, SQLite explorer, and backend settings.
 class CasView extends StatefulWidget {
   final List<CasObject> casObjects;
   final VoidCallback? onVerifyAll;
+  final Future<void> Function()? onOrphansPruned;
   final ValueChanged<CasObject>? onInspectAsset;
   final CasController? controller;
   final DatabaseExplorerController? dbController;
@@ -41,6 +45,7 @@ class CasView extends StatefulWidget {
     super.key,
     required this.casObjects,
     this.onVerifyAll,
+    this.onOrphansPruned,
     this.onInspectAsset,
     this.controller,
     this.dbController,
@@ -207,8 +212,17 @@ class _CasViewState extends State<CasView> {
               ],
             ),
 
-            // Prune Orphans Confirmation Dialog
-            if (_showPruneDialog) _buildPruneDialog(tokens, controller),
+            // Orphan Inspection Dialog (Dry-Run & Selective Prune)
+            if (_showPruneDialog)
+              OrphanInspectionDialog(
+                controller: controller,
+                onClose: () => setState(() => _showPruneDialog = false),
+                onPruned: (_) async {
+                  if (widget.onOrphansPruned != null) {
+                    await widget.onOrphansPruned!();
+                  }
+                },
+              ),
 
             // Clear Waveforms Confirmation Dialog
             if (_showClearWaveformsDialog)
@@ -216,53 +230,6 @@ class _CasViewState extends State<CasView> {
           ],
         );
       },
-    );
-  }
-
-  Widget _buildPruneDialog(LyraThemeTokens tokens, CasController controller) {
-    void dismiss() => setState(() => _showPruneDialog = false);
-    return BlockSemantics(
-      child: CallbackShortcuts(
-        bindings: {const SingleActivator(LogicalKeyboardKey.escape): dismiss},
-        child: Focus(
-          autofocus: true,
-          child: Container(
-            color: const Color(0x80000000),
-            alignment: Alignment.center,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440.0),
-              child: LyraDialog(
-                onClose: dismiss,
-                title: Text(
-                  'Prune Orphaned Blobs',
-                  style: LyraTypography.h3(tokens),
-                ),
-                description: Text(
-                  'Are you sure you want to prune unreferenced orphaned blobs? '
-                  'This will permanently reclaim ${controller.formattedOrphanedBytes} '
-                  'across ${controller.orphanedCount} blobs from the storage pool.',
-                  style: LyraTypography.muted(tokens),
-                ),
-                actions: [
-                  LyraButton.ghost(
-                    size: LyraButtonSize.sm,
-                    onPressed: dismiss,
-                    child: const Text('Cancel'),
-                  ),
-                  LyraButton.destructive(
-                    size: LyraButtonSize.sm,
-                    onPressed: () async {
-                      dismiss();
-                      await controller.pruneOrphans();
-                    },
-                    child: const Text('Confirm Prune'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 

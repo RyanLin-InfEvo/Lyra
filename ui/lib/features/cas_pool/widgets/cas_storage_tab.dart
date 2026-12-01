@@ -98,13 +98,17 @@ class _CasStorageTabState extends State<CasStorageTab> {
     final controller = widget.controller;
 
     final audio = controller.audioBytes;
-    final covers = controller.coverBytes;
+    final covers = controller.imageBytes;
+    final text = controller.textBytes;
+    final other = controller.otherBytes;
     final waveforms = controller.waveformCacheBytes;
     final database = controller.databaseBytes;
-    final totalStorage = audio + covers + waveforms + database;
+    final totalStorage = audio + covers + text + other + waveforms + database;
 
     int audioFlex = 0;
     int coverFlex = 0;
+    int textFlex = 0;
+    int otherFlex = 0;
     int waveformFlex = 0;
     int databaseFlex = 0;
 
@@ -114,6 +118,12 @@ class _CasStorageTabState extends State<CasStorageTab> {
           : 0;
       coverFlex = covers > 0
           ? (covers / totalStorage * 1000).round().clamp(1, 1000)
+          : 0;
+      textFlex = text > 0
+          ? (text / totalStorage * 1000).round().clamp(1, 1000)
+          : 0;
+      otherFlex = other > 0
+          ? (other / totalStorage * 1000).round().clamp(1, 1000)
           : 0;
       waveformFlex = waveforms > 0
           ? (waveforms / totalStorage * 1000).round().clamp(1, 1000)
@@ -163,6 +173,20 @@ class _CasStorageTabState extends State<CasStorageTab> {
                                     color: const Color(0xFF10B981),
                                   ),
                                 ),
+                              if (textFlex > 0)
+                                Expanded(
+                                  flex: textFlex,
+                                  child: Container(
+                                    color: const Color(0xFF06B6D4),
+                                  ),
+                                ),
+                              if (otherFlex > 0)
+                                Expanded(
+                                  flex: otherFlex,
+                                  child: Container(
+                                    color: const Color(0xFF64748B),
+                                  ),
+                                ),
                               if (waveformFlex > 0)
                                 Expanded(
                                   flex: waveformFlex,
@@ -183,12 +207,16 @@ class _CasStorageTabState extends State<CasStorageTab> {
                 ),
                 const SizedBox(height: LyraSpacing.md),
 
-                // Clean Legend below with total capacity on the right
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Wrap(
+                // Clean Legend below with total capacity & DB/Disk mismatch warning on the right
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: LyraSpacing.md,
+                    runSpacing: LyraSpacing.xs,
+                    children: [
+                      Wrap(
                         spacing: LyraSpacing.lg,
                         runSpacing: LyraSpacing.xs,
                         crossAxisAlignment: WrapCrossAlignment.center,
@@ -205,6 +233,20 @@ class _CasStorageTabState extends State<CasStorageTab> {
                             label: 'Images',
                             value: controller.formattedImageBytes,
                           ),
+                          if (text > 0)
+                            _buildLegendItem(
+                              tokens: tokens,
+                              color: const Color(0xFF06B6D4),
+                              label: 'Text',
+                              value: controller.formattedTextBytes,
+                            ),
+                          if (other > 0)
+                            _buildLegendItem(
+                              tokens: tokens,
+                              color: const Color(0xFF64748B),
+                              label: 'Other',
+                              value: controller.formattedOtherBytes,
+                            ),
                           _buildLegendItem(
                             tokens: tokens,
                             color: const Color(0xFFF59E0B),
@@ -219,16 +261,24 @@ class _CasStorageTabState extends State<CasStorageTab> {
                           ),
                         ],
                       ),
-                    ),
-                    const SizedBox(width: LyraSpacing.md),
-                    Text(
-                      '${CasController.formatBytes(totalStorage)} Total',
-                      style: LyraTypography.small(tokens).copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: tokens.textMuted,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${controller.totalObjects} objects · ${CasController.formatBytes(totalStorage)} Total',
+                            style: LyraTypography.small(tokens).copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                          if (controller.hasDiskMismatch) ...[
+                            const SizedBox(width: 6.0),
+                            _buildDiskMismatchIndicator(tokens, controller),
+                          ],
+                        ],
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -404,6 +454,62 @@ class _CasStorageTabState extends State<CasStorageTab> {
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _buildDiskMismatchIndicator(
+    LyraThemeTokens tokens,
+    CasController controller,
+  ) {
+    final tooltipText =
+        'DB vs Disk Mismatch\n'
+        'DB: ${controller.totalObjects} objects (${controller.formattedTotalBytes})\n'
+        'Disk: ${controller.diskObjects} objects (${controller.formattedDiskBytes})\n'
+        'Run Verify Integrity or Prune Orphans in Engine Settings to reconcile.';
+
+    return Tooltip(
+      key: const Key('cas_disk_mismatch_tooltip'),
+      message: tooltipText,
+      waitDuration: const Duration(milliseconds: 150),
+      showDuration: const Duration(seconds: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+      decoration: BoxDecoration(
+        color: tokens.card,
+        borderRadius: LyraRadius.smRadius,
+        border: Border.all(color: tokens.warning, width: 1.0),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 8.0,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      textStyle: LyraTypography.small(
+        tokens,
+      ).copyWith(color: tokens.text, height: 1.45),
+      child: Semantics(
+        label: 'Database and disk storage mismatch warning',
+        child: Container(
+          key: const Key('cas_disk_mismatch_warning'),
+          width: 20.0,
+          height: 20.0,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: tokens.warning.withValues(alpha: 0.16),
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: tokens.warning.withValues(alpha: 0.6),
+              width: 1.0,
+            ),
+          ),
+          child: Icon(
+            LucideIcons.circleAlert,
+            size: 13.0,
+            color: tokens.warning,
+          ),
+        ),
+      ),
     );
   }
 

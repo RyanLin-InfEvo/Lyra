@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
 import 'package:ui/features/cas_pool/controllers/cas_controller.dart';
 import 'package:ui/features/models/cas_object.dart';
 
@@ -124,27 +127,15 @@ void main() {
     });
 
     test(
-      'verifyIntegrity runs through progress steps and updates state',
+      'verifyIntegrity completes and updates verificationProgress to 1.0',
       () async {
         final controller = CasController(initialObjects: testObjects);
         addTearDown(controller.dispose);
 
-        final progressStates = <double>[];
-        controller.addListener(() {
-          progressStates.add(controller.verificationProgress);
-        });
-
-        final future = controller.verifyIntegrity(
-          stepDuration: const Duration(milliseconds: 2),
-        );
-        expect(controller.isVerifying, isTrue);
-
-        await future;
+        await controller.verifyIntegrity();
 
         expect(controller.isVerifying, isFalse);
         expect(controller.verificationProgress, equals(1.0));
-        expect(progressStates, isNotEmpty);
-        expect(progressStates.last, equals(1.0));
       },
     );
 
@@ -212,7 +203,17 @@ void main() {
     });
 
     test('pruneOrphans guards against concurrent invocations', () async {
+      final bridge = MockLyraBridge();
+      await bridge.initialize();
+      addTearDown(bridge.dispose);
+
+      final completer = Completer<Map<String, dynamic>>();
+      bridge.registerMockHandler('cas.prune_orphans', (params) {
+        return completer.future;
+      });
+
       final controller = CasController(
+        bridge: bridge,
         initialObjects: testObjects,
         initialOrphanedCount: 5,
         initialOrphanedBytes: 15 * 1024 * 1024,
@@ -229,6 +230,17 @@ void main() {
       final result2 = await future2;
       expect(result2['orphanedCount'], equals(0));
       expect(result2['orphanedBytes'], equals(0));
+
+      completer.complete({
+        'code': 200,
+        'status': 'success',
+        'data': {
+          'dry_run': false,
+          'deleted_count': 5,
+          'freed_bytes': 15 * 1024 * 1024,
+          'orphans': const <Map<String, dynamic>>[],
+        },
+      });
 
       final result1 = await future1;
       expect(result1['orphanedCount'], equals(5));
@@ -285,5 +297,148 @@ void main() {
       expect(controller.databaseBytes, equals(10 * 1024 * 1024));
       expect(controller.formattedDatabaseBytes, equals('10.0 MB'));
     });
+  });
+
+  group('CasController LyraBridge Integration Tests', () {
+    late MockLyraBridge bridge;
+
+    setUp(() async {
+      bridge = MockLyraBridge();
+      await bridge.initialize();
+    });
+
+    tearDown(() async {
+      await bridge.dispose();
+    });
+
+    test(
+      'loadStats hydrates 6 capacity categories and hasDiskMismatch',
+      () async {
+        final controller = CasController(bridge: bridge);
+        addTearDown(controller.dispose);
+
+        final stats = await controller.loadStats();
+        expect(stats, isNotNull);
+        expect(controller.totalObjects, greaterThan(0));
+        expect(controller.audioBytes, greaterThan(0));
+        expect(controller.waveformCacheBytes, greaterThan(0));
+        expect(controller.databaseBytes, greaterThan(0));
+        expect(controller.hasDiskMismatch, isTrue);
+        expect(controller.diskObjects, greaterThan(controller.totalObjects));
+        expect(controller.orphanedCount, greaterThan(0));
+      },
+    );
+
+    test(
+      'verifyIntegrity executes cas.verify_all and populates lastVerifyResult',
+      () async {
+        final controller = CasController(bridge: bridge);
+        addTearDown(controller.dispose);
+
+        final result = await controller.verifyIntegrity();
+        expect(result, isNotNull);
+        expect(result!.checked, greaterThan(0));
+        expect(result.valid, greaterThan(0));
+        expect(result.untracked, greaterThan(0));
+        expect(controller.verificationProgress, equals(1.0));
+        expect(controller.isVerifying, isFalse);
+      },
+    );
+
+    test(
+      'inspectOrphans dry-run and selective pruneOrphans update cas.stats',
+      () async {
+        final controller = CasController(bridge: bridge);
+        addTearDown(controller.dispose);
+
+        await controller.loadStats();
+        final initialOrphans = controller.orphanedCount;
+        expect(initialOrphans, greaterThan(1));
+
+        final dryRun = await controller.inspectOrphans();
+        expect(dryRun.dryRun, isTrue);
+        expect(dryRun.orphans.length, equals(initialOrphans));
+        expect(dryRun.orphans.any((o) => o.isDbOrphan), isTrue);
+        expect(dryRun.orphans.any((o) => o.isDiskUntracked), isTrue);
+
+        // Selectively prune just the first orphan
+        final target = dryRun.orphans.first;
+        final pruneResult = await controller.pruneOrphans(
+          dryRun: false,
+          fileHashes: [target.fileHash],
+        );
+        expect(pruneResult['deleted_count'], equals(1));
+        expect(controller.orphanedCount, equals(initialOrphans - 1));
+      },
+    );
+
+    test(
+      'clearWaveforms invokes cas.clear_waveforms and refreshes stats',
+      () async {
+        final controller = CasController(bridge: bridge);
+        addTearDown(controller.dispose);
+
+        await controller.loadStats();
+        expect(controller.waveformCacheBytes, greaterThan(0));
+
+        await controller.clearWaveforms();
+        expect(controller.waveformCacheBytes, equals(0));
+        expect(controller.isClearingWaveforms, isFalse);
+      },
+    );
+
+    test(
+      'MockLyraBridge ListAssets computes dynamic cross-table reference_count',
+      () async {
+        final resp = await bridge.executeCommand('ListAssets', {
+          'offset': 0,
+          'limit': 100,
+        });
+        final items = (resp['data']['items'] as List)
+            .cast<Map<String, dynamic>>();
+        expect(items, isNotEmpty);
+
+        final casObjects = items.map(CasObject.fromJson).toList();
+        // Referenced audio/image/text assets have reference_count >= 1
+        expect(casObjects.any((o) => o.references >= 1), isTrue);
+        // Seeded DB orphan assets have reference_count == 0
+        expect(casObjects.any((o) => o.references == 0), isTrue);
+      },
+    );
+
+    test(
+      'CasObject.fromJson falls back to 1 when reference_count is explicitly null',
+      () {
+        final obj = CasObject.fromJson({
+          'file_hash':
+              'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+          'file_size': 1024,
+          'mime_type': 'audio/flac',
+          'asset_type': 'audio',
+          'created_at': '2026-01-01T00:00:00Z',
+          'reference_count': null,
+        });
+        expect(obj.references, equals(1));
+      },
+    );
+
+    test(
+      'pruneOrphans preserves lastErrorMessage across post-op loadStats refresh',
+      () async {
+        bridge.registerMockHandler('cas.prune_orphans', (_) {
+          return {
+            'code': 500,
+            'status': 'error',
+            'error': {'type': 'InternalError', 'message': 'Disk I/O failure'},
+          };
+        });
+
+        final controller = CasController(bridge: bridge);
+        addTearDown(controller.dispose);
+
+        await controller.pruneOrphans(dryRun: false, fileHashes: const ['abc']);
+        expect(controller.lastErrorMessage, contains('Disk I/O failure'));
+      },
+    );
   });
 }

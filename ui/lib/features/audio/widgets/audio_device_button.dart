@@ -104,7 +104,13 @@ class _AudioDeviceButtonState extends State<AudioDeviceButton> {
           width: 28.0,
           height: 28.0,
           padding: EdgeInsets.zero,
-          onPressed: () => _popoverController.toggle(),
+          onPressed: () {
+            final opening = !_popoverController.isOpen;
+            _popoverController.toggle();
+            if (opening) {
+              widget.controller.loadDevices();
+            }
+          },
           child: Icon(iconData, size: 18.0, color: tokens.text),
         ),
       ),
@@ -112,8 +118,28 @@ class _AudioDeviceButtonState extends State<AudioDeviceButton> {
   }
 
   Widget _buildPopoverContent(BuildContext context, LyraThemeTokens tokens) {
-    final devices = widget.controller.devices;
+    final rawDevices = widget.controller.devices;
     final currentId = widget.controller.currentDeviceId;
+    final hasExplicitDefault = rawDevices.any((d) => d.id == 'default');
+
+    AudioDevice? osDefaultPhysical;
+    for (final d in rawDevices) {
+      if (d.id != 'default' && d.isDefault) {
+        osDefaultPhysical = d;
+        break;
+      }
+    }
+
+    final displayDevices = hasExplicitDefault
+        ? rawDevices
+        : <AudioDevice>[
+            const AudioDevice(
+              id: 'default',
+              name: 'Default System Audio',
+              isDefault: true,
+            ),
+            ...rawDevices,
+          ];
 
     return Container(
       width: 312.0,
@@ -165,7 +191,7 @@ class _AudioDeviceButtonState extends State<AudioDeviceButton> {
             color: tokens.border,
             margin: const EdgeInsets.only(top: 4.0, bottom: 6.0),
           ),
-          if (devices.isEmpty)
+          if (rawDevices.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(
                 vertical: 20.0,
@@ -184,8 +210,14 @@ class _AudioDeviceButtonState extends State<AudioDeviceButton> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: devices.map((device) {
+                  children: displayDevices.map((device) {
                     final isSelected = device.id == currentId;
+                    final String? customSubtitle =
+                        (!hasExplicitDefault && device.id == 'default')
+                        ? (osDefaultPhysical != null
+                              ? 'Follows OS • ${osDefaultPhysical.name}'
+                              : 'Follows OS default')
+                        : null;
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 4.0),
                       child: _DeviceItem(
@@ -193,6 +225,7 @@ class _AudioDeviceButtonState extends State<AudioDeviceButton> {
                         isSelected: isSelected,
                         tokens: tokens,
                         icon: _iconForDevice(device),
+                        subtitleOverride: customSubtitle,
                         onTap: () {
                           widget.controller.selectDevice(device.id);
                           _popoverController.hide();
@@ -214,6 +247,7 @@ class _DeviceItem extends StatefulWidget {
   final bool isSelected;
   final LyraThemeTokens tokens;
   final IconData icon;
+  final String? subtitleOverride;
   final VoidCallback onTap;
 
   const _DeviceItem({
@@ -221,6 +255,7 @@ class _DeviceItem extends StatefulWidget {
     required this.isSelected,
     required this.tokens,
     required this.icon,
+    this.subtitleOverride,
     required this.onTap,
   });
 
@@ -287,9 +322,10 @@ class _DeviceItemState extends State<_DeviceItem> {
                     ),
                     const SizedBox(height: 3.0),
                     Text(
-                      widget.device.isDefault
-                          ? '$specDetails • Default'
-                          : specDetails,
+                      widget.subtitleOverride ??
+                          (widget.device.isDefault
+                              ? '$specDetails • Default'
+                              : specDetails),
                       style: LyraTypography.muted(
                         tokens,
                       ).copyWith(fontSize: 11.5, height: 1.2),

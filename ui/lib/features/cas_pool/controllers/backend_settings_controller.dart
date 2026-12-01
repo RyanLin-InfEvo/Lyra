@@ -295,6 +295,27 @@ class BackendSettingsController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Synchronizes the committed and pending output device ID from an external
+  /// live switch (e.g., PlayBar's [AudioDeviceController]) without marking the
+  /// settings draft dirty.
+  void syncOutputDevice(String deviceId) {
+    if (_disposed || deviceId.isEmpty) return;
+    final committedChanged = _config.audio.outputDeviceId != deviceId;
+    final pendingChanged = _pendingConfig.audio.outputDeviceId != deviceId;
+    if (!committedChanged && !pendingChanged) return;
+    if (committedChanged) {
+      _config = _config.copyWith(
+        audio: _config.audio.copyWith(outputDeviceId: deviceId),
+      );
+    }
+    if (pendingChanged) {
+      _pendingConfig = _pendingConfig.copyWith(
+        audio: _pendingConfig.audio.copyWith(outputDeviceId: deviceId),
+      );
+    }
+    notifyListeners();
+  }
+
   void setExclusiveMode(bool enabled) {
     if (_pendingConfig.audio.exclusiveMode == enabled) return;
     _pendingConfig = _pendingConfig.copyWith(

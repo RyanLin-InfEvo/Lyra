@@ -1917,6 +1917,27 @@ class MockLyraState {
   // Domain: Assets & Audio
   // ---------------------------------------------------------------------------
 
+  int _countAssetReferences(String fileHash) {
+    int count = 0;
+    for (final link in _audioAssets) {
+      if (link['file_hash'] == fileHash) count++;
+    }
+    for (final img in _images) {
+      if (img['file_hash'] == fileHash) count++;
+    }
+    for (final txt in _texts) {
+      if (txt['file_hash'] == fileHash) count++;
+    }
+    return count;
+  }
+
+  Map<String, dynamic> _hydrateAsset(Map<String, dynamic> asset) {
+    final copy = _cloneMap(asset);
+    final hash = (copy['file_hash'] as String?) ?? '';
+    copy['reference_count'] = _countAssetReferences(hash);
+    return copy;
+  }
+
   Map<String, dynamic> listAssets(Map<String, dynamic> params) {
     final errRes = _validatePagination(params);
     if (errRes != null) return errRes;
@@ -1931,7 +1952,8 @@ class MockLyraState {
             ((a['asset_type'] as String?) ?? '').toLowerCase().contains(q);
       }).toList();
     }
-    return ok(_paginate(filtered, p.offset, p.limit));
+    final hydrated = filtered.map(_hydrateAsset).toList();
+    return ok(_paginate(hydrated, p.offset, p.limit));
   }
 
   Map<String, dynamic> getAsset(Map<String, dynamic> params) {
@@ -1941,7 +1963,7 @@ class MockLyraState {
     if (asset == null) {
       return err(404, 'AssetNotFound', 'Asset not found: ${hashRes.value}');
     }
-    return ok(_cloneMap(asset));
+    return ok(_hydrateAsset(asset));
   }
 
   Map<String, dynamic> createAsset(Map<String, dynamic> params) {

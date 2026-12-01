@@ -70,6 +70,30 @@ class DatabaseStats {
     );
   }
 
+  /// Parses a [DatabaseStats] instance from a `db.stats` JSON payload.
+  factory DatabaseStats.fromJson(Map<String, dynamic> json) {
+    int parseInt(dynamic val, {int fallback = 0}) {
+      if (val is int) return val;
+      if (val is num) return val.toInt();
+      if (val is String) return int.tryParse(val) ?? fallback;
+      return fallback;
+    }
+
+    return DatabaseStats(
+      databasePath: json['database_path']?.toString() ?? '',
+      databaseSizeBytes: parseInt(json['database_size_bytes']),
+      walSizeBytes: parseInt(json['wal_size_bytes']),
+      walUncommittedPages: parseInt(json['wal_uncommitted_pages']),
+      reclaimableSizeBytes: parseInt(json['reclaimable_size_bytes']),
+      integrityStatus: json['integrity_status']?.toString() ?? 'Unknown',
+      pageSizeBytes: parseInt(json['page_size_bytes'], fallback: 4096),
+      pageCount: parseInt(json['page_count']),
+      schemaVersion: parseInt(json['schema_version']),
+      sqliteVersion: json['sqlite_version']?.toString() ?? '',
+      journalMode: json['journal_mode']?.toString() ?? 'WAL',
+    );
+  }
+
   /// Creates a copy of [DatabaseStats] with mutated fields.
   DatabaseStats copyWith({
     String? databasePath,
@@ -227,12 +251,44 @@ class TableStatItem {
   /// Optional contextual details, e.g. deduplication benefit.
   final String? details;
 
+  /// Whether this table is a many-to-many junction table (e.g. `Audio_Asset`).
+  final bool isJunction;
+
   const TableStatItem({
     required this.tableName,
     required this.recordCount,
     required this.role,
     this.details,
+    this.isJunction = false,
   });
+
+  /// Parses a [TableStatItem] from a `db.stats.table_stats` JSON element.
+  factory TableStatItem.fromJson(Map<String, dynamic> json) {
+    int parseInt(dynamic val, {int fallback = 0}) {
+      if (val is int) return val;
+      if (val is num) return val.toInt();
+      if (val is String) return int.tryParse(val) ?? fallback;
+      return fallback;
+    }
+
+    bool parseBool(dynamic val) {
+      if (val is bool) return val;
+      if (val is num) return val != 0;
+      if (val is String) {
+        final lower = val.toLowerCase();
+        return lower == 'true' || lower == '1';
+      }
+      return false;
+    }
+
+    return TableStatItem(
+      tableName: json['table_name']?.toString() ?? '',
+      recordCount: parseInt(json['record_count']),
+      role: json['role']?.toString() ?? '',
+      details: json['details']?.toString(),
+      isJunction: parseBool(json['is_junction']),
+    );
+  }
 
   /// Formatted record count with thousands separators (e.g. 2,418).
   String get formattedRecordCount => DatabaseStats.formatNumber(recordCount);
@@ -293,12 +349,14 @@ class TableStatItem {
           tableName == other.tableName &&
           recordCount == other.recordCount &&
           role == other.role &&
-          details == other.details;
+          details == other.details &&
+          isJunction == other.isJunction;
 
   @override
   int get hashCode =>
       tableName.hashCode ^
       recordCount.hashCode ^
       role.hashCode ^
-      details.hashCode;
+      details.hashCode ^
+      isJunction.hashCode;
 }

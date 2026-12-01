@@ -61,7 +61,9 @@ class TrackFilter {
 /// Main Desktop App Shell orchestrating 3-pane layout, playback state, and navigation.
 class AppShell extends StatefulWidget {
   final MusicService musicService;
+  final LyraBridge? bridge;
   final PlaybackQueueController? playbackController;
+  final AudioDeviceController? audioDeviceController;
   final CasController? casController;
   final DatabaseExplorerController? dbController;
   final BackendSettingsController? backendSettingsController;
@@ -73,7 +75,9 @@ class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
     required this.musicService,
+    this.bridge,
     this.playbackController,
+    this.audioDeviceController,
     this.casController,
     this.dbController,
     this.backendSettingsController,
@@ -106,8 +110,18 @@ class AppShellState extends State<AppShell> {
   bool _isNowPlayingVisible = false;
   final ValueNotifier<int> _nowPlayingTabNotifier = ValueNotifier<int>(0);
   late final ValueNotifier<double> _volumeNotifier;
+  bool _isSyncingVolumeFromBackend = false;
+  int _pendingVolumeSyncCount = 0;
+  String _lastSyncedAudioDeviceId = 'default';
+  String _lastSyncedSettingsDeviceId = 'default';
   Timer? _volumeDebounceTimer;
   Timer? _searchDebounceTimer;
+
+  LyraBridge? get _effectiveBridge =>
+      widget.bridge ??
+      (widget.musicService is CoreMusicService
+          ? (widget.musicService as CoreMusicService).bridge
+          : null);
 
   // Inspector Drawer State (Phase 4.3)
   bool _isInspectorOpen = false;
@@ -277,15 +291,35 @@ class AppShellState extends State<AppShell> {
     _isNowPlayingExpandedNotifier.addListener(_onNowPlayingExpandedChanged);
     _searchController = TextEditingController();
     _searchFocusNode = FocusNode();
-    _audioDeviceController = AudioDeviceController();
+    final bridge = _effectiveBridge;
+    _audioDeviceController =
+        widget.audioDeviceController ?? AudioDeviceController(bridge: bridge);
     _casController =
-        widget.casController ?? CasController(initialObjects: _casObjects);
-    _dbController = widget.dbController ?? DatabaseExplorerController();
+        widget.casController ??
+        CasController(
+          bridge: bridge,
+          initialObjects: _casObjects,
+          autoLoad: bridge != null,
+        );
+    _dbController =
+        widget.dbController ??
+        DatabaseExplorerController(bridge: bridge, autoLoad: bridge != null);
     _backendSettingsController =
-        widget.backendSettingsController ?? BackendSettingsController();
+        widget.backendSettingsController ??
+        BackendSettingsController(bridge: bridge);
+    _lastSyncedAudioDeviceId = _audioDeviceController.currentDeviceId;
+    _lastSyncedSettingsDeviceId =
+        _backendSettingsController.config.audio.outputDeviceId;
+    _audioDeviceController.addListener(_onAudioDeviceControllerChanged);
+    _backendSettingsController.addListener(_onBackendSettingsControllerChanged);
     _playbackController =
         widget.playbackController ??
-        PlaybackQueueController(timerInterval: const Duration(seconds: 1));
+        PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 250),
+          onVolumeChanged: _onBackendVolumeChanged,
+          onDeviceUnavailable: _onAudioDeviceUnavailable,
+        );
     _playbackController.addListener(_onPlaybackChanged);
     _taggedTrackIdsByTag = {};
     if (widget.initialTaggedTrackIds != null) {
@@ -354,10 +388,65 @@ class AppShellState extends State<AppShell> {
   }
 
   void _onVolumeNotifierChanged() {
+    if (!_isSyncingVolumeFromBackend) {
+      final bridge = _effectiveBridge;
+      if (bridge != null) {
+        _pendingVolumeSyncCount++;
+        bridge
+            .executeCommand('audio.set_volume', {
+              'volume': _volumeNotifier.value.clamp(0.0, 1.0),
+            })
+            .catchError((_) => <String, dynamic>{})
+            .whenComplete(() {
+              _pendingVolumeSyncCount = math.max(
+                0,
+                _pendingVolumeSyncCount - 1,
+              );
+            });
+      }
+    }
     _volumeDebounceTimer?.cancel();
     _volumeDebounceTimer = Timer(const Duration(milliseconds: 300), () {
       widget.preferencesService?.setVolume(_volumeNotifier.value);
     });
+  }
+
+  void _onBackendVolumeChanged(double volume) {
+    if (!mounted || _pendingVolumeSyncCount > 0) return;
+    final clamped = volume.clamp(0.0, 1.0);
+    if ((_volumeNotifier.value - clamped).abs() <= 0.001) return;
+    _isSyncingVolumeFromBackend = true;
+    _volumeNotifier.value = clamped;
+    _isSyncingVolumeFromBackend = false;
+  }
+
+  void _onAudioDeviceUnavailable(String message) {
+    if (!mounted) return;
+    _toastController.showMessage(
+      title: 'Audio Device Unavailable',
+      message: message,
+      variant: LyraToastVariant.destructive,
+    );
+  }
+
+  void _onAudioDeviceControllerChanged() {
+    if (!mounted || _audioDeviceController.isLoading) return;
+    final currentId = _audioDeviceController.currentDeviceId;
+    if (currentId.isEmpty || currentId == _lastSyncedAudioDeviceId) return;
+    _lastSyncedAudioDeviceId = currentId;
+    _lastSyncedSettingsDeviceId = currentId;
+    _backendSettingsController.syncOutputDevice(currentId);
+  }
+
+  void _onBackendSettingsControllerChanged() {
+    if (!mounted || _backendSettingsController.isLoading) return;
+    final committedId = _backendSettingsController.config.audio.outputDeviceId;
+    if (committedId.isEmpty || committedId == _lastSyncedSettingsDeviceId) {
+      return;
+    }
+    _lastSyncedSettingsDeviceId = committedId;
+    _lastSyncedAudioDeviceId = committedId;
+    _audioDeviceController.syncCurrentDevice(committedId);
   }
 
   void _initColumns() {
@@ -515,7 +604,13 @@ class AppShellState extends State<AppShell> {
     }
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     _searchFocusNode.dispose();
-    _audioDeviceController.dispose();
+    _audioDeviceController.removeListener(_onAudioDeviceControllerChanged);
+    _backendSettingsController.removeListener(
+      _onBackendSettingsControllerChanged,
+    );
+    if (widget.audioDeviceController == null) {
+      _audioDeviceController.dispose();
+    }
     if (widget.casController == null) {
       _casController.dispose();
     }
@@ -747,6 +842,9 @@ class AppShellState extends State<AppShell> {
       _tags = tags;
       _casObjects = casObjects;
       _casController.setCasObjects(casObjects);
+      if (_casController.hasBridge) {
+        _casController.loadStats();
+      }
       _isLoading = false;
 
       if (query == null || query.isEmpty) {
@@ -2346,9 +2444,19 @@ class AppShellState extends State<AppShell> {
                 _selectedCasTab = tab;
               });
               _casController.setTab(tab);
+              if (tab == CasTab.storageOverview && _casController.hasBridge) {
+                _casController.loadStats();
+              } else if (tab == CasTab.databaseExplorer &&
+                  _dbController.hasBridge) {
+                _dbController.loadStats();
+                _dbController.loadTableData();
+              }
             },
             onInspectAsset: (obj) => _openInspectorForAsset(obj),
-            onVerifyAll: () async {},
+            onOrphansPruned: () async {
+              await _loadCatalog();
+            },
+            onVerifyAll: () {},
           ),
         );
       case AppTab.settings:
@@ -2505,6 +2613,15 @@ class AppShellState extends State<AppShell> {
                                           _selectedCasTab = subTab;
                                           _currentTab = AppTab.casStorage;
                                         });
+                                        if (subTab == CasTab.storageOverview &&
+                                            _casController.hasBridge) {
+                                          _casController.loadStats();
+                                        } else if (subTab ==
+                                                CasTab.databaseExplorer &&
+                                            _dbController.hasBridge) {
+                                          _dbController.loadStats();
+                                          _dbController.loadTableData();
+                                        }
                                       },
                                       onCasHeaderSelected: () {
                                         _isNowPlayingExpanded = false;

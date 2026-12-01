@@ -1402,10 +1402,6 @@ void main() {
 
         // Tap Verify Integrity
         await tester.tap(find.widgetWithText(LyraButton, 'Verify Integrity'));
-        await tester.pump();
-        expect(find.text('Verifying Storage Integrity...'), findsOneWidget);
-
-        await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(verifyCompleted, isTrue);
       },

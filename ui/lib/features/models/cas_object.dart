@@ -18,10 +18,10 @@ class CasObject extends Asset {
     super.verified = true,
     super.assetType = 'audio',
     this.references = 1,
-  }) : super(fileHash: hash, fileSize: sizeBytes);
+  }) : super(fileHash: hash, fileSize: sizeBytes, referenceCount: references);
 
   /// Factory constructor to create a [CasObject] from an [Asset].
-  factory CasObject.fromAsset(Asset asset, {int references = 1}) {
+  factory CasObject.fromAsset(Asset asset, {int? references}) {
     return CasObject(
       hash: asset.fileHash,
       sizeBytes: asset.fileSize,
@@ -29,21 +29,19 @@ class CasObject extends Asset {
       createdAt: asset.createdAt,
       verified: asset.verified,
       assetType: asset.assetType,
-      references: references,
+      references: references ?? asset.referenceCount,
     );
   }
 
   /// Creates a [CasObject] instance from a JSON map with safe fallbacks.
   factory CasObject.fromJson(Map<String, dynamic> json) {
     final asset = Asset.fromJson(json);
-    final rawRefs =
-        json['references'] ??
-        json['reference_count'] ??
-        json['referencesCount'] ??
-        1;
-    final refs = rawRefs is int
-        ? rawRefs
-        : (int.tryParse(rawRefs.toString()) ?? 1);
+    final hasExplicitRefs =
+        json['references'] != null ||
+        json['reference_count'] != null ||
+        json['referenceCount'] != null ||
+        json['referencesCount'] != null;
+    final refs = hasExplicitRefs ? asset.referenceCount : 1;
     return CasObject(
       hash: asset.fileHash,
       sizeBytes: asset.fileSize,

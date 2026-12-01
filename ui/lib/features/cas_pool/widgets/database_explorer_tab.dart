@@ -31,6 +31,32 @@ class DatabaseExplorerTab extends StatefulWidget {
 
   const DatabaseExplorerTab({super.key, required this.controller});
 
+  /// Returns the semantic icon for a SQLite table in the Data Browser selector.
+  ///
+  /// Junction tables (`isJunction == true`) use [LucideIcons.link2]; each of
+  /// the 13 primary domain tables receives a distinct semantic icon.
+  static IconData iconForTable(String table, {required bool isJunction}) {
+    if (isJunction) {
+      return LucideIcons.link2;
+    }
+    return switch (table) {
+      'Entity' => LucideIcons.boxes,
+      'Track' => LucideIcons.music,
+      'Artist' => LucideIcons.user,
+      'Album' => LucideIcons.disc3,
+      'Work' => LucideIcons.bookOpen,
+      'Playlist' => LucideIcons.listMusic,
+      'Tag' => LucideIcons.tag,
+      'Asset' => LucideIcons.hardDrive,
+      'Audio' => LucideIcons.audioLines,
+      'Image' => LucideIcons.image,
+      'Text' => LucideIcons.fileText,
+      'Source_Data' => LucideIcons.fileSearch,
+      'System_Config' => LucideIcons.settings,
+      _ => LucideIcons.table,
+    };
+  }
+
   @override
   State<DatabaseExplorerTab> createState() => _DatabaseExplorerTabState();
 }
@@ -508,7 +534,15 @@ class _DatabaseExplorerTabState extends State<DatabaseExplorerTab> {
         (controller.currentPage - 1) * controller.pageSize +
         controller.pagedRows.length;
 
-    final pageSizes = {25, 50, 100, controller.pageSize}.toList()..sort();
+    final pageSizes = {
+      25,
+      50,
+      100,
+      250,
+      500,
+      1000,
+      controller.pageSize,
+    }.toList()..sort();
     final pageSizeItems = pageSizes
         .map((size) => LyraSelectItem<int>(value: size, label: '$size / page'))
         .toList();
@@ -539,18 +573,22 @@ class _DatabaseExplorerTabState extends State<DatabaseExplorerTab> {
                     ),
                     const SizedBox(width: LyraSpacing.sm),
 
-                    // Table Dropdown Selector
+                    // Table Dropdown Selector (all 20 tables with semantic / junction icons)
                     LyraSelect<String>(
                       key: const Key('table_selector_dropdown'),
                       tooltip: 'Select database table',
                       value: controller.selectedTable,
-                      popoverWidth: 160.0,
+                      popoverWidth: 220.0,
                       items: controller.availableTables.map((table) {
+                        final isJunction = controller.isJunctionTable(table);
                         return LyraSelectItem<String>(
                           value: table,
                           label: table,
                           leading: Icon(
-                            LucideIcons.table,
+                            DatabaseExplorerTab.iconForTable(
+                              table,
+                              isJunction: isJunction,
+                            ),
                             size: 14.0,
                             color: table == controller.selectedTable
                                 ? tokens.primary
@@ -736,11 +774,7 @@ class _DatabaseExplorerTabState extends State<DatabaseExplorerTab> {
 
                           return _DataRowWidget(
                             key: ValueKey<String>(
-                              (row['id'] ??
-                                      row['file_hash'] ??
-                                      row['pcm_hash'] ??
-                                      '${controller.currentPage}_$rowIndex')
-                                  .toString(),
+                              '${controller.selectedTable}_${controller.currentPage}_$rowIndex',
                             ),
                             rowIndex: rowIndex,
                             row: row,

@@ -27,6 +27,9 @@ class Asset {
   /// Server-verified CAS integrity flag.
   final bool verified;
 
+  /// Total cross-table reference count across Audio_Asset, Image, and Text.
+  final int referenceCount;
+
   const Asset({
     required this.fileHash,
     this.mimeType = '',
@@ -34,6 +37,7 @@ class Asset {
     this.fileSize = 0,
     required this.createdAt,
     this.verified = true,
+    this.referenceCount = 0,
   });
 
   /// Alias for backward compatibility with [CasObject].
@@ -112,6 +116,13 @@ class Asset {
       ),
       createdAt: parsedCreatedAt,
       verified: parseBool(json['verified'], defaultValue: true),
+      referenceCount: parseInt(
+        json['reference_count'] ??
+            json['referenceCount'] ??
+            json['references'] ??
+            json['referencesCount'],
+        defaultValue: 0,
+      ),
     );
   }
 
@@ -124,6 +135,7 @@ class Asset {
       'file_size': fileSize,
       'created_at': createdAt.toIso8601String(),
       'verified': verified,
+      'reference_count': referenceCount,
     };
   }
 
@@ -135,6 +147,7 @@ class Asset {
     int? fileSize,
     DateTime? createdAt,
     bool? verified,
+    int? referenceCount,
   }) {
     return Asset(
       fileHash: fileHash ?? this.fileHash,
@@ -143,6 +156,7 @@ class Asset {
       fileSize: fileSize ?? this.fileSize,
       createdAt: createdAt ?? this.createdAt,
       verified: verified ?? this.verified,
+      referenceCount: referenceCount ?? this.referenceCount,
     );
   }
 
@@ -155,12 +169,20 @@ class Asset {
         other.assetType == assetType &&
         other.fileSize == fileSize &&
         other.createdAt == createdAt &&
-        other.verified == verified;
+        other.verified == verified &&
+        other.referenceCount == referenceCount;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(fileHash, mimeType, assetType, fileSize, createdAt, verified);
+  int get hashCode => Object.hash(
+    fileHash,
+    mimeType,
+    assetType,
+    fileSize,
+    createdAt,
+    verified,
+    referenceCount,
+  );
 
   @override
   String toString() {
@@ -170,7 +192,8 @@ class Asset {
         'assetType: $assetType, '
         'fileSize: $fileSize, '
         'createdAt: $createdAt, '
-        'verified: $verified'
+        'verified: $verified, '
+        'referenceCount: $referenceCount'
         ')';
   }
 }

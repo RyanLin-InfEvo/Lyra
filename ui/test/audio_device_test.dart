@@ -432,5 +432,71 @@ void main() {
         expect(scrollFinder, findsOneWidget);
       },
     );
+
+    testWidgets(
+      'synthesizes Default System Audio for physical-only device list and refreshes OS default on popover open',
+      (tester) async {
+        final fakeBridge = FakeAudioBridge();
+        fakeBridge.devices
+          ..clear()
+          ..addAll([
+            {
+              'id': 'hw-speakers-hex',
+              'name': 'Built-in Speakers',
+              'is_default': true,
+              'min_channels': 2,
+              'max_channels': 2,
+              'min_sample_rate': 44100,
+              'max_sample_rate': 48000,
+            },
+            {
+              'id': 'hw-usb-dac-hex',
+              'name': 'USB Hi-Res DAC',
+              'is_default': false,
+              'min_channels': 2,
+              'max_channels': 2,
+              'min_sample_rate': 44100,
+              'max_sample_rate': 192000,
+            },
+          ]);
+
+        final controller = AudioDeviceController(
+          bridge: fakeBridge,
+          autoLoad: false,
+        );
+        addTearDown(controller.dispose);
+        await controller.loadDevices();
+
+        await tester.pumpWidget(_buildDeviceButtonTest(controller: controller));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byTooltip('Audio Output: Default System Audio'),
+          findsOneWidget,
+        );
+
+        // Open popover: Default System Audio appears at top pointing to Built-in Speakers
+        await tester.tap(find.byType(AudioDeviceButton));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Default System Audio'), findsOneWidget);
+        expect(find.text('Follows OS • Built-in Speakers'), findsOneWidget);
+        expect(find.text('48kHz • 2ch • Default'), findsOneWidget);
+
+        // Close popover by tapping outside, simulate OS taskbar switching default output
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+
+        fakeBridge.devices[0]['is_default'] = false;
+        fakeBridge.devices[1]['is_default'] = true;
+
+        // Re-open popover: automatically refreshes listAudioDevices() and updates Default badge
+        await tester.tap(find.byType(AudioDeviceButton));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Follows OS • USB Hi-Res DAC'), findsOneWidget);
+        expect(find.text('192kHz • 2ch • Default'), findsOneWidget);
+      },
+    );
   });
 }

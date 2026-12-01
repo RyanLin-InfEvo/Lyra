@@ -432,7 +432,9 @@ class _BackendSettingsTabState extends State<BackendSettingsTab> {
                 size: LyraButtonSize.sm,
                 height: 32.0,
                 onPressed:
-                    (cas == null || cas.isPruning || cas.orphanedCount == 0)
+                    (cas == null ||
+                        cas.isPruning ||
+                        (cas.orphanedCount == 0 && !cas.hasDiskMismatch))
                     ? null
                     : () => onRequestPrune?.call(),
                 child: Text(

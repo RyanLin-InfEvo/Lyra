@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kSecondaryMouseButton;
@@ -8,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -17,6 +19,293 @@ import 'package:ui/design_system/widgets/lyra_input.dart';
 import 'package:ui/features/cas_pool/controllers/database_explorer_controller.dart';
 import 'package:ui/features/cas_pool/models/database_stats.dart';
 import 'package:ui/features/cas_pool/widgets/database_explorer_tab.dart';
+
+Map<String, TableData> _createFixtureTableData() {
+  final entityRows = <Map<String, dynamic>>[
+    {
+      'id': 'da5d1c54-3f89-4b13-a00a-9228ae564f44',
+      'entity_type': 'artist',
+      'created_at': null,
+      'updated_at': '2026-03-14 01:27:20',
+    },
+    {
+      'id': '4da4efaf-391a-4c43-a596-37509569f8e3',
+      'entity_type': 'artist',
+      'created_at': null,
+      'updated_at': null,
+    },
+    {
+      'id': 'ba28f049-4779-4940-9712-262afb4e7956',
+      'entity_type': 'artist',
+      'created_at': null,
+      'updated_at': null,
+    },
+    {
+      'id': '5b88dae6-f73a-405b-b9cb-0fcf7fdb7941',
+      'entity_type': 'artist',
+      'created_at': null,
+      'updated_at': null,
+    },
+    {
+      'id': '7fc19c50-b4f5-4cd9-90f8-c011a4bb2622',
+      'entity_type': 'artist',
+      'created_at': null,
+      'updated_at': null,
+    },
+    {
+      'id': 'c5a9f149-e703-48a9-b915-d0b6f3f3cddd',
+      'entity_type': 'artist',
+      'created_at': null,
+      'updated_at': null,
+    },
+  ];
+  final entityTypes = ['track', 'album', 'work', 'playlist', 'tag'];
+  for (int i = 7; i <= 60; i++) {
+    final hexI = i.toRadixString(16).padLeft(4, '0');
+    final type = entityTypes[(i - 7) % entityTypes.length];
+    final isEven = i % 2 == 0;
+    entityRows.add({
+      'id': 'e$hexI-0000-4000-8000-${hexI}deadbeef',
+      'entity_type': type,
+      'created_at': isEven
+          ? '2026-03-14 02:${(i % 60).toString().padLeft(2, '0')}:00'
+          : null,
+      'updated_at': isEven
+          ? '2026-03-14 03:${(i % 60).toString().padLeft(2, '0')}:00'
+          : null,
+    });
+  }
+
+  final trackRows = <Map<String, dynamic>>[];
+  for (int i = 1; i <= 55; i++) {
+    final hex = i.toRadixString(16).padLeft(8, '0');
+    trackRows.add({
+      'id': 'track-$hex-4000-8000-0000000000$hex',
+      'title': 'Symphony No. $i',
+      'pcm_hash':
+          'a${hex}e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8',
+      'work_id': i <= 8 ? 'wrk-000$i-4000-8000-00000000000$i' : null,
+      'duration': 180.0 + (i * 3.5),
+      'recording_year': 1990 + (i % 35),
+      'isrc': i % 3 == 0 ? null : 'USPR3${i.toString().padLeft(7, '0')}',
+      'musicbrainz_id': i % 4 == 0 ? null : 'mb-rec-$hex',
+    });
+  }
+
+  return {
+    'Entity': TableData(
+      tableName: 'Entity',
+      columns: const ['id', 'entity_type', 'created_at', 'updated_at'],
+      rows: entityRows,
+      totalCount: entityRows.length,
+    ),
+    'Track': TableData(
+      tableName: 'Track',
+      columns: const [
+        'id',
+        'title',
+        'pcm_hash',
+        'work_id',
+        'duration',
+        'recording_year',
+        'isrc',
+        'musicbrainz_id',
+      ],
+      rows: trackRows,
+      totalCount: trackRows.length,
+    ),
+    'Artist': const TableData(
+      tableName: 'Artist',
+      columns: [
+        'id',
+        'name',
+        'description',
+        'musicbrainz_id',
+        'spotify_id',
+        'ytm_id',
+      ],
+      rows: [
+        {
+          'id': 'da5d1c54-3f89-4b13-a00a-9228ae564f44',
+          'name': 'Ludwig van Beethoven',
+          'description': 'German composer and pianist.',
+          'musicbrainz_id': '1f9df192-a621-4f54-8850-2c5373b7eac9',
+          'spotify_id': '2wOqMjp9TyABvtHdOSOTUS',
+          'ytm_id': 'MPREb_9J40e0Beeth',
+        },
+        {
+          'id': '4da4efaf-391a-4c43-a596-37509569f8e3',
+          'name': 'Johann Sebastian Bach',
+          'description': 'German composer of the late Baroque period.',
+          'musicbrainz_id': '24f1766e-9635-4d58-a4d4-9413f9f98a4c',
+          'spotify_id': '5aIqB5nVVvmFsvSdExz4Aj',
+          'ytm_id': 'MPREb_Bach0001',
+        },
+      ],
+      totalCount: 2,
+    ),
+    'Album': const TableData(
+      tableName: 'Album',
+      columns: ['id', 'title', 'release_year', 'release_month', 'release_day'],
+      rows: [
+        {
+          'id': 'alb-0001-4000-8000-000000000001',
+          'title': 'Bach: The Goldberg Variations',
+          'release_year': 1982,
+          'release_month': 9,
+          'release_day': 1,
+        },
+      ],
+      totalCount: 1,
+    ),
+    'Work': const TableData(
+      tableName: 'Work',
+      columns: [
+        'id',
+        'title',
+        'composition_date_text',
+        'iswc',
+        'musicbrainz_id',
+      ],
+      rows: [
+        {
+          'id': 'wrk-0001-4000-8000-000000000001',
+          'title': 'Symphony No. 5 in C minor, Op. 67',
+          'composition_date_text': '1804–1808',
+          'iswc': 'T-801.234.567-1',
+          'musicbrainz_id': 'mb-wrk-beeth-sym5',
+        },
+      ],
+      totalCount: 1,
+    ),
+    'Playlist': const TableData(
+      tableName: 'Playlist',
+      columns: ['id', 'title', 'description'],
+      rows: [
+        {
+          'id': 'ply-0001-4000-8000-000000000001',
+          'title': 'Audiophile Reference Tracks',
+          'description': 'Bit-perfect reference recordings.',
+        },
+      ],
+      totalCount: 1,
+    ),
+    'Tag': const TableData(
+      tableName: 'Tag',
+      columns: ['id', 'name', 'category'],
+      rows: [
+        {
+          'id': 'tag-0001',
+          'name': 'Hi-Res Lossless',
+          'category': 'audio_quality',
+        },
+      ],
+      totalCount: 1,
+    ),
+    'Asset': const TableData(
+      tableName: 'Asset',
+      columns: [
+        'file_hash',
+        'mime_type',
+        'asset_type',
+        'file_size',
+        'created_at',
+      ],
+      rows: [
+        {
+          'file_hash':
+              'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+          'mime_type': 'audio/flac',
+          'asset_type': 'audio',
+          'file_size': 42000000,
+          'created_at': '2026-03-14 01:00:00',
+        },
+        {
+          'file_hash':
+              'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb',
+          'mime_type': 'image/jpeg',
+          'asset_type': 'image',
+          'file_size': 524288,
+          'created_at': '2026-03-14 01:05:00',
+        },
+        {
+          'file_hash':
+              '4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce',
+          'mime_type': 'audio/wav',
+          'asset_type': 'audio',
+          'file_size': 64000000,
+          'created_at': '2026-03-14 01:10:00',
+        },
+      ],
+      totalCount: 3,
+    ),
+    'Audio': TableData(
+      tableName: 'Audio',
+      columns: const [
+        'pcm_hash',
+        'parent_hash',
+        'quality_score',
+        'bit_depth',
+        'sample_rate',
+        'channels',
+        'duration',
+        'integrated_loudness',
+        'true_peak',
+      ],
+      rows: [
+        {
+          'pcm_hash': trackRows.first['pcm_hash'],
+          'parent_hash': null,
+          'quality_score': 100,
+          'bit_depth': 24,
+          'sample_rate': 96000,
+          'channels': 2,
+          'duration': 183.5,
+          'integrated_loudness': -14.2,
+          'true_peak': -0.8,
+        },
+        {
+          'pcm_hash': trackRows[1]['pcm_hash'],
+          'parent_hash': null,
+          'quality_score': 90,
+          'bit_depth': 16,
+          'sample_rate': 44100,
+          'channels': 2,
+          'duration': 187.0,
+          'integrated_loudness': -13.5,
+          'true_peak': -0.5,
+        },
+      ],
+      totalCount: 2,
+    ),
+    'Image': const TableData(
+      tableName: 'Image',
+      columns: ['image_hash', 'file_hash', 'width', 'height', 'dominant_color'],
+      rows: [
+        {
+          'image_hash': 'img-hash-0001',
+          'file_hash':
+              'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb',
+          'width': 1200,
+          'height': 1200,
+          'dominant_color': '#1A2B3C',
+        },
+      ],
+      totalCount: 1,
+    ),
+  };
+}
+
+DatabaseExplorerController _makeFixtureController({
+  int initialPageSize = 50,
+  String initialTable = 'Entity',
+}) {
+  return DatabaseExplorerController(
+    initialTableData: _createFixtureTableData(),
+    initialTable: initialTable,
+    initialPageSize: initialPageSize,
+  );
+}
 
 Widget _buildDatabaseExplorerTest({
   required DatabaseExplorerController controller,
@@ -159,7 +448,7 @@ void main() {
     late DatabaseExplorerController controller;
 
     setUp(() {
-      controller = DatabaseExplorerController();
+      controller = _makeFixtureController();
     });
 
     tearDown(() {
@@ -182,7 +471,7 @@ void main() {
       expect(controller.currentPage, equals(1));
       expect(controller.pageSize, equals(50));
       expect(controller.searchQuery, isEmpty);
-      expect(controller.availableTables.length, equals(10));
+      expect(controller.availableTables.length, equals(20));
       expect(controller.availableTables, contains('Image'));
       expect(
         controller.currentColumns,
@@ -446,26 +735,14 @@ void main() {
       expect(controller.filteredRowCount, equals(55));
     });
 
-    test('loadStats executes async refresh and clears isLoading', () async {
-      final future = controller.loadStats(
-        delay: const Duration(milliseconds: 10),
-      );
-      expect(controller.isLoading, isTrue);
-      expect(controller.isBusy, isTrue);
-
-      await future;
+    test('loadStats executes cleanly in offline mode', () async {
+      await controller.loadStats();
       expect(controller.isLoading, isFalse);
       expect(controller.isBusy, isFalse);
     });
 
-    test('refreshTableData sets and resets isLoadingTableData', () async {
-      final future = controller.refreshTableData(
-        delay: const Duration(milliseconds: 10),
-      );
-      expect(controller.isLoadingTableData, isTrue);
-      expect(controller.isBusy, isTrue);
-
-      await future;
+    test('refreshTableData executes cleanly in offline mode', () async {
+      await controller.refreshTableData();
       expect(controller.isLoadingTableData, isFalse);
       expect(controller.isBusy, isFalse);
     });
@@ -473,13 +750,7 @@ void main() {
     test(
       'checkpointWal resets uncommitted pages and updates message',
       () async {
-        final future = controller.checkpointWal(
-          delay: const Duration(milliseconds: 10),
-        );
-        expect(controller.isCheckpointing, isTrue);
-        expect(controller.isBusy, isTrue);
-
-        await future;
+        await controller.checkpointWal();
         expect(controller.isCheckpointing, isFalse);
         expect(controller.isBusy, isFalse);
         expect(controller.stats.walUncommittedPages, equals(0));
@@ -493,13 +764,7 @@ void main() {
 
     test('vacuumDatabase defragments pages and reclaims space', () async {
       final initialSize = controller.stats.databaseSizeBytes;
-      final future = controller.vacuumDatabase(
-        delay: const Duration(milliseconds: 10),
-      );
-      expect(controller.isVacuuming, isTrue);
-      expect(controller.isBusy, isTrue);
-
-      await future;
+      await controller.vacuumDatabase();
       expect(controller.isVacuuming, isFalse);
       expect(controller.isBusy, isFalse);
       expect(controller.stats.databaseSizeBytes, lessThan(initialSize));
@@ -511,14 +776,7 @@ void main() {
     });
 
     test('verifyIntegrity sets OK on success and records message', () async {
-      final future = controller.verifyIntegrity(
-        delay: const Duration(milliseconds: 10),
-        mockResult: 'OK',
-      );
-      expect(controller.isVerifyingIntegrity, isTrue);
-      expect(controller.isBusy, isTrue);
-
-      await future;
+      await controller.verifyIntegrity(mockResult: 'OK');
       expect(controller.isVerifyingIntegrity, isFalse);
       expect(controller.isBusy, isFalse);
       expect(controller.lastIntegrityStatus, equals('OK'));
@@ -532,7 +790,6 @@ void main() {
 
     test('verifyIntegrity handles error results properly', () async {
       await controller.verifyIntegrity(
-        delay: const Duration(milliseconds: 10),
         mockResult: 'row 42 missing index entry',
       );
       expect(
@@ -550,10 +807,7 @@ void main() {
     test(
       'verifyIntegrity with simulateError sets lastActionIsError to true',
       () async {
-        await controller.verifyIntegrity(
-          delay: Duration.zero,
-          simulateError: true,
-        );
+        await controller.verifyIntegrity(simulateError: true);
         expect(controller.lastActionIsError, isTrue);
         expect(controller.lastIntegrityStatus, contains('failed'));
         expect(
@@ -564,7 +818,7 @@ void main() {
     );
 
     test('clearActionMessage clears lastActionMessage', () async {
-      await controller.checkpointWal(delay: Duration.zero);
+      await controller.checkpointWal();
       expect(controller.lastActionMessage, isNotNull);
       controller.clearActionMessage();
       expect(controller.lastActionMessage, isNull);
@@ -574,22 +828,37 @@ void main() {
     test(
       'Calling maintenance operations while isBusy returns immediately without executing',
       () async {
-        final future = controller.verifyIntegrity(
-          delay: const Duration(milliseconds: 50),
-          mockResult: 'OK',
+        final bridge = MockLyraBridge();
+        await bridge.initialize();
+        addTearDown(bridge.dispose);
+
+        final completer = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler(
+          'db.integrity_check',
+          (_) => completer.future,
         );
-        expect(controller.isBusy, isTrue);
+
+        final busyController = DatabaseExplorerController(bridge: bridge);
+        addTearDown(busyController.dispose);
+
+        final future = busyController.verifyIntegrity();
+        expect(busyController.isBusy, isTrue);
 
         // Attempt concurrent operations while isBusy is true
-        await controller.checkpointWal(delay: Duration.zero);
-        expect(controller.stats.walUncommittedPages, equals(42));
+        await busyController.checkpointWal();
+        expect(busyController.stats.walUncommittedPages, equals(42));
 
-        await controller.vacuumDatabase(delay: Duration.zero);
-        expect(controller.stats.pageCount, equals(9830));
+        await busyController.vacuumDatabase();
+        expect(busyController.stats.pageCount, equals(9830));
 
+        completer.complete({
+          'code': 200,
+          'status': 'success',
+          'data': {'ok': true, 'status': 'OK', 'errors': const <String>[]},
+        });
         await future;
-        expect(controller.isBusy, isFalse);
-        expect(controller.lastIntegrityStatus, equals('OK'));
+        expect(busyController.isBusy, isFalse);
+        expect(busyController.lastIntegrityStatus, equals('OK'));
       },
     );
 
@@ -597,7 +866,6 @@ void main() {
       'checkpointWal after integrity failure resets lastActionIsError to false',
       () async {
         await controller.verifyIntegrity(
-          delay: Duration.zero,
           mockResult: 'corruption in table Asset',
         );
         expect(controller.lastActionIsError, isTrue);
@@ -606,7 +874,7 @@ void main() {
           equals('corruption in table Asset'),
         );
 
-        await controller.checkpointWal(delay: Duration.zero);
+        await controller.checkpointWal();
         expect(controller.lastActionIsError, isFalse);
         expect(
           controller.lastActionMessage,
@@ -624,7 +892,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -664,7 +932,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         String? clipboardData;
@@ -714,7 +982,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final controller = DatabaseExplorerController();
+      final controller = _makeFixtureController();
       addTearDown(controller.dispose);
 
       await tester.pumpWidget(
@@ -727,11 +995,6 @@ void main() {
       final button = find.widgetWithText(LyraButton, 'Checkpoint WAL');
       await tester.ensureVisible(button);
       await tester.tap(button);
-      await tester.pump();
-
-      expect(find.text('Checkpointing WAL frames...'), findsOneWidget);
-
-      await tester.pump(const Duration(milliseconds: 100));
       await tester.pumpAndSettle();
 
       expect(find.text('32.0 KB (0 pages)'), findsOneWidget);
@@ -745,7 +1008,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -756,11 +1019,6 @@ void main() {
         final button = find.widgetWithText(LyraButton, 'Verify Integrity');
         await tester.ensureVisible(button);
         await tester.tap(button);
-        await tester.pump();
-
-        expect(find.text('Verifying database integrity...'), findsOneWidget);
-
-        await tester.pump(const Duration(milliseconds: 100));
         await tester.pumpAndSettle();
 
         expect(
@@ -777,7 +1035,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -811,7 +1069,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -848,7 +1106,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -879,7 +1137,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final controller = DatabaseExplorerController();
+      final controller = _makeFixtureController();
       addTearDown(controller.dispose);
 
       await tester.pumpWidget(
@@ -894,17 +1152,9 @@ void main() {
 
       // Tap Confirm Vacuum
       await tester.tap(find.widgetWithText(LyraButton, 'Confirm Vacuum'));
-      await tester.pump();
-
-      expect(find.byType(LyraDialog), findsNothing);
-      expect(
-        find.text('Vacuuming database and defragmenting pages...'),
-        findsOneWidget,
-      );
-
-      await tester.pump(const Duration(milliseconds: 150));
       await tester.pumpAndSettle();
 
+      expect(find.byType(LyraDialog), findsNothing);
       expect(find.textContaining('Database vacuum completed'), findsOneWidget);
       expect(find.text('0 B (Freelist)'), findsOneWidget);
     });
@@ -916,7 +1166,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -925,10 +1175,8 @@ void main() {
         await tester.pumpAndSettle();
 
         final future = controller.verifyIntegrity(
-          delay: const Duration(milliseconds: 10),
           mockResult: 'corruption in index idx_audio_hash',
         );
-        await tester.pump(const Duration(milliseconds: 20));
         await future;
         await tester.pumpAndSettle();
 
@@ -948,7 +1196,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -958,10 +1206,8 @@ void main() {
 
         // 1. Simulate integrity failure
         final verifyFuture = controller.verifyIntegrity(
-          delay: const Duration(milliseconds: 10),
           mockResult: 'corrupt page 12',
         );
-        await tester.pump(const Duration(milliseconds: 20));
         await verifyFuture;
         await tester.pumpAndSettle();
 
@@ -996,7 +1242,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1051,7 +1297,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1086,7 +1332,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1130,7 +1376,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final controller = DatabaseExplorerController();
+      final controller = _makeFixtureController();
       addTearDown(controller.dispose);
 
       await tester.pumpWidget(
@@ -1183,7 +1429,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1265,7 +1511,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final controller = DatabaseExplorerController();
+      final controller = _makeFixtureController();
       addTearDown(controller.dispose);
 
       await tester.pumpWidget(
@@ -1291,7 +1537,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1313,7 +1559,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1349,7 +1595,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         String? clipboardData;
@@ -1391,7 +1637,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         String? clipboardData;
@@ -1439,7 +1685,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1472,7 +1718,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1499,7 +1745,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
         controller.selectTable('Asset');
 
@@ -1534,7 +1780,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
         controller.selectTable('Audio');
 
@@ -1569,7 +1815,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         String? clipboardData;
@@ -1653,7 +1899,7 @@ void main() {
     testWidgets(
       'Image table schema aligns with core SQLite image table without role column',
       (tester) async {
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
         controller.selectTable('Image');
 
@@ -1678,7 +1924,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
         controller.selectTable('Asset');
 
@@ -1714,7 +1960,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
         controller.selectTable('Image');
 
@@ -1769,7 +2015,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1795,7 +2041,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         String? clipboardData;
@@ -1856,9 +2102,9 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController(
+        final controller = _makeFixtureController(
           initialTable: 'Asset',
-          initialPageSize: 5,
+          initialPageSize: 2,
         );
         addTearDown(controller.dispose);
 
@@ -1901,13 +2147,13 @@ void main() {
         final page2Row0Hash = controller.pagedRows[0]['file_hash'] as String;
         expect(page2Row0Hash, isNot(equals(page1Row0Hash)));
 
-        // Verify row keys on page 2 do not collide with row keys on page 1 (ValueKey(0))
-        final row0Finder = find.byKey(ValueKey<String>(page2Row0Hash));
+        // Verify row keys on page 2 do not collide with row keys on page 1
+        final row0Finder = find.byKey(const ValueKey<String>('Asset_2_0'));
         expect(
           row0Finder,
           findsOneWidget,
           reason:
-              'Row key must incorporate file_hash or page index, not collide on rowIndex',
+              'Row key must incorporate table and page index, not collide on rowIndex',
         );
 
         // Right click row 0 on Page 2 and copy value
@@ -1931,7 +2177,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -1995,7 +2241,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final controller = DatabaseExplorerController();
+        final controller = _makeFixtureController();
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
