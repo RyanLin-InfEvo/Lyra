@@ -24,9 +24,11 @@ import '../../design_system/widgets/lyra_checkbox.dart';
 import '../../design_system/widgets/lyra_copy_button.dart';
 import '../../design_system/widgets/lyra_tooltip.dart';
 import '../../widgets/draggable_columns_overlay.dart';
+import '../../widgets/lyra_local_image.dart';
 import '../common/batch_action_toolbar.dart';
 import '../common/context_menu_coordinator.dart';
 import '../models/track.dart';
+import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 import 'track_filter_bar.dart';
 import 'track_filter_model.dart';
@@ -239,6 +241,7 @@ Set<TrackColumn> normalizeTrackVisibleColumns(
 /// when [UpNextTab] is visible alongside the artwork card.
 class TrackCoverThumbnail extends StatelessWidget {
   final Track track;
+  final MusicService? musicService;
   final bool isActive;
   final double size;
   final double borderRadius;
@@ -247,6 +250,7 @@ class TrackCoverThumbnail extends StatelessWidget {
   const TrackCoverThumbnail({
     super.key,
     required this.track,
+    this.musicService,
     this.isActive = false,
     this.size = 38.0,
     this.borderRadius = 6.0,
@@ -259,6 +263,28 @@ class TrackCoverThumbnail extends StatelessWidget {
         tokens ??
         LyraDesignSystemScope.maybeOf(context)?.tokens ??
         LyraThemeTokens.dark();
+    final fallback = Center(
+      child: Icon(
+        LucideIcons.music,
+        size: math.max(12.0, size * 0.42),
+        color: isActive ? effectiveTokens.primary : effectiveTokens.textMuted,
+      ),
+    );
+    final innerSize = math.max(0.0, size - 2.0);
+    final innerRadius = BorderRadius.circular(
+      math.max(0.0, borderRadius - 1.0),
+    );
+    final content = (musicService != null && track.id.isNotEmpty)
+        ? LyraCoverImage(
+            entityKey: 'track:${track.id}',
+            loader: () => musicService!.getTrackCover(track.id),
+            width: innerSize,
+            height: innerSize,
+            borderRadius: innerRadius,
+            fallback: fallback,
+          )
+        : fallback;
+
     return SizedBox(
       width: size,
       height: size,
@@ -273,15 +299,7 @@ class TrackCoverThumbnail extends StatelessWidget {
             width: 1.0,
           ),
         ),
-        child: Center(
-          child: Icon(
-            LucideIcons.music,
-            size: math.max(12.0, size * 0.42),
-            color: isActive
-                ? effectiveTokens.primary
-                : effectiveTokens.textMuted,
-          ),
-        ),
+        child: Padding(padding: const EdgeInsets.all(1.0), child: content),
       ),
     );
   }
@@ -720,6 +738,7 @@ class TracksView extends StatefulWidget {
   final List<TrackColumn>? columnOrder;
   final ValueChanged<List<TrackColumn>>? onColumnOrderChanged;
   final VoidCallback? onImport;
+  final MusicService? musicService;
   final PreferencesService? preferencesService;
   final TrackActivationMode? trackActivationMode;
   final bool isNowPlayingExpanded;
@@ -760,6 +779,7 @@ class TracksView extends StatefulWidget {
     this.columnOrder,
     this.onColumnOrderChanged,
     this.onImport,
+    this.musicService,
     this.preferencesService,
     this.trackActivationMode,
     this.isNowPlayingExpanded = false,
@@ -2053,6 +2073,7 @@ class _TracksViewState extends State<TracksView> {
                                           key: ValueKey(track.id),
                                           index: index + 1,
                                           track: track,
+                                          musicService: widget.musicService,
                                           viewMode: _effectiveViewMode,
                                           columnWidths: _columnWidths,
                                           isCurrent: isCurrent,
@@ -2399,6 +2420,7 @@ class _ResizableTrackHeaderCellState extends State<_ResizableTrackHeaderCell> {
 class _TrackRow extends StatefulWidget {
   final int index;
   final Track track;
+  final MusicService? musicService;
   final TrackListViewMode viewMode;
   final bool isCurrent;
   final bool isPlaying;
@@ -2422,6 +2444,7 @@ class _TrackRow extends StatefulWidget {
     super.key,
     required this.index,
     required this.track,
+    this.musicService,
     this.viewMode = TrackListViewMode.detail,
     required this.isCurrent,
     required this.isPlaying,
@@ -2545,6 +2568,7 @@ class _TrackRowState extends State<_TrackRow> {
               alignment: Alignment.centerLeft,
               child: TrackCoverThumbnail(
                 track: widget.track,
+                musicService: widget.musicService,
                 isActive: widget.isCurrent,
                 size: 36.0,
               ),
@@ -2938,6 +2962,7 @@ class _TrackRowState extends State<_TrackRow> {
                 padding: const EdgeInsets.only(right: 12.0),
                 child: TrackCoverThumbnail(
                   track: widget.track,
+                  musicService: widget.musicService,
                   isActive: widget.isCurrent,
                   size: 40.0,
                 ),

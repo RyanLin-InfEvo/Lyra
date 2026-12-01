@@ -585,6 +585,7 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                     key: const ValueKey('up_next_tab'),
                     child: UpNextTab(
                       playbackController: widget.playbackController,
+                      musicService: widget.musicService,
                       preferencesService: widget.preferencesService,
                       queueSource: widget.queueSource,
                       onAddToPlaylist: widget.onAddToPlaylist,

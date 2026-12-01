@@ -15,6 +15,7 @@ pkgs.mkShell rec {
 
     # Linux Desktop Flutter dependencies
     gtk3
+    zenity
     glib
     pcre2
     libx11

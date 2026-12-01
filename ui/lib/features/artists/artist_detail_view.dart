@@ -105,6 +105,7 @@ class ArtistDetailView extends StatelessWidget {
     return CollectionDetailView(
       entityId: artist.id,
       keyPrefix: 'artist',
+      musicService: musicService,
       backLabel: 'Artists',
       eyebrowLabel: 'ARTIST',
       title: artist.displayName,

@@ -17,6 +17,8 @@ Widget _buildImportModalTest({
   required VoidCallback onClose,
   bool? isMockMode,
   Future<String?> Function()? onPickFile,
+  Future<({bool pickerAvailable, String? path})> Function()?
+  onPickFileWithStatus,
   Future<Track> Function({
     required String sourcePath,
     bool importEmbeddedLyrics,
@@ -58,6 +60,7 @@ Widget _buildImportModalTest({
               body: ImportAudioModal(
                 isMockMode: isMockMode,
                 onPickFile: onPickFile,
+                onPickFileWithStatus: onPickFileWithStatus,
                 onImportFile: onImportFile,
                 onClose: onClose,
                 onImport:
@@ -232,6 +235,31 @@ void main() {
       expect(closed, isTrue);
       final tracks = await service.getTracks();
       expect(tracks.any((t) => t.title == 'Clair de Lune'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'ImportAudioModal shows inline guidance when no native file dialog is available',
+    (tester) async {
+      await tester.pumpWidget(
+        _buildImportModalTest(
+          isMockMode: false,
+          onPickFileWithStatus: () async =>
+              (pickerAvailable: false, path: null),
+          onClose: () {},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Browse'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'No native file dialog available. Enter or paste a local file path directly.',
+        ),
+        findsOneWidget,
+      );
     },
   );
 }

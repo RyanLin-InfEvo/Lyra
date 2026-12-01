@@ -46,5 +46,28 @@ void main() {
         expect(invoked, equals(['zenity', 'kdialog']));
       },
     );
+
+    test(
+      'pickLocalAudioFileWithRunnerDetailed distinguishes unavailable picker from user cancel',
+      () async {
+        final unavailable = await pickLocalAudioFileWithRunnerDetailed(
+          isLinux: true,
+          isMacOS: false,
+          runner: (exe, args) async {
+            throw ProcessException(exe, args, 'No such file', 2);
+          },
+        );
+        expect(unavailable.pickerAvailable, isFalse);
+        expect(unavailable.path, isNull);
+
+        final canceled = await pickLocalAudioFileWithRunnerDetailed(
+          isLinux: true,
+          isMacOS: false,
+          runner: (exe, args) async => ProcessResult(0, 1, '', ''),
+        );
+        expect(canceled.pickerAvailable, isTrue);
+        expect(canceled.path, isNull);
+      },
+    );
   });
 }

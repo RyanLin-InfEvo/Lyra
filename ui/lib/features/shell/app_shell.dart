@@ -147,6 +147,8 @@ class AppShellState extends State<AppShell> {
   bool _isTracksFilterBuilderExpanded = false;
   bool _isLoading = true;
   int _loadCatalogCallId = 0;
+  Map<String, List<Track>> _albumTracksById = {};
+  Map<String, List<Track>> _artistTracksById = {};
 
   // Table Customization State
   late Set<TrackColumn> _trackVisibleColumns;
@@ -541,13 +543,136 @@ class AppShellState extends State<AppShell> {
 
   Future<void> _loadCatalog({String? query}) async {
     final callId = ++_loadCatalogCallId;
-    final tracks = await widget.musicService.getTracks(query: query);
-    final albums = await widget.musicService.getAlbums(query: query);
+    var tracks = await widget.musicService.getTracks(query: query);
+    var albums = await widget.musicService.getAlbums(query: query);
     final works = await widget.musicService.getWorks(query: query);
     final artists = await widget.musicService.getArtists(query: query);
     final playlists = await widget.musicService.getPlaylists(query: query);
     final tags = await widget.musicService.getTags();
     final casObjects = await widget.musicService.getCasObjects();
+
+    // Real Core ListTracks omits joined album_title/artist_name and ListAlbums
+    // omits total_tracks. Hydrate relational links via GetAlbumTracks / GetArtistTracks,
+    // and reuse previously hydrated catalog tracks during filtered search queries.
+    final isFilteredQuery = query != null && query.isNotEmpty;
+    final cachedCatalogById = isFilteredQuery
+        ? {for (final t in _catalogTracks) t.id: t}
+        : const <String, Track>{};
+    final albumTracksById = <String, List<Track>>{};
+    final artistTracksById = <String, List<Track>>{};
+    final albumTitleByTrackId = <String, String>{};
+    final artistNamesByTrackId = <String, List<String>>{};
+
+    final needsAlbumHydration =
+        albums.isNotEmpty &&
+        (albums.any((a) => a.totalTracks == null || a.totalTracks == 0) ||
+            tracks.any((t) => t.album.trim().isEmpty));
+    if (needsAlbumHydration) {
+      final albumTrackResults = await Future.wait(
+        albums.map((album) async {
+          try {
+            final linked = await widget.musicService.getAlbumTracks(album.id);
+            return (album: album, tracks: linked);
+          } catch (_) {
+            return (album: album, tracks: const <Track>[]);
+          }
+        }),
+      );
+      for (final entry in albumTrackResults) {
+        if (entry.tracks.isNotEmpty) {
+          albumTracksById[entry.album.id] = entry.tracks;
+          for (final t in entry.tracks) {
+            albumTitleByTrackId.putIfAbsent(t.id, () => entry.album.title);
+          }
+        }
+      }
+    }
+
+    final needsArtistHydration =
+        artists.isNotEmpty &&
+        (tracks.any((t) => t.artist.trim().isEmpty) ||
+            albums.any((a) => a.artist.trim().isEmpty));
+    if (needsArtistHydration) {
+      final artistTrackResults = await Future.wait(
+        artists.map((artist) async {
+          try {
+            final linked = await widget.musicService.getArtistTracks(artist.id);
+            return (artist: artist, tracks: linked);
+          } catch (_) {
+            return (artist: artist, tracks: const <Track>[]);
+          }
+        }),
+      );
+      for (final entry in artistTrackResults) {
+        if (entry.tracks.isNotEmpty) {
+          artistTracksById[entry.artist.id] = entry.tracks;
+          for (final t in entry.tracks) {
+            final names = artistNamesByTrackId.putIfAbsent(t.id, () => []);
+            if (!names.contains(entry.artist.name)) {
+              names.add(entry.artist.name);
+            }
+          }
+        }
+      }
+    }
+
+    tracks = tracks.map((t) {
+      final cached = cachedCatalogById[t.id];
+      final hydratedAlbum = t.album.trim().isEmpty
+          ? (albumTitleByTrackId[t.id] ??
+                (cached != null && cached.album.trim().isNotEmpty
+                    ? cached.albumTitle
+                    : null))
+          : null;
+      final joinedArtists = artistNamesByTrackId[t.id]?.join(', ');
+      final hydratedArtist = t.artist.trim().isEmpty
+          ? (joinedArtists ??
+                (cached != null && cached.artist.trim().isNotEmpty
+                    ? cached.artistName
+                    : null))
+          : null;
+      if (hydratedAlbum == null && hydratedArtist == null) return t;
+      return t.copyWith(
+        albumTitle: hydratedAlbum ?? t.albumTitle,
+        artistName: hydratedArtist ?? t.artistName,
+      );
+    }).toList();
+
+    final tracksById = <String, Track>{
+      ...cachedCatalogById,
+      for (final t in tracks) t.id: t,
+    };
+
+    if (artistTracksById.isNotEmpty) {
+      for (final entry in artistTracksById.entries.toList()) {
+        artistTracksById[entry.key] = entry.value
+            .map((t) => tracksById[t.id] ?? t)
+            .toList();
+      }
+    }
+
+    if (albumTracksById.isNotEmpty) {
+      albums = albums.map((album) {
+        final linked = albumTracksById[album.id];
+        if (linked == null || linked.isEmpty) return album;
+        final hydratedLinked = linked
+            .map((t) => tracksById[t.id] ?? t)
+            .toList();
+        albumTracksById[album.id] = hydratedLinked;
+        final needsCount = album.totalTracks == null || album.totalTracks == 0;
+        final inferredArtist = album.artist.trim().isEmpty
+            ? hydratedLinked
+                  .map((t) => t.artist.trim())
+                  .where((name) => name.isNotEmpty)
+                  .firstOrNull
+            : null;
+        if (!needsCount && inferredArtist == null) return album;
+        return album.copyWith(
+          totalTracks: needsCount ? hydratedLinked.length : album.totalTracks,
+          artistName: inferredArtist ?? album.artistName,
+        );
+      }).toList();
+    }
 
     final versionCounts = <String, int>{};
     final versionResults = await Future.wait(
@@ -604,6 +729,17 @@ class AppShellState extends State<AppShell> {
       }
       _audioVersionCounts = versionCounts;
       _tagTrackCounts = tagTrackCounts;
+      if (query == null || query.isEmpty) {
+        _albumTracksById = albumTracksById;
+        _artistTracksById = artistTracksById;
+      } else {
+        if (albumTracksById.isNotEmpty) {
+          _albumTracksById = {..._albumTracksById, ...albumTracksById};
+        }
+        if (artistTracksById.isNotEmpty) {
+          _artistTracksById = {..._artistTracksById, ...artistTracksById};
+        }
+      }
       _albums = albums;
       _works = works;
       _artists = artists;
@@ -931,6 +1067,11 @@ class AppShellState extends State<AppShell> {
   }
 
   List<Track> _tracksForAlbum(Album album, List<Track> source) {
+    final relational = _albumTracksById[album.id];
+    if (relational != null && relational.isNotEmpty) {
+      final sourceById = {for (final t in source) t.id: t};
+      return relational.map((t) => sourceById[t.id] ?? t).toList();
+    }
     final targetTitle = album.title.trim().toLowerCase();
     final targetArtist = album.artist.trim().toLowerCase();
     return source.where((t) {
@@ -939,6 +1080,20 @@ class AppShellState extends State<AppShell> {
       return _artistMatchesName(t.artist, album.artist) ||
           _artistMatchesName(album.artist, t.artist);
     }).toList();
+  }
+
+  List<Track> _tracksForAlbums(List<Album> albums) {
+    final trackSource = _trackCatalogSource;
+    final seenIds = <String>{};
+    final result = <Track>[];
+    for (final album in albums) {
+      for (final track in _tracksForAlbum(album, trackSource)) {
+        if (seenIds.add(track.id)) {
+          result.add(track);
+        }
+      }
+    }
+    return result;
   }
 
   bool _artistMatchesName(String trackOrAlbumArtist, String artistName) {
@@ -954,9 +1109,28 @@ class AppShellState extends State<AppShell> {
   }
 
   List<Track> _tracksForArtist(Artist artist, List<Track> source) {
+    final relational = _artistTracksById[artist.id];
+    if (relational != null && relational.isNotEmpty) {
+      final sourceById = {for (final t in source) t.id: t};
+      return relational.map((t) => sourceById[t.id] ?? t).toList();
+    }
     return source
         .where((t) => _artistMatchesName(t.artist, artist.name))
         .toList();
+  }
+
+  List<Track> _tracksForArtists(List<Artist> artists) {
+    final trackSource = _trackCatalogSource;
+    final seenIds = <String>{};
+    final result = <Track>[];
+    for (final artist in artists) {
+      for (final track in _tracksForArtist(artist, trackSource)) {
+        if (seenIds.add(track.id)) {
+          result.add(track);
+        }
+      }
+    }
+    return result;
   }
 
   List<Album> _albumsForArtist(Artist artist, List<Track> artistTracks) {
@@ -1694,6 +1868,7 @@ class AppShellState extends State<AppShell> {
                 : null);
         return RepaintBoundary(
           child: TracksView(
+            musicService: widget.musicService,
             preferencesService: widget.preferencesService,
             trackActivationMode: _trackActivationMode,
             tracks: effectiveTracks,
@@ -1894,41 +2069,25 @@ class AppShellState extends State<AppShell> {
             musicService: widget.musicService,
             onAlbumSelected: (album) => _openAlbumDetail(album),
             onBatchPlayNext: (albums) {
-              final trackSource = _trackCatalogSource;
-              final albumTitles = albums.map((a) => a.title).toSet();
-              final tracks = trackSource
-                  .where((t) => albumTitles.contains(t.album))
-                  .toList();
+              final tracks = _tracksForAlbums(albums);
               if (tracks.isNotEmpty) {
                 _playbackController.playAllNext(tracks);
               }
             },
             onBatchAddToQueue: (albums) {
-              final trackSource = _trackCatalogSource;
-              final albumTitles = albums.map((a) => a.title).toSet();
-              final tracks = trackSource
-                  .where((t) => albumTitles.contains(t.album))
-                  .toList();
+              final tracks = _tracksForAlbums(albums);
               if (tracks.isNotEmpty) {
                 _playbackController.addAllToQueue(tracks);
               }
             },
             onBatchAddToPlaylist: (albums) {
-              final trackSource = _trackCatalogSource;
-              final albumTitles = albums.map((a) => a.title).toSet();
-              final tracks = trackSource
-                  .where((t) => albumTitles.contains(t.album))
-                  .toList();
+              final tracks = _tracksForAlbums(albums);
               if (tracks.isNotEmpty) {
                 _showBatchAddToPlaylistDialog(tracks);
               }
             },
             onBatchAddTag: (albums) {
-              final trackSource = _trackCatalogSource;
-              final albumTitles = albums.map((a) => a.title).toSet();
-              final tracks = trackSource
-                  .where((t) => albumTitles.contains(t.album))
-                  .toList();
+              final tracks = _tracksForAlbums(albums);
               if (tracks.isNotEmpty) {
                 _showBatchTagDialog(tracks);
               }
@@ -1987,41 +2146,25 @@ class AppShellState extends State<AppShell> {
             artists: _artists,
             onArtistSelected: (artist) => _openArtistDetail(artist),
             onBatchPlayNext: (artists) {
-              final trackSource = _trackCatalogSource;
-              final artistNames = artists.map((a) => a.name).toSet();
-              final tracks = trackSource
-                  .where((t) => artistNames.contains(t.artist))
-                  .toList();
+              final tracks = _tracksForArtists(artists);
               if (tracks.isNotEmpty) {
                 _playbackController.playAllNext(tracks);
               }
             },
             onBatchAddToQueue: (artists) {
-              final trackSource = _trackCatalogSource;
-              final artistNames = artists.map((a) => a.name).toSet();
-              final tracks = trackSource
-                  .where((t) => artistNames.contains(t.artist))
-                  .toList();
+              final tracks = _tracksForArtists(artists);
               if (tracks.isNotEmpty) {
                 _playbackController.addAllToQueue(tracks);
               }
             },
             onBatchAddToPlaylist: (artists) {
-              final trackSource = _trackCatalogSource;
-              final artistNames = artists.map((a) => a.name).toSet();
-              final tracks = trackSource
-                  .where((t) => artistNames.contains(t.artist))
-                  .toList();
+              final tracks = _tracksForArtists(artists);
               if (tracks.isNotEmpty) {
                 _showBatchAddToPlaylistDialog(tracks);
               }
             },
             onBatchAddTag: (artists) {
-              final trackSource = _trackCatalogSource;
-              final artistNames = artists.map((a) => a.name).toSet();
-              final tracks = trackSource
-                  .where((t) => artistNames.contains(t.artist))
-                  .toList();
+              final tracks = _tracksForArtists(artists);
               if (tracks.isNotEmpty) {
                 _showBatchTagDialog(tracks);
               }
@@ -2121,6 +2264,7 @@ class AppShellState extends State<AppShell> {
             final tagTracks = _tracksForTag(tag, _trackCatalogSource);
             return RepaintBoundary(
               child: TagDetailView(
+                musicService: widget.musicService,
                 preferencesService: widget.preferencesService,
                 trackActivationMode: _trackActivationMode,
                 tag: tag,

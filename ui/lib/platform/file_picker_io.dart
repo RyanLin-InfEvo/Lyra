@@ -12,8 +12,14 @@ typedef PickerProcessRunner =
 ///
 /// Returns `null` if the user cancels or if no native picker utility is available
 /// (in which case the caller lets the user type or paste the path directly).
-Future<String?> pickLocalAudioFile() {
-  return pickLocalAudioFileWithRunner(
+Future<String?> pickLocalAudioFile() async {
+  final result = await pickLocalAudioFileWithStatus();
+  return result.path;
+}
+
+/// Opens a native desktop file dialog and reports whether a native picker was available.
+Future<({bool pickerAvailable, String? path})> pickLocalAudioFileWithStatus() {
+  return pickLocalAudioFileWithRunnerDetailed(
     runner: Process.run,
     isLinux: Platform.isLinux,
     isMacOS: Platform.isMacOS,
@@ -22,6 +28,21 @@ Future<String?> pickLocalAudioFile() {
 
 @visibleForTesting
 Future<String?> pickLocalAudioFileWithRunner({
+  required PickerProcessRunner runner,
+  required bool isLinux,
+  required bool isMacOS,
+}) async {
+  final result = await pickLocalAudioFileWithRunnerDetailed(
+    runner: runner,
+    isLinux: isLinux,
+    isMacOS: isMacOS,
+  );
+  return result.path;
+}
+
+@visibleForTesting
+Future<({bool pickerAvailable, String? path})>
+pickLocalAudioFileWithRunnerDetailed({
   required PickerProcessRunner runner,
   required bool isLinux,
   required bool isMacOS,
@@ -35,7 +56,7 @@ Future<String?> pickLocalAudioFileWithRunner({
       '--file-filter=All files | *',
     ]);
     if (zenity.invoked) {
-      return zenity.path;
+      return (pickerAvailable: true, path: zenity.path);
     }
 
     final kdialog = await _runPicker(runner, 'kdialog', const [
@@ -43,7 +64,7 @@ Future<String?> pickLocalAudioFileWithRunner({
       '.',
       '*.flac *.wav *.mp3 *.m4a *.aac *.ogg *.opus *.dsf *.dff *.aiff *.wv | Audio files',
     ]);
-    return kdialog.path;
+    return (pickerAvailable: kdialog.invoked, path: kdialog.path);
   }
 
   if (isMacOS) {
@@ -51,10 +72,10 @@ Future<String?> pickLocalAudioFileWithRunner({
       '-e',
       'POSIX path of (choose file with prompt "Select Audio File")',
     ]);
-    return res.path;
+    return (pickerAvailable: res.invoked, path: res.path);
   }
 
-  return null;
+  return (pickerAvailable: false, path: null);
 }
 
 Future<({bool invoked, String? path})> _runPicker(

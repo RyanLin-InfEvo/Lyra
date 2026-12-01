@@ -101,6 +101,7 @@ class PlaylistDetailView extends StatelessWidget {
     return CollectionDetailView(
       entityId: playlist.id,
       keyPrefix: 'playlist',
+      musicService: musicService,
       backLabel: 'Playlists',
       eyebrowLabel: 'PLAYLIST',
       title: playlist.displayTitle,

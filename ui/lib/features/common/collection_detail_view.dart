@@ -24,6 +24,7 @@ import '../../widgets/draggable_columns_overlay.dart';
 import '../../widgets/threshold_reorderable_drag_start_listener.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart';
+import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 import '../tracks/tracks_view.dart';
 import 'context_menu_coordinator.dart';
@@ -109,6 +110,7 @@ class CollectionDetailView extends StatefulWidget {
   final ValueChanged<Set<TrackColumn>>? onVisibleColumnsChanged;
   final List<TrackColumn>? columnOrder;
   final ValueChanged<List<TrackColumn>>? onColumnOrderChanged;
+  final MusicService? musicService;
   final PreferencesService? preferencesService;
   final TrackActivationMode? trackActivationMode;
   final VoidCallback? onTogglePlay;
@@ -159,6 +161,7 @@ class CollectionDetailView extends StatefulWidget {
     this.onVisibleColumnsChanged,
     this.columnOrder,
     this.onColumnOrderChanged,
+    this.musicService,
     this.preferencesService,
     this.trackActivationMode,
     this.onTogglePlay,
@@ -1154,6 +1157,7 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
         key: itemKeys[index],
         index: index,
         track: track,
+        musicService: widget.musicService,
         viewMode: _effectiveViewMode,
         isCurrent: isCurrent,
         isPlaying: isPlaying,
@@ -1217,6 +1221,7 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
 class _CollectionTrackRow extends StatefulWidget {
   final int index;
   final Track track;
+  final MusicService? musicService;
   final TrackListViewMode viewMode;
   final bool isCurrent;
   final bool isPlaying;
@@ -1241,6 +1246,7 @@ class _CollectionTrackRow extends StatefulWidget {
     super.key,
     required this.index,
     required this.track,
+    this.musicService,
     this.viewMode = TrackListViewMode.detail,
     required this.isCurrent,
     required this.isPlaying,
@@ -1354,6 +1360,7 @@ class _CollectionTrackRowState extends State<_CollectionTrackRow> {
               alignment: Alignment.centerLeft,
               child: TrackCoverThumbnail(
                 track: track,
+                musicService: widget.musicService,
                 isActive: isCurrent,
                 size: 36.0,
               ),
@@ -1684,6 +1691,7 @@ class _CollectionTrackRowState extends State<_CollectionTrackRow> {
                 padding: const EdgeInsets.only(right: 12.0),
                 child: TrackCoverThumbnail(
                   track: track,
+                  musicService: widget.musicService,
                   isActive: isCurrent,
                   size: 40.0,
                 ),

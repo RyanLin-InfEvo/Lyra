@@ -186,7 +186,13 @@ LocalAudioSinkImpl::~LocalAudioSinkImpl() {
 // backend allocations are 100% freed across all initialization failures and fallback retries.
 void LocalAudioSinkImpl::cleanup_failed_device_unlocked() {
     if (m_state) {
-        if (m_state->device.pContext && m_state->device.pContext->callbacks.onDeviceUninit) {
+        // Only JACK leaks intermediary buffers when ma_device_post_init fails after
+        // onDeviceInit succeeds. Other backends (e.g. PulseAudio) already clean up
+        // their own resources on onDeviceInit failure and abort/double-free if
+        // onDeviceUninit is invoked with null stream/context handles.
+        if (m_state->device.pContext &&
+            m_state->device.pContext->backend == ma_backend_jack &&
+            m_state->device.pContext->callbacks.onDeviceUninit) {
             m_state->device.pContext->callbacks.onDeviceUninit(&m_state->device);
         }
         std::memset(&m_state->device, 0, sizeof(m_state->device));
@@ -601,8 +607,8 @@ std::vector<AudioDeviceInfo> LocalAudioSinkImpl::list_devices() {
     std::vector<AudioDeviceInfo> devices;
     ma_context *context = get_shared_ma_context();
     if (!context) {
-        // Fallback default device
-        devices.push_back({"default", "Default Audio Device", true, 1, 2, 44100, 192000});
+        // Fallback null device when no audio backend context can be initialized
+        devices.push_back({"default", "Null Device", true, 1, 2, 44100, 192000});
         return devices;
     }
 
@@ -612,12 +618,13 @@ std::vector<AudioDeviceInfo> LocalAudioSinkImpl::list_devices() {
     ma_uint32 captureDeviceCount = 0;
 
     std::lock_guard<std::mutex> lock(g_context_mutex);
+    const bool is_null_backend = (context->backend == ma_backend_null);
     if (ma_context_get_devices(context, &pPlaybackDeviceInfos, &playbackDeviceCount,
                                &pCaptureDeviceInfos, &captureDeviceCount) == MA_SUCCESS) {
         for (ma_uint32 i = 0; i < playbackDeviceCount; ++i) {
             AudioDeviceInfo info;
             info.id = device_id_to_hex(pPlaybackDeviceInfos[i].id);
-            info.name = pPlaybackDeviceInfos[i].name;
+            info.name = is_null_backend ? "Null Device" : pPlaybackDeviceInfos[i].name;
             info.is_default = (pPlaybackDeviceInfos[i].isDefault != 0);
 
             ma_device_info fullInfo{};
@@ -654,7 +661,7 @@ std::vector<AudioDeviceInfo> LocalAudioSinkImpl::list_devices() {
     }
 
     if (devices.empty()) {
-        devices.push_back({"default", "Default Audio Device", true, 1, 2, 44100, 192000});
+        devices.push_back({"default", is_null_backend ? "Null Device" : "Default Audio Device", true, 1, 2, 44100, 192000});
     }
 
     return devices;

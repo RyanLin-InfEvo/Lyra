@@ -31,6 +31,10 @@ find_package(tl-expected CONFIG REQUIRED)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libswresample libavutil)
+if(UNIX AND NOT APPLE)
+    pkg_check_modules(ALSA QUIET alsa)
+    pkg_check_modules(PULSE QUIET libpulse)
+endif()
 
 set(CPP
     src/lyra_c_api.cpp
@@ -96,6 +100,24 @@ target_link_libraries(lyra_core PRIVATE
     tl::expected
     PkgConfig::FFMPEG
 )
+
+# miniaudio loads PulseAudio / ALSA dynamically via dlopen() at runtime.
+# Embed their library directories into liblyra_core's RUNPATH on Linux so
+# liblyra_core.so stays self-contained when loaded via FFI without relying
+# on the host process's LD_LIBRARY_PATH (e.g. NixOS Flutter shell).
+if(UNIX AND NOT APPLE)
+    set(_lyra_audio_lib_dirs "")
+    if(PULSE_FOUND)
+        list(APPEND _lyra_audio_lib_dirs ${PULSE_LIBRARY_DIRS})
+    endif()
+    if(ALSA_FOUND)
+        list(APPEND _lyra_audio_lib_dirs ${ALSA_LIBRARY_DIRS})
+    endif()
+    list(REMOVE_DUPLICATES _lyra_audio_lib_dirs)
+    foreach(_audio_dir IN LISTS _lyra_audio_lib_dirs)
+        target_link_options(lyra_core PRIVATE "-Wl,-rpath,${_audio_dir}")
+    endforeach()
+endif()
 
 add_executable(lyra-cli src/cli/main.cpp)
 target_link_libraries(lyra-cli PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt)

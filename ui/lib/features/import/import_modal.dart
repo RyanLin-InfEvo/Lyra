@@ -46,6 +46,10 @@ class ImportAudioModal extends StatefulWidget {
   /// Optional platform file picker override for desktop mode & testing.
   final Future<String?> Function()? onPickFile;
 
+  /// Optional detailed file picker override reporting picker availability (for testing).
+  final Future<({bool pickerAvailable, String? path})> Function()?
+  onPickFileWithStatus;
+
   final VoidCallback onClose;
 
   const ImportAudioModal({
@@ -54,6 +58,7 @@ class ImportAudioModal extends StatefulWidget {
     this.onImportFile,
     this.isMockMode,
     this.onPickFile,
+    this.onPickFileWithStatus,
     required this.onClose,
   });
 
@@ -105,11 +110,25 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
       _errorMessage = null;
     });
     try {
-      final picker = widget.onPickFile ?? pickLocalAudioFile;
-      final selected = await picker();
+      String? selected;
+      bool pickerAvailable = true;
+      if (widget.onPickFile != null) {
+        selected = await widget.onPickFile!();
+      } else {
+        final picker =
+            widget.onPickFileWithStatus ?? pickLocalAudioFileWithStatus;
+        final result = await picker();
+        selected = result.path;
+        pickerAvailable = result.pickerAvailable;
+      }
       if (!mounted) return;
       if (selected != null && selected.trim().isNotEmpty) {
         _sourcePathController.text = selected.trim();
+      } else if (!pickerAvailable) {
+        setState(() {
+          _errorMessage =
+              'No native file dialog available. Enter or paste a local file path directly.';
+        });
       }
     } finally {
       if (mounted) {

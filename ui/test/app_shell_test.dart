@@ -4333,7 +4333,241 @@ void main() {
         expect(shellState.trackFilterQuery.isActive, isFalse);
       },
     );
+
+    testWidgets(
+      'AppShell hydrates album track counts and AlbumDetailView tracks when Core ListTracks omits album_title',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _UnjoinedCoreCatalogMusicService();
+        await tester.pumpWidget(_buildAppShellTest(service: service));
+        await tester.pumpAndSettle();
+
+        // Navigate to Albums tab
+        await tester.tap(find.text('Albums').first);
+        await tester.pumpAndSettle();
+
+        // Album card should show hydrated track count (1 track, not 0 tracks)
+        final albumsView = tester.widget<AlbumsView>(find.byType(AlbumsView));
+        expect(albumsView.albums.single.trackCount, equals(1));
+        expect(albumsView.albums.single.artistName, equals('Imported Artist'));
+
+        // Open AlbumDetailView and verify the track is listed
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlbumsView),
+            matching: find.text('Imported Single'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AlbumDetailView), findsOneWidget);
+        final detailView = tester.widget<AlbumDetailView>(
+          find.byType(AlbumDetailView),
+        );
+        expect(detailView.tracks.length, equals(1));
+        expect(detailView.tracks.single.title, equals('Imported Single'));
+        expect(detailView.tracks.single.album, equals('Imported Single'));
+        expect(detailView.tracks.single.artist, equals('Imported Artist'));
+      },
+    );
+
+    testWidgets(
+      'AppShell preserves hydrated album/artist metadata across search queries and supports multi-artist relational tracks',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _MultiArtistSearchCatalogMusicService();
+        await tester.pumpWidget(_buildAppShellTest(service: service));
+        await tester.pumpAndSettle();
+
+        // 1. Search by track title only (getAlbums(query:) and getArtists(query:) return empty)
+        final searchInput = find.byType(EditableText).first;
+        await tester.enterText(searchInput, 'Nocturne');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+
+        final tracksView = tester.widget<TracksView>(find.byType(TracksView));
+        expect(tracksView.tracks.length, equals(1));
+        expect(tracksView.tracks.single.album, equals('Chopin Masterworks'));
+        expect(tracksView.tracks.single.artist, contains('Frederic Chopin'));
+        expect(tracksView.tracks.single.artist, contains('Arthur Rubinstein'));
+
+        // Clear search
+        await tester.enterText(searchInput, '');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+
+        // 2. Navigate to Artists tab and open the SECONDARY artist ('Arthur Rubinstein')
+        await tester.tap(find.text('Artists').first);
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(ArtistsView),
+            matching: find.text('Arthur Rubinstein'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ArtistDetailView), findsOneWidget);
+        final artistDetail = tester.widget<ArtistDetailView>(
+          find.byType(ArtistDetailView),
+        );
+        expect(artistDetail.tracks.length, equals(1));
+        expect(artistDetail.tracks.single.title, equals('Nocturne Op. 9'));
+      },
+    );
+
+    testWidgets(
+      'AppShell full catalog reload clears unlinked album/artist metadata instead of resurrecting stale cache',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _MultiArtistSearchCatalogMusicService();
+        await tester.pumpWidget(_buildAppShellTest(service: service));
+        await tester.pumpAndSettle();
+
+        final initialTracksView = tester.widget<TracksView>(
+          find.byType(TracksView),
+        );
+        expect(
+          initialTracksView.tracks.single.album,
+          equals('Chopin Masterworks'),
+        );
+        expect(
+          initialTracksView.tracks.single.artist,
+          contains('Frederic Chopin'),
+        );
+
+        service.unlinked = true;
+        final shellState = tester.state<AppShellState>(find.byType(AppShell));
+        await shellState.reloadCatalogForTesting();
+        await tester.pumpAndSettle();
+
+        final reloadedTracksView = tester.widget<TracksView>(
+          find.byType(TracksView),
+        );
+        expect(reloadedTracksView.tracks.single.album, isEmpty);
+        expect(reloadedTracksView.tracks.single.artist, isEmpty);
+      },
+    );
   });
+}
+
+class _MultiArtistSearchCatalogMusicService extends CoreMusicService {
+  _MultiArtistSearchCatalogMusicService() : super(bridge: MockLyraBridge());
+
+  bool unlinked = false;
+
+  static const _track = Track(
+    id: 'trk-multi-1',
+    pcmHash: 'pcm-multi-1',
+    title: 'Nocturne Op. 9',
+    durationMs: 260000,
+  );
+
+  static const _album = Album(id: 'alb-chopin', title: 'Chopin Masterworks');
+  static const _artistA = Artist(id: 'art-chopin', name: 'Frederic Chopin');
+  static const _artistB = Artist(
+    id: 'art-rubinstein',
+    name: 'Arthur Rubinstein',
+  );
+
+  @override
+  Future<List<Track>> getTracks({String? query}) async {
+    if (query == null || query.trim().isEmpty) return const [_track];
+    return _track.displayTitle.toLowerCase().contains(query.toLowerCase())
+        ? const [_track]
+        : const [];
+  }
+
+  @override
+  Future<List<Album>> getAlbums({String? query}) async {
+    if (unlinked) return const [];
+    if (query == null || query.trim().isEmpty) return const [_album];
+    return _album.title.toLowerCase().contains(query.toLowerCase())
+        ? const [_album]
+        : const [];
+  }
+
+  @override
+  Future<List<Artist>> getArtists({String? query}) async {
+    if (unlinked) return const [];
+    if (query == null || query.trim().isEmpty) {
+      return const [_artistA, _artistB];
+    }
+    return [
+      _artistA,
+      _artistB,
+    ].where((a) => a.name.toLowerCase().contains(query.toLowerCase())).toList();
+  }
+
+  @override
+  Future<List<Track>> getAlbumTracks(String albumId) async =>
+      (!unlinked && albumId == _album.id) ? const [_track] : const [];
+
+  @override
+  Future<List<Track>> getArtistTracks(String artistId) async =>
+      (!unlinked && (artistId == _artistA.id || artistId == _artistB.id))
+      ? const [_track]
+      : const [];
+
+  @override
+  Future<List<Playlist>> getPlaylists({String? query}) async => const [];
+
+  @override
+  Future<List<Tag>> getTags() async => const [];
+
+  @override
+  Future<List<Work>> getWorks({String? query}) async => const [];
+}
+
+class _UnjoinedCoreCatalogMusicService extends CoreMusicService {
+  _UnjoinedCoreCatalogMusicService() : super(bridge: MockLyraBridge());
+
+  static const _track = Track(
+    id: 'trk-real-1',
+    pcmHash: 'pcm-real-1',
+    title: 'Imported Single',
+    durationMs: 210000,
+  );
+
+  static const _album = Album(id: 'alb-real-1', title: 'Imported Single');
+
+  static const _artist = Artist(id: 'art-real-1', name: 'Imported Artist');
+
+  @override
+  Future<List<Track>> getTracks({String? query}) async => const [_track];
+
+  @override
+  Future<List<Album>> getAlbums({String? query}) async => const [_album];
+
+  @override
+  Future<List<Artist>> getArtists({String? query}) async => const [_artist];
+
+  @override
+  Future<List<Track>> getAlbumTracks(String albumId) async =>
+      albumId == _album.id ? const [_track] : const [];
+
+  @override
+  Future<List<Track>> getArtistTracks(String artistId) async =>
+      artistId == _artist.id ? const [_track] : const [];
+
+  @override
+  Future<List<Playlist>> getPlaylists({String? query}) async => const [];
+
+  @override
+  Future<List<Tag>> getTags() async => const [];
+
+  @override
+  Future<List<Work>> getWorks({String? query}) async => const [];
 }
 
 class _TrackWidthCountingPreferencesService extends InMemoryPreferencesService {

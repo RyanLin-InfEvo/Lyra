@@ -118,6 +118,7 @@ class AlbumDetailView extends StatelessWidget {
     return CollectionDetailView(
       entityId: album.id,
       keyPrefix: 'album',
+      musicService: musicService,
       backLabel: backLabel,
       eyebrowLabel: 'ALBUM',
       title: album.displayTitle,

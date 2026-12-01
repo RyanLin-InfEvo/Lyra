@@ -10,6 +10,7 @@ import '../common/collection_detail_view.dart';
 import '../models/tag.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart';
+import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 import '../tracks/tracks_view.dart';
 
@@ -18,6 +19,7 @@ import '../tracks/tracks_view.dart';
 class TagDetailView extends StatelessWidget {
   final Tag tag;
   final List<Track> tracks;
+  final MusicService? musicService;
   final VoidCallback onBack;
   final VoidCallback? onFilterInTracks;
   final PlaybackQueueController? playbackController;
@@ -55,6 +57,7 @@ class TagDetailView extends StatelessWidget {
     super.key,
     required this.tag,
     required this.tracks,
+    this.musicService,
     required this.onBack,
     this.onFilterInTracks,
     this.playbackController,
@@ -94,6 +97,7 @@ class TagDetailView extends StatelessWidget {
     return CollectionDetailView(
       entityId: tag.id,
       keyPrefix: 'tag',
+      musicService: musicService,
       backLabel: 'Tags',
       eyebrowLabel: 'TAG',
       title: tag.displayName,

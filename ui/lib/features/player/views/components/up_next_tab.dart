@@ -18,6 +18,7 @@ import '../../../../widgets/draggable_columns_overlay.dart';
 import '../../../../widgets/threshold_reorderable_drag_start_listener.dart';
 import '../../../common/context_menu_coordinator.dart';
 import '../../../models/track.dart';
+import '../../../services/music_service.dart';
 import '../../../settings/services/preferences_service.dart';
 import '../../../tracks/tracks_view.dart'
     show
@@ -36,6 +37,7 @@ export '../../../../widgets/threshold_reorderable_drag_start_listener.dart';
 /// Up Next tab component displaying the active playback queue, track items, and queue actions.
 class UpNextTab extends StatefulWidget {
   final PlaybackQueueController playbackController;
+  final MusicService? musicService;
   final PreferencesService? preferencesService;
   final String? queueSource;
   final void Function(Track track)? onAddToPlaylist;
@@ -60,6 +62,7 @@ class UpNextTab extends StatefulWidget {
   const UpNextTab({
     super.key,
     required this.playbackController,
+    this.musicService,
     this.preferencesService,
     this.queueSource,
     this.onAddToPlaylist,
@@ -754,6 +757,7 @@ class _UpNextTabState extends State<UpNextTab> {
                                           return _QueueItemRow(
                                             key: ValueKey('queue_item_$itemId'),
                                             track: track,
+                                            musicService: widget.musicService,
                                             index: index,
                                             isCurrent: isCurrent,
                                             canReorder: queue.length > 1,
@@ -843,6 +847,7 @@ class _UpNextTabState extends State<UpNextTab> {
 
 class _QueueItemRow extends StatefulWidget {
   final Track track;
+  final MusicService? musicService;
   final int index;
   final bool isCurrent;
   final bool canReorder;
@@ -859,6 +864,7 @@ class _QueueItemRow extends StatefulWidget {
   const _QueueItemRow({
     super.key,
     required this.track,
+    this.musicService,
     required this.index,
     required this.isCurrent,
     this.canReorder = true,
@@ -995,6 +1001,7 @@ class _QueueItemRowState extends State<_QueueItemRow> {
             if (showCover) ...[
               TrackCoverThumbnail(
                 track: track,
+                musicService: widget.musicService,
                 isActive: isCurrent,
                 size: 38.0,
               ),
@@ -1084,6 +1091,7 @@ class _QueueItemRowState extends State<_QueueItemRow> {
         content = Center(
           child: TrackCoverThumbnail(
             track: track,
+            musicService: widget.musicService,
             isActive: isCurrent,
             size: 30.0,
             borderRadius: 4.0,

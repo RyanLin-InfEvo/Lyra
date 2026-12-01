@@ -15,6 +15,8 @@ pkgs.mkShell rec {
     stduuid
     tl-expected
     ffmpeg
+    alsa-lib
+    libpulseaudio
   ];
 
   shellHook = ''
