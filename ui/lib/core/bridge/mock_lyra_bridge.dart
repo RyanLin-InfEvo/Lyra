@@ -21,11 +21,13 @@ class MockLyraBridge implements LyraBridge {
       StreamController<Map<String, dynamic>>.broadcast();
   final Map<String, MockCommandHandler> _mockHandlers = {};
   final MockLyraState _state = MockLyraState();
+  final Duration _commandDelay;
   late final MockAudioPlayer _audioPlayer;
 
   MockLyraBridge({
     Duration playbackTickInterval = const Duration(milliseconds: 250),
-  }) {
+    Duration commandDelay = Duration.zero,
+  }) : _commandDelay = commandDelay {
     _audioPlayer = MockAudioPlayer(
       emitEvent: emitMockEvent,
       getConfig: () => _state.engineConfig,
@@ -154,8 +156,13 @@ class MockLyraBridge implements LyraBridge {
     String action,
     Map<String, dynamic> params,
   ) async {
-    // Delay slightly to simulate asynchronous isolate execution
-    await Future<void>.delayed(const Duration(milliseconds: 1));
+    // Yield asynchronously to simulate off-thread isolate dispatch without
+    // leaving pending fake timers in Flutter widget test zones.
+    if (_commandDelay > Duration.zero) {
+      await Future<void>.delayed(_commandDelay);
+    } else {
+      await Future<void>.microtask(() {});
+    }
 
     if (isDisposed) {
       throw const LyraBridgeException(

@@ -15,11 +15,14 @@ import 'package:ui/features/models/track.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/player/views/components/waveform_scrubber.dart';
 import 'package:ui/features/player/views/now_playing_view.dart';
-import 'package:ui/features/services/mock_music_service.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 import 'package:ui/features/settings/services/preferences_service.dart';
 
-class SpyMusicService extends MockMusicService {
+class SpyMusicService extends CoreMusicService {
+  SpyMusicService() : super(bridge: MockLyraBridge());
+
   final List<({String target, int points})> waveformRequests = [];
 
   @override
@@ -32,7 +35,8 @@ class SpyMusicService extends MockMusicService {
   }
 }
 
-class ControlledMusicService extends MockMusicService {
+class ControlledMusicService extends CoreMusicService {
+  ControlledMusicService() : super(bridge: MockLyraBridge());
   final List<Completer<WaveformData>> completers = [];
   final List<({String target, int points})> requests = [];
 

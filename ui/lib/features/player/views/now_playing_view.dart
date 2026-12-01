@@ -83,6 +83,11 @@ class _NowPlayingViewState extends State<NowPlayingView> {
   int? _inFlightPoints;
   int _waveformCallId = 0;
 
+  LyricsData? _loadedLyrics;
+  String? _lastLoadedLyricsTrackId;
+  String? _inFlightLyricsTrackId;
+  int _lyricsCallId = 0;
+
   @override
   void initState() {
     super.initState();
@@ -93,6 +98,7 @@ class _NowPlayingViewState extends State<NowPlayingView> {
     widget.selectedTabNotifier?.addListener(_onTabNotifierChanged);
     widget.preferencesService?.addListener(_onPreferencesChanged);
     _loadWaveformIfNeeded();
+    _loadLyricsIfNeeded();
     if (widget.isExpanded) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -112,8 +118,76 @@ class _NowPlayingViewState extends State<NowPlayingView> {
   void _onPlaybackChanged() {
     if (mounted) {
       _loadWaveformIfNeeded();
+      _loadLyricsIfNeeded();
       setState(() {});
     }
+  }
+
+  void _loadLyricsIfNeeded({bool force = false}) {
+    if (widget.lyrics != null) {
+      ++_lyricsCallId;
+      _inFlightLyricsTrackId = null;
+      return;
+    }
+
+    final track = widget.track ?? widget.playbackController.currentTrack;
+    if (track == null || track.id.isEmpty) {
+      ++_lyricsCallId;
+      _lastLoadedLyricsTrackId = null;
+      _inFlightLyricsTrackId = null;
+      if (_loadedLyrics != null) {
+        setState(() {
+          _loadedLyrics = null;
+        });
+      }
+      return;
+    }
+
+    final trackId = track.id;
+    if (!force && trackId == _lastLoadedLyricsTrackId) {
+      return;
+    }
+    if (!force && trackId == _inFlightLyricsTrackId) {
+      return;
+    }
+
+    if (trackId != _lastLoadedLyricsTrackId && _loadedLyrics != null) {
+      _loadedLyrics = null;
+    }
+
+    final service = widget.musicService;
+    if (service == null) {
+      ++_lyricsCallId;
+      _lastLoadedLyricsTrackId = trackId;
+      _inFlightLyricsTrackId = null;
+      if (_loadedLyrics != null) {
+        setState(() {
+          _loadedLyrics = null;
+        });
+      }
+      return;
+    }
+
+    _lastLoadedLyricsTrackId = trackId;
+    _inFlightLyricsTrackId = trackId;
+    final callId = ++_lyricsCallId;
+
+    service
+        .getTrackLyrics(trackId)
+        .then((lyrics) {
+          if (!mounted || callId != _lyricsCallId) return;
+          _inFlightLyricsTrackId = null;
+          setState(() {
+            _loadedLyrics = lyrics;
+          });
+        })
+        .catchError((_) {
+          if (!mounted || callId != _lyricsCallId) return;
+          _inFlightLyricsTrackId = null;
+          setState(() {
+            _loadedLyrics = null;
+          });
+        });
   }
 
   void _loadWaveformIfNeeded() {
@@ -251,8 +325,14 @@ class _NowPlayingViewState extends State<NowPlayingView> {
     }
     if (oldWidget.track != widget.track ||
         oldWidget.playbackController != widget.playbackController ||
-        oldWidget.musicService != widget.musicService) {
+        oldWidget.musicService != widget.musicService ||
+        oldWidget.lyrics != widget.lyrics) {
       _loadWaveformIfNeeded();
+      _loadLyricsIfNeeded(
+        force:
+            oldWidget.musicService != widget.musicService ||
+            (oldWidget.lyrics != null && widget.lyrics == null),
+      );
     }
     if (oldWidget.selectedTabNotifier != widget.selectedTabNotifier) {
       oldWidget.selectedTabNotifier?.removeListener(_onTabNotifierChanged);
@@ -388,6 +468,7 @@ class _NowPlayingViewState extends State<NowPlayingView> {
           child: MediaViewport(
             track: widget.track,
             playbackController: widget.playbackController,
+            musicService: widget.musicService,
             isFavorite: _isFavorite,
             onToggleFavorite: () {
               setState(() => _isFavorite = !_isFavorite);
@@ -439,34 +520,8 @@ class _NowPlayingViewState extends State<NowPlayingView> {
     );
   }
 
-  static final Map<String, LyricsData> _sampleLyricsCache = {};
-
-  LyricsData? _getSampleLyricsForTrack(Track? track) {
-    if (track == null) return null;
-    final cached = _sampleLyricsCache[track.id];
-    if (cached != null) return cached;
-
-    if (_sampleLyricsCache.length > 100) {
-      _sampleLyricsCache.remove(_sampleLyricsCache.keys.first);
-    }
-
-    final parsed = LyricsData.fromLrc('''
-[00:00.00]${track.title} - ${track.artist}
-[00:04.00]Soundwaves drifting through the digital sea
-[00:10.00]Every frequency aligning in place
-[00:16.00]Melodies echoing across cyberspace
-[00:22.00]Bit-perfect playback, crystal clear
-[00:28.00]Feel the rhythm in your soul
-[00:34.00]Let the music take control
-[00:40.00]Lyra audio engine in harmony
-''');
-    _sampleLyricsCache[track.id] = parsed;
-    return parsed;
-  }
-
   Widget _buildRightTabContainer(LyraThemeTokens tokens) {
-    final effectiveLyrics =
-        widget.lyrics ?? _getSampleLyricsForTrack(widget.track);
+    final effectiveLyrics = widget.lyrics ?? _loadedLyrics;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -544,6 +599,9 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                     child: LyricsTab(
                       lyrics: effectiveLyrics,
                       playbackController: widget.playbackController,
+                      onReloadLyrics: widget.lyrics == null
+                          ? () => _loadLyricsIfNeeded(force: true)
+                          : null,
                     ),
                   )
                 : SizedBox.expand(

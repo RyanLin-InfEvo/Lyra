@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+
+import '../core/bridge/lyra_bridge.dart';
+import '../features/models/image_asset.dart';
+import '../platform/local_image.dart';
+
+/// Platform-safe local filesystem image widget.
+///
+/// Uses conditional imports (`ui/lib/platform/local_image.dart`) so Flutter Web
+/// builds never reference `dart:io` or `Image.file`. On desktop, renders the
+/// image from disk when not in mock mode (unless [allowInMockMode] is true) and
+/// the file exists; otherwise safely renders [fallback].
+///
+/// Designed for reuse across cover art surfaces and the Orphan Inspection Dialog.
+class LyraLocalImage extends StatelessWidget {
+  final String? filePath;
+  final Widget fallback;
+  final double? width;
+  final double? height;
+  final BoxFit fit;
+  final BorderRadiusGeometry? borderRadius;
+  final String? semanticLabel;
+
+  /// Optional override for mock mode detection (defaults to [LyraBridge.instance.isMockMode]).
+  final bool? isMockMode;
+
+  /// When true, allows rendering an existing local file even if the bridge is in mock mode.
+  final bool allowInMockMode;
+
+  const LyraLocalImage({
+    super.key,
+    required this.filePath,
+    required this.fallback,
+    this.width,
+    this.height,
+    this.fit = BoxFit.cover,
+    this.borderRadius,
+    this.semanticLabel,
+    this.isMockMode,
+    this.allowInMockMode = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveMockMode = isMockMode ?? LyraBridge.instance.isMockMode;
+    final trimmed = filePath?.trim();
+    final shouldAttemptLoad =
+        !kIsWeb &&
+        trimmed != null &&
+        trimmed.isNotEmpty &&
+        (!effectiveMockMode || allowInMockMode);
+
+    final Widget content = shouldAttemptLoad
+        ? buildPlatformLocalImage(
+            filePath: trimmed,
+            fallback: fallback,
+            width: width,
+            height: height,
+            fit: fit,
+            semanticLabel: semanticLabel,
+          )
+        : fallback;
+
+    if (borderRadius != null) {
+      return ClipRRect(borderRadius: borderRadius!, child: content);
+    }
+    return content;
+  }
+}
+
+/// Asynchronous entity cover art loader backed by a [Future<ImageAsset?>] resolver.
+///
+/// Resolves cover art via `MusicService` (`getTrackCover`, `getAlbumCover`,
+/// `getArtistCover`, `getPlaylistCover`) and renders via [LyraLocalImage],
+/// with safe fallback when unavailable, on Web, or in mock mode.
+class LyraCoverImage extends StatefulWidget {
+  /// Stable cache/entity key (e.g. `track:trk-001`). Changing this re-triggers loading.
+  final String? entityKey;
+
+  /// Async resolver returning the entity's [ImageAsset] (with `filePath`).
+  final Future<ImageAsset?> Function()? loader;
+
+  /// Fallback widget rendered while loading or when no local image is available.
+  final Widget fallback;
+
+  final double? width;
+  final double? height;
+  final BoxFit fit;
+  final BorderRadiusGeometry? borderRadius;
+  final String? semanticLabel;
+  final bool? isMockMode;
+
+  const LyraCoverImage({
+    super.key,
+    required this.entityKey,
+    required this.loader,
+    required this.fallback,
+    this.width,
+    this.height,
+    this.fit = BoxFit.cover,
+    this.borderRadius,
+    this.semanticLabel,
+    this.isMockMode,
+  });
+
+  @override
+  State<LyraCoverImage> createState() => _LyraCoverImageState();
+}
+
+class _LyraCoverImageState extends State<LyraCoverImage> {
+  String? _filePath;
+  int _callId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCover();
+  }
+
+  @override
+  void didUpdateWidget(covariant LyraCoverImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final keyChanged = oldWidget.entityKey != widget.entityKey;
+    final mockModeChanged = oldWidget.isMockMode != widget.isMockMode;
+    final loaderAdded = oldWidget.loader == null && widget.loader != null;
+    final loaderRemoved = oldWidget.loader != null && widget.loader == null;
+    if (keyChanged || mockModeChanged || loaderAdded || loaderRemoved) {
+      if (keyChanged || mockModeChanged || loaderRemoved) {
+        _filePath = null;
+      }
+      _loadCover();
+    }
+  }
+
+  void _loadCover() {
+    final key = widget.entityKey;
+    final loader = widget.loader;
+    final effectiveMockMode =
+        widget.isMockMode ?? LyraBridge.instance.isMockMode;
+
+    if (kIsWeb ||
+        effectiveMockMode ||
+        key == null ||
+        key.isEmpty ||
+        loader == null) {
+      ++_callId;
+      if (_filePath != null) {
+        setState(() {
+          _filePath = null;
+        });
+      }
+      return;
+    }
+
+    final callId = ++_callId;
+    loader()
+        .then((image) {
+          if (!mounted || callId != _callId) return;
+          final nextPath = image?.filePath;
+          if (nextPath != _filePath) {
+            setState(() {
+              _filePath = nextPath;
+            });
+          }
+        })
+        .catchError((_) {
+          if (!mounted || callId != _callId) return;
+          if (_filePath != null) {
+            setState(() {
+              _filePath = null;
+            });
+          }
+        });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LyraLocalImage(
+      filePath: _filePath,
+      fallback: widget.fallback,
+      width: widget.width,
+      height: widget.height,
+      fit: widget.fit,
+      borderRadius: widget.borderRadius,
+      semanticLabel: widget.semanticLabel,
+      isMockMode: widget.isMockMode,
+    );
+  }
+}

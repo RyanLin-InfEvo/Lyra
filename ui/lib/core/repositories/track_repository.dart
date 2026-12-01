@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import '../../features/models/image_asset.dart';
 import '../../features/models/track.dart';
+import '../bridge/lyra_bridge.dart';
 import 'base_repository.dart';
 
 /// Domain repository for track recording entities (Tier 2).
@@ -53,18 +55,108 @@ class TrackRepository extends BaseRepository {
   }
 
   /// Updates an existing track metadata record.
-  Future<Track> updateTrack(Track track) async {
-    final response = await bridge.executeCommand('UpdateTrack', track.toJson());
+  Future<Track> updateTrack(
+    Track track, {
+    bool includeExplicitNulls = false,
+  }) async {
+    final payload = Map<String, dynamic>.from(track.toJson())
+      ..removeWhere(
+        (key, value) => key != 'id' && value is String && value.trim().isEmpty,
+      );
+    if (includeExplicitNulls) {
+      if (track.artistName == null) payload['artist_name'] = null;
+      if (track.albumTitle == null) payload['album_title'] = null;
+    }
+    final response = await bridge.executeCommand('UpdateTrack', payload);
     final data = unpackMap(response);
-    return Track.fromJson(data);
+    final hasHydratedFields =
+        data.containsKey('pcm_hash') ||
+        data.containsKey('title') ||
+        data.containsKey('artist_name');
+    if (hasHydratedFields) {
+      return Track.fromJson(data);
+    }
+    final targetId = data['id']?.toString() ?? track.id;
+    if (targetId.isNotEmpty) {
+      try {
+        return await getTrack(targetId);
+      } catch (_) {
+        return track;
+      }
+    }
+    return track;
+  }
+
+  /// Switches the active decoded audio stream (`pcm_hash`) for [trackId].
+  Future<Track> switchTrackAudio(String trackId, String newPcmHash) async {
+    final response = await bridge.executeCommand('UpdateTrack', {
+      'id': trackId,
+      'pcm_hash': newPcmHash,
+    });
+    final data = unpackMap(response);
+    final hasHydratedFields =
+        data.containsKey('pcm_hash') || data.containsKey('title');
+    if (hasHydratedFields) {
+      return Track.fromJson(data);
+    }
+    return getTrack(trackId);
   }
 
   /// Ingests and decodes an audio file from [sourcePath] into the Lyra CAS library.
-  Future<Track> importTrack(String sourcePath) async {
-    final response = await bridge.executeCommand('ImportTrack', {
+  ///
+  /// Optional [extraParams] (e.g., simulated metadata fields in mock mode) are
+  /// merged when provided.
+  Future<Track> importTrack(
+    String sourcePath, {
+    String? sourceType,
+    String? note,
+    bool? importEmbeddedLyrics,
+    Map<String, dynamic>? extraParams,
+  }) async {
+    final params = <String, dynamic>{
       'source_path': sourcePath,
-    });
+      if (sourceType != null && sourceType.isNotEmpty)
+        'source_type': sourceType,
+      if (note != null && note.isNotEmpty) 'note': note,
+      'import_embedded_lyrics': ?importEmbeddedLyrics,
+      ...?extraParams,
+    };
+    final response = await bridge.executeCommand('ImportTrack', params);
     final data = unpackMap(response);
+
+    // Core `ImportTrack` returns `{track_id, pcm_hash, title, ...}` rather than
+    // a full hydrated Track record; fetch the complete Track when possible.
+    final trackId = (data['track_id'] ?? data['id'])?.toString() ?? '';
+    final hasHydratedFields =
+        data.containsKey('id') &&
+        (data.containsKey('artist_name') ||
+            data.containsKey('sample_rate') ||
+            data.containsKey('duration'));
+    if (!hasHydratedFields && trackId.isNotEmpty) {
+      try {
+        return await getTrack(trackId);
+      } catch (_) {
+        return Track.fromJson({...data, 'id': trackId});
+      }
+    }
+    if (!data.containsKey('id') && trackId.isNotEmpty) {
+      return Track.fromJson({...data, 'id': trackId});
+    }
     return Track.fromJson(data);
+  }
+
+  /// Resolves the cover art image asset for the specified [trackId].
+  Future<ImageAsset?> getTrackCover(String trackId) async {
+    try {
+      final response = await bridge.executeCommand('GetTrackCover', {
+        'track_id': trackId,
+      });
+      final data = unpackMap(response);
+      if (data.isEmpty) return null;
+      return ImageAsset.fromJson(data);
+    } on LyraBridgeException catch (e) {
+      if (e.code == 404) return null;
+      rethrow;
+    }
   }
 }

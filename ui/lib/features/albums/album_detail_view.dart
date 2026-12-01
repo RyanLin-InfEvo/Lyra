@@ -5,10 +5,12 @@ import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../design_system/factory/lyra_design_system_scope.dart';
+import '../../widgets/lyra_local_image.dart';
 import '../common/collection_detail_view.dart';
 import '../models/album.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart';
+import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 import '../tracks/tracks_view.dart';
 
@@ -17,6 +19,7 @@ import '../tracks/tracks_view.dart';
 class AlbumDetailView extends StatelessWidget {
   final Album album;
   final List<Track> tracks;
+  final MusicService? musicService;
   final VoidCallback onBack;
   final String backLabel;
   final VoidCallback? onArtistTap;
@@ -55,6 +58,7 @@ class AlbumDetailView extends StatelessWidget {
     super.key,
     required this.album,
     required this.tracks,
+    this.musicService,
     required this.onBack,
     this.backLabel = 'Albums',
     this.onArtistTap,
@@ -127,8 +131,14 @@ class AlbumDetailView extends StatelessWidget {
           decoration: BoxDecoration(
             color: album.coverColor.withValues(alpha: 0.22),
           ),
-          child: Center(
-            child: Icon(LucideIcons.disc, size: 52.0, color: tokens.primary),
+          child: LyraCoverImage(
+            entityKey: album.id.isNotEmpty ? 'album:${album.id}' : null,
+            loader: musicService != null && album.id.isNotEmpty
+                ? () => musicService!.getAlbumCover(album.id)
+                : null,
+            fallback: Center(
+              child: Icon(LucideIcons.disc, size: 52.0, color: tokens.primary),
+            ),
           ),
         );
       },

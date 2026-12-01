@@ -6,6 +6,7 @@ import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -19,6 +20,7 @@ import 'package:ui/features/player/views/components/song_artwork_card.dart';
 import 'package:ui/features/player/views/components/up_next_tab.dart';
 import 'package:ui/features/player/views/components/video_surface_card.dart';
 import 'package:ui/features/player/views/now_playing_view.dart';
+import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 import 'package:ui/features/settings/services/preferences_service.dart';
 import 'package:ui/features/shell/player_bar.dart';
@@ -1160,12 +1162,19 @@ void main() {
 
   group('NowPlayingView - Tab Switching to Lyrics', () {
     testWidgets('switches between Up Next and Lyrics tabs', (tester) async {
+      final bridge = MockLyraBridge();
+      await bridge.initialize(forceMock: true);
+      addTearDown(bridge.dispose);
+      final service = CoreMusicService(bridge: bridge);
       final controller = PlaybackQueueController(autoStartTimer: false);
       addTearDown(controller.dispose);
       controller.play(track1, contextQueue: [track1]);
 
       await tester.pumpWidget(
-        _buildNowPlayingTest(playbackController: controller),
+        _buildNowPlayingTest(
+          playbackController: controller,
+          musicService: service,
+        ),
       );
       await tester.pumpAndSettle();
 
@@ -1887,6 +1896,73 @@ void main() {
               )
               .maxLines,
           1,
+        );
+      },
+    );
+
+    testWidgets(
+      'NowPlayingView shows LyricsTab empty state (no fake fallback) when Core has no lyrics',
+      (tester) async {
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+        bridge.registerMockHandler('text.get_entity_texts', (_) {
+          return {'code': 200, 'status': 'success', 'data': <dynamic>[]};
+        });
+        final service = CoreMusicService(bridge: bridge);
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1, contextQueue: [track1]);
+
+        final tabNotifier = ValueNotifier<int>(1);
+        addTearDown(tabNotifier.dispose);
+
+        await tester.pumpWidget(
+          _buildNowPlayingTest(
+            playbackController: controller,
+            track: track1,
+            musicService: service,
+            selectedTabNotifier: tabNotifier,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('No lyrics available'), findsOneWidget);
+        expect(
+          find.textContaining('Soundwaves drifting through the digital sea'),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'NowPlayingView loads and parses LRC lyrics from CoreMusicService + MockLyraBridge',
+      (tester) async {
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+        final service = CoreMusicService(bridge: bridge);
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1, contextQueue: [track1]);
+
+        final tabNotifier = ValueNotifier<int>(1);
+        addTearDown(tabNotifier.dispose);
+
+        await tester.pumpWidget(
+          _buildNowPlayingTest(
+            playbackController: controller,
+            track: track1,
+            musicService: service,
+            selectedTabNotifier: tabNotifier,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('No lyrics available'), findsNothing);
+        expect(
+          find.textContaining('Soundwaves drifting through the digital sea'),
+          findsOneWidget,
         );
       },
     );

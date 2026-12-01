@@ -22,12 +22,15 @@ import 'package:ui/features/inspector/asset_inspector_drawer.dart';
 import 'package:ui/features/player/views/now_playing_view.dart';
 import 'package:ui/features/models/album.dart';
 import 'package:ui/features/models/artist.dart';
+import 'package:ui/features/models/playlist.dart';
 import 'package:ui/features/models/tag.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/models/work.dart';
 import 'package:ui/features/playlists/playlist_detail_view.dart';
 import 'package:ui/features/playlists/playlists_view.dart';
-import 'package:ui/features/services/mock_music_service.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/features/services/core_music_service.dart';
+import 'package:ui/features/services/music_service.dart';
 import 'package:ui/features/settings/services/preferences_service.dart';
 import 'package:ui/features/settings/settings_view.dart';
 import 'package:ui/features/shell/app_shell.dart';
@@ -40,7 +43,9 @@ import 'package:ui/features/tracks/tracks_view.dart';
 import 'package:ui/features/works/works_view.dart';
 import 'package:ui/main.dart';
 
-class _TrackingPlaylistMusicService extends MockMusicService {
+class _TrackingPlaylistMusicService extends CoreMusicService {
+  _TrackingPlaylistMusicService() : super(bridge: MockLyraBridge());
+
   final List<String> addedTrackIds = [];
 
   @override
@@ -51,10 +56,13 @@ class _TrackingPlaylistMusicService extends MockMusicService {
   }
 }
 
-class _MutableCatalogMusicService extends MockMusicService {
+class _MutableCatalogMusicService extends CoreMusicService {
+  _MutableCatalogMusicService() : super(bridge: MockLyraBridge());
+
   final Set<String> removedAlbumIds = {};
   final List<Artist> extraArtists = [];
   final List<Track> extraTracks = [];
+  final List<Tag> extraTags = [];
 
   @override
   Future<List<Album>> getAlbums({String? query}) async {
@@ -73,10 +81,66 @@ class _MutableCatalogMusicService extends MockMusicService {
     final base = await super.getTracks(query: query);
     return [...base, ...extraTracks];
   }
+
+  @override
+  Future<List<Tag>> getTags() async {
+    final base = await super.getTags();
+    return [...base, ...extraTags];
+  }
+}
+
+class _DuplicatePlaylistMusicService extends CoreMusicService {
+  _DuplicatePlaylistMusicService() : super(bridge: MockLyraBridge());
+
+  final List<Playlist> _customPlaylists = [];
+
+  @override
+  Future<List<Playlist>> getPlaylists({String? query}) async {
+    final base = await super.getPlaylists(query: query);
+    return [..._customPlaylists, ...base];
+  }
+
+  @override
+  Future<Playlist> createPlaylist({
+    required String title,
+    String? description,
+    List<String> trackIds = const [],
+  }) async {
+    final playlist = Playlist(
+      id: 'pl-dup-${_customPlaylists.length + 1}',
+      title: title,
+      description: description,
+      trackIds: List<String>.from(trackIds),
+      createdAt: DateTime.now(),
+    );
+    _customPlaylists.insert(0, playlist);
+    return playlist;
+  }
+
+  @override
+  Future<void> removeTrackFromPlaylist(
+    String playlistId,
+    String trackId, {
+    int? atIndex,
+  }) async {
+    final idx = _customPlaylists.indexWhere((p) => p.id == playlistId);
+    if (idx != -1) {
+      final pl = _customPlaylists[idx];
+      final updated = List<String>.from(pl.trackIds);
+      if (atIndex != null && atIndex >= 0 && atIndex < updated.length) {
+        updated.removeAt(atIndex);
+      } else {
+        updated.remove(trackId);
+      }
+      _customPlaylists[idx] = pl.copyWith(trackIds: updated);
+      return;
+    }
+    return super.removeTrackFromPlaylist(playlistId, trackId, atIndex: atIndex);
+  }
 }
 
 Widget _buildAppShellTest({
-  MockMusicService? service,
+  MusicService? service,
   ValueNotifier<ThemeMode>? themeNotifier,
   Curve? nowPlayingCurve,
   Duration? nowPlayingDuration,
@@ -86,7 +150,7 @@ Widget _buildAppShellTest({
   final themeModeNotifier =
       themeNotifier ?? ValueNotifier<ThemeMode>(ThemeMode.dark);
   const factory = ShadcnFactory();
-  final musicService = service ?? MockMusicService();
+  final musicService = service ?? CoreMusicService(bridge: MockLyraBridge());
 
   return ShadApp(
     title: 'Lyra Test',
@@ -512,16 +576,14 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final service = MockMusicService(
-        tags: [
-          ...MockMusicService.defaultTags,
+      final service = _MutableCatalogMusicService()
+        ..extraTags.add(
           const Tag(
             id: 'tag-008',
             name: 'audio/low_quality',
             category: 'audio',
           ),
-        ],
-      );
+        );
       await tester.pumpWidget(
         _buildAppShellTest(
           service: service,
@@ -673,7 +735,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final service = MockMusicService();
+      final service = _DuplicatePlaylistMusicService();
       final dupPl = await service.createPlaylist(
         title: 'Duplicates Test',
         trackIds: const ['trk-001', 'trk-002', 'trk-001'],
@@ -2915,7 +2977,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         await tester.pumpWidget(_buildAppShellTest(service: service));
         await tester.pumpAndSettle();
 
@@ -3183,12 +3245,10 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService(
-          tags: [
-            ...MockMusicService.defaultTags,
+        final service = _MutableCatalogMusicService()
+          ..extraTags.add(
             const Tag(id: 'tag-empty', name: '', category: 'general'),
-          ],
-        );
+          );
         await tester.pumpWidget(_buildAppShellTest(service: service));
         await tester.pumpAndSettle();
 
@@ -3368,7 +3428,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
         final versions = await service.getAudioVersions(track.pcmHash);
@@ -3504,7 +3564,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         await tester.pumpWidget(_buildAppShellTest(service: service));
         await tester.pumpAndSettle();
 

@@ -13,7 +13,8 @@ import 'package:ui/features/models/audio.dart';
 import 'package:ui/features/models/cas_object.dart';
 import 'package:ui/features/models/source_data.dart';
 import 'package:ui/features/models/track.dart';
-import 'package:ui/features/services/mock_music_service.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 
 Widget _buildInspectorTestWidget({
@@ -434,14 +435,14 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final service = MockMusicService();
+      final service = CoreMusicService(bridge: MockLyraBridge());
 
       await tester.pumpWidget(
         _buildInspectorTestWidget(track: sampleTrack, musicService: service),
       );
       await tester.pumpAndSettle();
 
-      // Verify data was fetched asynchronously from MockMusicService
+      // Verify data was fetched asynchronously from CoreMusicService + MockLyraBridge
       expect(find.text('Audio Specifications'), findsOneWidget);
       expect(find.text('-14.2 LUFS'), findsOneWidget);
       expect(find.text('CD-Rip'), findsOneWidget);

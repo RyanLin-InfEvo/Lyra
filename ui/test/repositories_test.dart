@@ -525,6 +525,109 @@ void main() {
     });
   });
 
+  group(
+    'Extended Repository Methods (Playlist, Audio, Album, Artist, Tag, Text)',
+    () {
+      test(
+        'PlaylistRepository deletePlaylist and reorderPlaylistTracks',
+        () async {
+          final repo = PlaylistRepository(bridge);
+          final reordered = await repo.reorderPlaylistTracks('pl-001', 0, 2);
+          expect(
+            reordered,
+            equals(['trk-002', 'trk-003', 'trk-001', 'trk-006']),
+          );
+
+          await expectLater(repo.deletePlaylist('pl-003'), completes);
+          final remaining = await repo.listPlaylists();
+          expect(remaining.any((p) => p.id == 'pl-003'), isFalse);
+        },
+      );
+
+      test(
+        'AudioRepository getAudioVersions validates exclusivity and returns star versions',
+        () async {
+          final repo = AudioRepository(bridge);
+          expect(() => repo.getAudioVersions(), throwsArgumentError);
+          expect(
+            () => repo.getAudioVersions(trackId: 'trk-001', pcmHash: 'abc'),
+            throwsArgumentError,
+          );
+
+          final versionsByTrack = await repo.getAudioVersions(
+            trackId: 'trk-001',
+          );
+          expect(versionsByTrack.length, greaterThanOrEqualTo(2));
+
+          final versionsByHash = await repo.getAudioVersions(
+            pcmHash: versionsByTrack.first.pcmHash,
+          );
+          expect(versionsByHash.length, equals(versionsByTrack.length));
+        },
+      );
+
+      test(
+        'AlbumRepository getAlbumTracks and ArtistRepository getArtistTracks/getArtistAlbums',
+        () async {
+          final albumRepo = AlbumRepository(bridge);
+          final artistRepo = ArtistRepository(bridge);
+          final trackRepo = TrackRepository(bridge);
+
+          final albumTracks = await albumRepo.getAlbumTracks('alb-001');
+          expect(albumTracks, isNotEmpty);
+
+          final artistTracks = await artistRepo.getArtistTracks('art-001');
+          expect(artistTracks, isNotEmpty);
+
+          final artistAlbums = await artistRepo.getArtistAlbums('art-001');
+          expect(artistAlbums, isNotEmpty);
+
+          final trackCover = await trackRepo.getTrackCover('trk-002');
+          expect(trackCover, isNotNull);
+          expect(trackCover!.filePath, isNotEmpty);
+        },
+      );
+
+      test('TagRepository deleteTag removes tag cleanly', () async {
+        final repo = TagRepository(bridge);
+        await expectLater(repo.deleteTag('tag-006'), completes);
+        final tags = await repo.listTags();
+        expect(tags.any((t) => t.id == 'tag-006'), isFalse);
+      });
+
+      test(
+        'TextRepository saveText, getText, getEntityTexts, and unlinkText',
+        () async {
+          final repo = TextRepository(bridge);
+          final saved = await repo.saveText(
+            entityId: 'trk-001',
+            role: 'liner_notes',
+            content: 'Live acoustic recording.',
+            format: 'txt',
+            language: 'en',
+          );
+          expect(saved.textHash, isNotEmpty);
+
+          final byHash = await repo.getText(textHash: saved.textHash);
+          expect(byHash.content, equals('Live acoustic recording.'));
+
+          final entityTexts = await repo.getEntityTexts(
+            'trk-001',
+            role: 'liner_notes',
+          );
+          expect(entityTexts.any((t) => t.textHash == saved.textHash), isTrue);
+
+          await repo.unlinkText(entityId: 'trk-001', textHash: saved.textHash);
+          final afterUnlink = await repo.getEntityTexts(
+            'trk-001',
+            role: 'liner_notes',
+          );
+          expect(afterUnlink.any((t) => t.textHash == saved.textHash), isFalse);
+        },
+      );
+    },
+  );
+
   group('Repository Error Handling & Default Bridge', () {
     test('BaseRepository uses LyraNativeBridge.instance by default', () {
       final defaultRepo = WorkRepository();
@@ -552,6 +655,45 @@ void main() {
               'code',
               equals(404),
             ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'SourceDataRepository.getSourceDataByAssetHash returns null on 404 but propagates 500 DatabaseError',
+      () async {
+        bridge.registerMockHandler(
+          'source_data.get_by_asset',
+          (params) async => {
+            'code': 404,
+            'status': 'error',
+            'error': {'type': 'AssetNotFound', 'message': 'Asset not found'},
+          },
+        );
+
+        final repo = SourceDataRepository(bridge);
+        expect(await repo.getSourceDataByAssetHash('missing-hash'), isNull);
+
+        bridge.registerMockHandler(
+          'source_data.get_by_asset',
+          (params) async => {
+            'code': 500,
+            'status': 'error',
+            'error': {'type': 'DatabaseError', 'message': 'SQLite I/O failure'},
+          },
+        );
+
+        await expectLater(
+          repo.getSourceDataByAssetHash('err-hash'),
+          throwsA(
+            isA<LyraBridgeException>()
+                .having((e) => e.code, 'code', equals(500))
+                .having(
+                  (e) => (e.details?['error'] as Map?)?['type'],
+                  'error.type',
+                  equals('DatabaseError'),
+                ),
           ),
         );
       },

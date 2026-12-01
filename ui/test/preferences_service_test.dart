@@ -11,7 +11,8 @@ import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
 import 'package:ui/features/playlists/playlist_detail_view.dart';
-import 'package:ui/features/services/mock_music_service.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/settings/services/preferences_service.dart';
 import 'package:ui/features/shell/app_shell.dart';
 import 'package:ui/features/works/works_view.dart';
@@ -1132,7 +1133,7 @@ Widget _buildTestApp(PreferencesService prefs) {
             tokens: LyraThemeTokens.dark(),
             themeModeNotifier: themeNotifier,
             child: AppShell(
-              musicService: MockMusicService(),
+              musicService: CoreMusicService(bridge: MockLyraBridge()),
               preferencesService: prefs,
             ),
           ),

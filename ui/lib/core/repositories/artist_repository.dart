@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import '../../features/models/album.dart';
 import '../../features/models/artist.dart';
 import '../../features/models/image_asset.dart';
+import '../../features/models/track.dart';
+import '../bridge/lyra_bridge.dart';
 import 'base_repository.dart';
 
 /// Domain repository for musical artist and performer entities.
@@ -66,6 +69,30 @@ class ArtistRepository extends BaseRepository {
     return Artist.fromJson(data);
   }
 
+  /// Retrieves all tracks associated with the specified [artistId].
+  Future<List<Track>> getArtistTracks(String artistId) async {
+    final response = await bridge.executeCommand('GetArtistTracks', {
+      'artist_id': artistId,
+    });
+    final items = unpackList(response);
+    return items
+        .whereType<Map>()
+        .map((item) => Track.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
+  /// Retrieves all albums associated with the specified [artistId].
+  Future<List<Album>> getArtistAlbums(String artistId) async {
+    final response = await bridge.executeCommand('GetArtistAlbums', {
+      'artist_id': artistId,
+    });
+    final items = unpackList(response);
+    return items
+        .whereType<Map>()
+        .map((item) => Album.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
   /// Resolves the avatar / imagery asset for the specified [artistId].
   Future<ImageAsset?> getArtistCover(String artistId) async {
     try {
@@ -75,8 +102,9 @@ class ArtistRepository extends BaseRepository {
       final data = unpackMap(response);
       if (data.isEmpty) return null;
       return ImageAsset.fromJson(data);
-    } catch (_) {
-      return null;
+    } on LyraBridgeException catch (e) {
+      if (e.code == 404) return null;
+      rethrow;
     }
   }
 }

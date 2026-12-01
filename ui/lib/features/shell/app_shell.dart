@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/bridge/lyra_bridge.dart';
 import '../../design_system/contracts/lyra_contracts.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
@@ -37,6 +38,7 @@ import '../player/controllers/playback_queue_controller.dart';
 import '../player/views/now_playing_view.dart';
 import '../playlists/playlist_detail_view.dart';
 import '../playlists/playlists_view.dart';
+import '../services/core_music_service.dart';
 import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 import '../settings/settings_view.dart';
@@ -1194,6 +1196,10 @@ class AppShellState extends State<AppShell> {
 
   void _showImportDialog() {
     final scope = LyraDesignSystemScope.of(context);
+    final service = widget.musicService;
+    final isMock = service is CoreMusicService
+        ? service.bridge.isMockMode
+        : LyraBridge.instance.isMockMode;
     showDialog<void>(
       context: context,
       barrierDismissible: true,
@@ -1202,6 +1208,19 @@ class AppShellState extends State<AppShell> {
         tokens: scope.tokens,
         themeModeNotifier: scope.themeModeNotifier,
         child: LyraImportModal(
+          isMockMode: isMock,
+          onImportFile:
+              ({
+                required String sourcePath,
+                bool importEmbeddedLyrics = true,
+              }) async {
+                final track = await widget.musicService.importTrack(
+                  sourcePath: sourcePath,
+                  importEmbeddedLyrics: importEmbeddedLyrics,
+                );
+                await _loadCatalog();
+                return track;
+              },
           onImport:
               ({
                 required String title,
@@ -1810,6 +1829,7 @@ class AppShellState extends State<AppShell> {
                     : null);
             return RepaintBoundary(
               child: AlbumDetailView(
+                musicService: widget.musicService,
                 preferencesService: widget.preferencesService,
                 trackActivationMode: _trackActivationMode,
                 album: album,
@@ -1871,6 +1891,7 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: AlbumsView(
             albums: _albums,
+            musicService: widget.musicService,
             onAlbumSelected: (album) => _openAlbumDetail(album),
             onBatchPlayNext: (albums) {
               final trackSource = _trackCatalogSource;
@@ -1922,6 +1943,7 @@ class AppShellState extends State<AppShell> {
             final artistAlbums = _albumsForArtist(artist, artistTracks);
             return RepaintBoundary(
               child: ArtistDetailView(
+                musicService: widget.musicService,
                 preferencesService: widget.preferencesService,
                 trackActivationMode: _trackActivationMode,
                 artist: artist,
@@ -2023,6 +2045,7 @@ class AppShellState extends State<AppShell> {
             ];
             return RepaintBoundary(
               child: PlaylistDetailView(
+                musicService: widget.musicService,
                 preferencesService: widget.preferencesService,
                 trackActivationMode: _trackActivationMode,
                 playlist: playlist,
@@ -2217,6 +2240,7 @@ class AppShellState extends State<AppShell> {
             builder: (context, nowPlayingTabIndex, _) {
               return LyraPlayerBar(
                 currentTrack: _currentTrack,
+                musicService: widget.musicService,
                 isPlaying: _isPlaying,
                 positionNotifier: _positionNotifier,
                 volume: _volumeNotifier.value,

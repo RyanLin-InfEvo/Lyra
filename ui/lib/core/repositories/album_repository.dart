@@ -3,6 +3,8 @@
 
 import '../../features/models/album.dart';
 import '../../features/models/image_asset.dart';
+import '../../features/models/track.dart';
+import '../bridge/lyra_bridge.dart';
 import 'base_repository.dart';
 
 /// Domain repository for album and release collection entities.
@@ -60,6 +62,18 @@ class AlbumRepository extends BaseRepository {
     return Album.fromJson(data);
   }
 
+  /// Retrieves all tracks belonging to the specified [albumId].
+  Future<List<Track>> getAlbumTracks(String albumId) async {
+    final response = await bridge.executeCommand('GetAlbumTracks', {
+      'album_id': albumId,
+    });
+    final items = unpackList(response);
+    return items
+        .whereType<Map>()
+        .map((item) => Track.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
   /// Resolves the cover art image asset for the specified [albumId].
   Future<ImageAsset?> getAlbumCover(String albumId) async {
     try {
@@ -69,8 +83,9 @@ class AlbumRepository extends BaseRepository {
       final data = unpackMap(response);
       if (data.isEmpty) return null;
       return ImageAsset.fromJson(data);
-    } catch (_) {
-      return null;
+    } on LyraBridgeException catch (e) {
+      if (e.code == 404) return null;
+      rethrow;
     }
   }
 }

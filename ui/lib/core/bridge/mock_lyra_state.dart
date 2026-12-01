@@ -439,28 +439,32 @@ class MockLyraState {
     }
 
     String? artistName = track['artist_name'] as String?;
-    final artistLinks =
-        _trackArtists.where((l) => l['track_id'] == trackId).toList()..sort(
-          (a, b) => ((a['position'] as int?) ?? 0).compareTo(
-            (b['position'] as int?) ?? 0,
-          ),
+    final artistOverridden = track['_artist_overridden'] == true;
+    if (!artistOverridden) {
+      final artistLinks =
+          _trackArtists.where((l) => l['track_id'] == trackId).toList()..sort(
+            (a, b) => ((a['position'] as int?) ?? 0).compareTo(
+              (b['position'] as int?) ?? 0,
+            ),
+          );
+      if (artistLinks.isNotEmpty) {
+        final primaryArtist = _findById(
+          _artists,
+          artistLinks.first['artist_id'] as String,
         );
-    if (artistLinks.isNotEmpty) {
-      final primaryArtist = _findById(
-        _artists,
-        artistLinks.first['artist_id'] as String,
-      );
-      if (primaryArtist != null) {
-        if (artistName == null ||
-            artistName.isEmpty ||
-            !artistName.contains('&')) {
-          artistName = primaryArtist['name'] as String?;
+        if (primaryArtist != null) {
+          if (artistName == null ||
+              artistName.isEmpty ||
+              !artistName.contains('&')) {
+            artistName = primaryArtist['name'] as String?;
+          }
         }
       }
     }
 
     String? albumTitle = track['album_title'] as String?;
     int? trackNumber = track['track_number'] as int?;
+    final albumOverridden = track['_album_overridden'] == true;
     if (anchorAlbumId != null) {
       final album = _findById(_albums, anchorAlbumId);
       if (album != null) {
@@ -469,7 +473,7 @@ class MockLyraState {
       if (anchorTrackNumber != null) {
         trackNumber = anchorTrackNumber;
       }
-    } else {
+    } else if (!albumOverridden) {
       final albumLinks = _trackAlbums.where((l) => l['track_id'] == trackId);
       if (albumLinks.isNotEmpty) {
         final firstLink = albumLinks.first;
@@ -937,9 +941,20 @@ class MockLyraState {
     ];
     bool updated = false;
     for (final k in editableKeys) {
-      if (params.containsKey(k) && params[k] != null) {
-        track[k] = params[k];
-        updated = true;
+      if (params.containsKey(k)) {
+        if (params[k] != null) {
+          track[k] = params[k];
+          updated = true;
+          if (k == 'artist_name') track['_artist_overridden'] = true;
+          if (k == 'album_title' || k == 'track_number') {
+            track['_album_overridden'] = true;
+          }
+        } else if (k == 'artist_name' || k == 'album_title') {
+          track[k] = null;
+          updated = true;
+          if (k == 'artist_name') track['_artist_overridden'] = true;
+          if (k == 'album_title') track['_album_overridden'] = true;
+        }
       }
     }
     if (params.containsKey('duration_ms') &&

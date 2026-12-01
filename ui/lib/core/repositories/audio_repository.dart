@@ -55,6 +55,32 @@ class AudioRepository extends BaseRepository implements IAudioRepository {
     return Audio.fromJson(data);
   }
 
+  /// Retrieves all related Audio versions (Single-Level Star Topology)
+  /// for the given [trackId] or [pcmHash] (provide exactly one).
+  @override
+  Future<List<Audio>> getAudioVersions({
+    String? trackId,
+    String? pcmHash,
+  }) async {
+    final hasTrack = trackId != null && trackId.trim().isNotEmpty;
+    final hasPcm = pcmHash != null && pcmHash.trim().isNotEmpty;
+    if (!hasTrack && !hasPcm) {
+      throw ArgumentError("Provide either 'trackId' or 'pcmHash'.");
+    }
+    if (hasTrack && hasPcm) {
+      throw ArgumentError("Provide only one of 'trackId' or 'pcmHash'.");
+    }
+    final response = await bridge.executeCommand('GetAudioVersions', {
+      if (hasTrack) 'track_id': trackId.trim(),
+      if (hasPcm) 'pcm_hash': pcmHash.trim(),
+    });
+    final items = unpackList(response);
+    return items
+        .whereType<Map>()
+        .map((item) => Audio.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
   /// Retrieves downsampled or cached waveform visualization points for a track or PCM stream.
   @override
   Future<WaveformData> getWaveform(

@@ -32,14 +32,15 @@ import 'package:ui/features/models/tag.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/models/work.dart';
 import 'package:ui/core/models/waveform_data.dart';
-import 'package:ui/features/services/mock_music_service.dart';
+import 'package:ui/features/player/models/lyrics.dart';
+import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 import 'package:ui/features/shell/app_shell.dart';
 import 'package:ui/features/shell/sidebar.dart';
 import 'package:ui/features/tracks/tracks_view.dart';
 
 Widget buildTestApp({MusicService? musicService}) {
-  final service = musicService ?? MockMusicService();
+  final service = musicService ?? CoreMusicService(bridge: MockLyraBridge());
   final themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
   const factory = ShadcnFactory();
 
@@ -113,13 +114,17 @@ class EmptyMusicService implements MusicService {
 
   @override
   Future<Track> importTrack({
-    required String title,
-    required String artist,
-    required String album,
-    required String format,
-    required int sampleRate,
-    required int bitDepth,
-    required String simulatedHash,
+    String? sourcePath,
+    String? sourceType,
+    String? note,
+    bool? importEmbeddedLyrics,
+    String? title,
+    String? artist,
+    String? album,
+    String? format,
+    int? sampleRate,
+    int? bitDepth,
+    String? simulatedHash,
   }) async {
     return Track(
       id: 'trk-test-imported',
@@ -129,7 +134,7 @@ class EmptyMusicService implements MusicService {
       format: format,
       sampleRate: sampleRate,
       bitDepth: bitDepth,
-      pcmHash: simulatedHash,
+      pcmHash: simulatedHash ?? '',
     );
   }
 
@@ -176,6 +181,33 @@ class EmptyMusicService implements MusicService {
     String trackIdOrPcmHash, {
     int points = 120,
   }) async => WaveformData.fallback(pcmHash: trackIdOrPcmHash, points: points);
+
+  @override
+  Future<LyricsData?> getTrackLyrics(
+    String trackId, {
+    String? language,
+  }) async => null;
+
+  @override
+  Future<ImageAsset?> getTrackCover(String trackId) async => null;
+
+  @override
+  Future<ImageAsset?> getAlbumCover(String albumId) async => null;
+
+  @override
+  Future<ImageAsset?> getArtistCover(String artistId) async => null;
+
+  @override
+  Future<ImageAsset?> getPlaylistCover(String playlistId) async => null;
+
+  @override
+  Future<List<Track>> getAlbumTracks(String albumId) async => [];
+
+  @override
+  Future<List<Track>> getArtistTracks(String artistId) async => [];
+
+  @override
+  Future<List<Album>> getArtistAlbums(String artistId) async => [];
 }
 
 void main() {
@@ -616,7 +648,7 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         await tester.pumpWidget(buildTestApp(musicService: service));
         await tester.pumpAndSettle();
 

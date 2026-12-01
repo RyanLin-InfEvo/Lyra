@@ -22,7 +22,8 @@ import 'package:ui/features/models/source_data.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/player/views/components/waveform_scrubber.dart';
-import 'package:ui/features/services/mock_music_service.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 
 Widget _buildAudioInspectorTestWidget({
@@ -120,7 +121,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final service = MockMusicService();
+      final service = CoreMusicService(bridge: MockLyraBridge());
       final tracks = await service.getTracks();
       final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -203,7 +204,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    final service = MockMusicService();
+    final service = CoreMusicService(bridge: MockLyraBridge());
     final tracks = await service.getTracks();
     final track = tracks.first;
     final themeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
@@ -232,7 +233,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final service = MockMusicService();
+      final service = CoreMusicService(bridge: MockLyraBridge());
       final tracks = await service.getTracks();
       final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -312,7 +313,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -366,7 +367,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final casObjects = await service.getCasObjects();
         final asset = casObjects.first;
 
@@ -388,7 +389,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -507,7 +508,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -575,7 +576,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -615,7 +616,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -657,7 +658,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -709,7 +710,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -819,7 +820,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -880,7 +881,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final trackA = tracks.firstWhere((t) => t.id == 'trk-001');
         final trackB = tracks.firstWhere((t) => t.id == 'trk-002');
@@ -926,7 +927,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -965,7 +966,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1030,7 +1031,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1068,7 +1069,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1118,7 +1119,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track1 = tracks.firstWhere((t) => t.id == 'trk-001');
         final track2 = tracks.firstWhere((t) => t.id == 'trk-002');
@@ -1160,7 +1161,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1207,7 +1208,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final initialTrack = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1275,7 +1276,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final imageAsset = Asset(
           fileHash: 'img-hash-001',
           mimeType: 'image/jpeg',
@@ -1317,7 +1318,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final imageAsset = Asset(
           fileHash: 'img-hash-001',
           mimeType: 'image/jpeg',
@@ -1351,7 +1352,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final imageAsset = Asset(
           fileHash: 'img-hash-001',
           mimeType: 'image/jpeg',
@@ -1510,7 +1511,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final imageAsset = Asset(
           fileHash: 'img-hash-001',
           mimeType: 'image/jpeg',
@@ -1677,7 +1678,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final textAsset = Asset(
           fileHash: 'txt-hash-001',
           mimeType: 'text/plain',
@@ -1714,7 +1715,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1740,7 +1741,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1778,7 +1779,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track1 = tracks.firstWhere((t) => t.id == 'trk-001');
         final track2 = tracks.firstWhere((t) => t.id == 'trk-002');
@@ -2194,7 +2195,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2419,7 +2420,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2496,7 +2497,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2590,7 +2591,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2721,7 +2722,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2764,7 +2765,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2863,7 +2864,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -3428,7 +3429,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -3540,7 +3541,8 @@ void main() {
   });
 }
 
-class _ControllableInspectorLoadingMusicService extends MockMusicService {
+class _ControllableInspectorLoadingMusicService extends CoreMusicService {
+  _ControllableInspectorLoadingMusicService() : super(bridge: MockLyraBridge());
   Completer<Track>? updateTrackCompleter;
   Completer<void>? switchAudioCompleter;
   int switchAudioCallCount = 0;
@@ -3593,21 +3595,23 @@ class _ControllableInspectorLoadingMusicService extends MockMusicService {
   }
 }
 
-class _DelayedAudioVersionsMusicService extends MockMusicService {
+class _DelayedAudioVersionsMusicService extends CoreMusicService {
   final Completer<List<Audio>> versionsCompleter;
 
-  _DelayedAudioVersionsMusicService(this.versionsCompleter);
+  _DelayedAudioVersionsMusicService(this.versionsCompleter)
+    : super(bridge: MockLyraBridge());
 
   @override
   Future<List<Audio>> getAudioVersions(String pcmHash) =>
       versionsCompleter.future;
 }
 
-class _ControllableVersionMusicService extends MockMusicService {
+class _ControllableVersionMusicService extends CoreMusicService {
   final List<Audio> versions;
   final Map<String, Completer<SourceData?>> sourceCompleters = {};
 
-  _ControllableVersionMusicService(this.versions);
+  _ControllableVersionMusicService(this.versions)
+    : super(bridge: MockLyraBridge());
 
   @override
   Future<List<Audio>> getAudioVersions(String pcmHash) async => versions;
@@ -3621,7 +3625,7 @@ class _ControllableVersionMusicService extends MockMusicService {
   }
 }
 
-class _DomainTopologyMockMusicService extends MockMusicService {
+class _DomainTopologyMockMusicService extends CoreMusicService {
   final List<Audio> versions;
   final void Function(String hash) onGetAsset;
   final void Function(String hash) onGetAudioDetails;
@@ -3632,7 +3636,7 @@ class _DomainTopologyMockMusicService extends MockMusicService {
     required this.onGetAsset,
     required this.onGetAudioDetails,
     required this.masterAudio,
-  });
+  }) : super(bridge: MockLyraBridge());
 
   @override
   Future<List<Audio>> getAudioVersions(String pcmHash) async => versions;

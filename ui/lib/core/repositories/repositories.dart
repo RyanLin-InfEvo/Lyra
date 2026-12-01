@@ -10,5 +10,6 @@ export 'base_repository.dart';
 export 'playlist_repository.dart';
 export 'source_data_repository.dart';
 export 'tag_repository.dart';
+export 'text_repository.dart';
 export 'track_repository.dart';
 export 'work_repository.dart';

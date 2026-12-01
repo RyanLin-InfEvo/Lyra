@@ -3,6 +3,7 @@
 
 import '../../features/models/image_asset.dart';
 import '../../features/models/playlist.dart';
+import '../bridge/lyra_bridge.dart';
 import 'base_repository.dart';
 
 /// Domain repository for user playlist and collection entities.
@@ -66,25 +67,57 @@ class PlaylistRepository extends BaseRepository {
     return Playlist.fromJson(data);
   }
 
+  /// Deletes a playlist entity by its unique [playlistId].
+  Future<void> deletePlaylist(String playlistId) async {
+    final response = await bridge.executeCommand('DeletePlaylist', {
+      'id': playlistId,
+    });
+    checkResponse(response);
+  }
+
   /// Adds a track to the specified playlist.
   Future<void> addPlaylistTrack(
     String playlistId,
     String trackId, {
     int? position,
   }) async {
-    await bridge.executeCommand('AddPlaylistTrack', {
+    final response = await bridge.executeCommand('AddPlaylistTrack', {
       'playlist_id': playlistId,
       'track_id': trackId,
       'position': ?position,
     });
+    checkResponse(response);
   }
 
   /// Removes a track from the specified playlist.
   Future<void> removePlaylistTrack(String playlistId, String trackId) async {
-    await bridge.executeCommand('RemovePlaylistTrack', {
+    final response = await bridge.executeCommand('RemovePlaylistTrack', {
       'playlist_id': playlistId,
       'track_id': trackId,
     });
+    checkResponse(response);
+  }
+
+  /// Atomically reorders a track within the specified playlist.
+  ///
+  /// Both [oldIndex] and [newIndex] follow Core's 0-based destination index
+  /// semantics in `[0, trackCount - 1]`.
+  Future<List<String>> reorderPlaylistTracks(
+    String playlistId,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    final response = await bridge.executeCommand('ReorderPlaylistTracks', {
+      'playlist_id': playlistId,
+      'old_index': oldIndex,
+      'new_index': newIndex,
+    });
+    final data = unpackMap(response);
+    final rawIds = data['track_ids'];
+    if (rawIds is List) {
+      return rawIds.map((e) => e.toString()).toList();
+    }
+    return const [];
   }
 
   /// Retrieves ordered list of track IDs for the specified [playlistId].
@@ -116,8 +149,9 @@ class PlaylistRepository extends BaseRepository {
       final data = unpackMap(response);
       if (data.isEmpty) return null;
       return ImageAsset.fromJson(data);
-    } catch (_) {
-      return null;
+    } on LyraBridgeException catch (e) {
+      if (e.code == 404) return null;
+      rethrow;
     }
   }
 }

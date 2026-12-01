@@ -12,12 +12,15 @@ import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
 import '../../design_system/widgets/lyra_badge.dart';
 import '../../design_system/widgets/lyra_card.dart';
+import '../../widgets/lyra_local_image.dart';
 import '../common/batch_action_toolbar.dart';
 import '../models/album.dart';
+import '../services/music_service.dart';
 
 /// Responsive grid view of audiophile albums with desktop multi-selection.
 class AlbumsView extends StatefulWidget {
   final List<Album> albums;
+  final MusicService? musicService;
   final ValueChanged<Album>? onAlbumSelected;
   final ValueChanged<List<Album>>? onBatchPlayNext;
   final ValueChanged<List<Album>>? onBatchAddToQueue;
@@ -27,6 +30,7 @@ class AlbumsView extends StatefulWidget {
   const AlbumsView({
     super.key,
     required this.albums,
+    this.musicService,
     this.onAlbumSelected,
     this.onBatchPlayNext,
     this.onBatchAddToQueue,
@@ -357,6 +361,7 @@ class _AlbumsViewState extends State<AlbumsView> {
                         final isSelected = _selectedAlbumIds.contains(album.id);
                         return _AlbumCard(
                           album: album,
+                          musicService: widget.musicService,
                           isSelected: isSelected,
                           onTap: () => _handleAlbumTap(album),
                           tokens: tokens,
@@ -403,12 +408,14 @@ class _AlbumsViewState extends State<AlbumsView> {
 /// Single album card item.
 class _AlbumCard extends StatefulWidget {
   final Album album;
+  final MusicService? musicService;
   final VoidCallback onTap;
   final LyraThemeTokens tokens;
   final bool isSelected;
 
   const _AlbumCard({
     required this.album,
+    this.musicService,
     required this.onTap,
     required this.tokens,
     this.isSelected = false,
@@ -464,12 +471,26 @@ class _AlbumCardState extends State<_AlbumCard> {
                         ],
                       ),
                       child: Stack(
+                        fit: StackFit.expand,
                         children: [
-                          Center(
-                            child: Icon(
-                              LucideIcons.disc,
-                              size: 48.0,
-                              color: const Color(0x66FFFFFF),
+                          LyraCoverImage(
+                            entityKey: album.id.isNotEmpty
+                                ? 'album:${album.id}'
+                                : null,
+                            loader:
+                                widget.musicService != null &&
+                                    album.id.isNotEmpty
+                                ? () => widget.musicService!.getAlbumCover(
+                                    album.id,
+                                  )
+                                : null,
+                            borderRadius: LyraRadius.mdRadius,
+                            fallback: const Center(
+                              child: Icon(
+                                LucideIcons.disc,
+                                size: 48.0,
+                                color: Color(0x66FFFFFF),
+                              ),
                             ),
                           ),
                           Positioned(

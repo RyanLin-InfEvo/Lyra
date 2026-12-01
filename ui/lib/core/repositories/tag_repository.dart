@@ -35,18 +35,25 @@ class TagRepository extends BaseRepository {
     return Tag.fromJson(data);
   }
 
+  /// Deletes a tag entity by its unique [tagId].
+  Future<void> deleteTag(String tagId) async {
+    final response = await bridge.executeCommand('tag.delete', {'id': tagId});
+    checkResponse(response);
+  }
+
   /// Assigns a tag to an entity (e.g., track, album, artist, work).
   Future<void> assignTag({
     required String entityId,
     required String tagId,
     String? entityType,
   }) async {
-    await bridge.executeCommand('tag.assign', {
+    final response = await bridge.executeCommand('tag.assign', {
       'entity_id': entityId,
       'tag_id': tagId,
       if (entityType != null && entityType.isNotEmpty)
         'entity_type': entityType,
     });
+    checkResponse(response);
   }
 
   /// Removes a tag association from an entity.
@@ -55,12 +62,13 @@ class TagRepository extends BaseRepository {
     required String tagId,
     String? entityType,
   }) async {
-    await bridge.executeCommand('tag.remove', {
+    final response = await bridge.executeCommand('tag.remove', {
       'entity_id': entityId,
       'tag_id': tagId,
       if (entityType != null && entityType.isNotEmpty)
         'entity_type': entityType,
     });
+    checkResponse(response);
   }
 
   /// Retrieves all tags associated with the specified [entityId].

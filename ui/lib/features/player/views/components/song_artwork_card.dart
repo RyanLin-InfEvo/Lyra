@@ -7,13 +7,16 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../../design_system/factory/lyra_design_system_scope.dart';
 import '../../../../design_system/tokens/lyra_tokens.dart';
+import '../../../../widgets/lyra_local_image.dart';
 import '../../../models/track.dart';
+import '../../../services/music_service.dart';
 import '../../controllers/playback_queue_controller.dart';
 
 /// Large album artwork presentation card with metadata and secondary playback controls.
 class SongArtworkCard extends StatelessWidget {
   final Track? track;
   final PlaybackQueueController? playbackController;
+  final MusicService? musicService;
   final bool isFavorite;
   final VoidCallback? onToggleFavorite;
 
@@ -21,6 +24,7 @@ class SongArtworkCard extends StatelessWidget {
     super.key,
     required this.track,
     this.playbackController,
+    this.musicService,
     this.isFavorite = false,
     this.onToggleFavorite,
   });
@@ -28,6 +32,8 @@ class SongArtworkCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = LyraDesignSystemScope.of(context).tokens;
+    final activeTrack = track;
+    final service = musicService;
 
     return RepaintBoundary(
       child: LayoutBuilder(
@@ -54,11 +60,24 @@ class SongArtworkCard extends StatelessWidget {
               ),
               child: ClipRRect(
                 borderRadius: LyraRadius.xlRadius,
-                child: Center(
-                  child: Icon(
-                    LucideIcons.disc,
-                    size: artSize * 0.35,
-                    color: tokens.textMuted,
+                child: LyraCoverImage(
+                  entityKey: activeTrack != null && activeTrack.id.isNotEmpty
+                      ? 'track:${activeTrack.id}'
+                      : null,
+                  loader:
+                      service != null &&
+                          activeTrack != null &&
+                          activeTrack.id.isNotEmpty
+                      ? () => service.getTrackCover(activeTrack.id)
+                      : null,
+                  width: artSize,
+                  height: artSize,
+                  fallback: Center(
+                    child: Icon(
+                      LucideIcons.disc,
+                      size: artSize * 0.35,
+                      color: tokens.textMuted,
+                    ),
                   ),
                 ),
               ),

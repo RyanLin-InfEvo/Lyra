@@ -8,11 +8,13 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
+import '../../widgets/lyra_local_image.dart';
 import '../common/collection_detail_view.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart';
+import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 import '../tracks/tracks_view.dart';
 
@@ -22,6 +24,7 @@ class ArtistDetailView extends StatelessWidget {
   final Artist artist;
   final List<Album> albums;
   final List<Track> tracks;
+  final MusicService? musicService;
   final VoidCallback onBack;
   final ValueChanged<Album>? onAlbumSelected;
   final PlaybackQueueController? playbackController;
@@ -60,6 +63,7 @@ class ArtistDetailView extends StatelessWidget {
     required this.artist,
     required this.albums,
     required this.tracks,
+    this.musicService,
     required this.onBack,
     this.onAlbumSelected,
     this.playbackController,
@@ -106,10 +110,27 @@ class ArtistDetailView extends StatelessWidget {
       title: artist.displayName,
       metadataItems: metadataItems,
       artworkIcon: LucideIcons.mic2,
+      artworkBuilder: musicService != null && artist.id.isNotEmpty
+          ? (context) {
+              final tokens = LyraDesignSystemScope.of(context).tokens;
+              return LyraCoverImage(
+                entityKey: 'artist:${artist.id}',
+                loader: () => musicService!.getArtistCover(artist.id),
+                fallback: Center(
+                  child: Icon(
+                    LucideIcons.mic2,
+                    size: 52.0,
+                    color: tokens.primary,
+                  ),
+                ),
+              );
+            }
+          : null,
       middleSection: albums.isEmpty
           ? null
           : _ArtistAlbumsShelf(
               albums: albums,
+              musicService: musicService,
               onAlbumSelected: onAlbumSelected,
             ),
       emptyIcon: LucideIcons.mic2,
@@ -147,9 +168,14 @@ class ArtistDetailView extends StatelessWidget {
 
 class _ArtistAlbumsShelf extends StatefulWidget {
   final List<Album> albums;
+  final MusicService? musicService;
   final ValueChanged<Album>? onAlbumSelected;
 
-  const _ArtistAlbumsShelf({required this.albums, this.onAlbumSelected});
+  const _ArtistAlbumsShelf({
+    required this.albums,
+    this.musicService,
+    this.onAlbumSelected,
+  });
 
   @override
   State<_ArtistAlbumsShelf> createState() => _ArtistAlbumsShelfState();
@@ -207,6 +233,7 @@ class _ArtistAlbumsShelfState extends State<_ArtistAlbumsShelf> {
                     if (i > 0) const SizedBox(width: LyraSpacing.md),
                     _ArtistAlbumCard(
                       album: widget.albums[i],
+                      musicService: widget.musicService,
                       onTap: widget.onAlbumSelected != null
                           ? () => widget.onAlbumSelected!(widget.albums[i])
                           : null,
@@ -224,9 +251,10 @@ class _ArtistAlbumsShelfState extends State<_ArtistAlbumsShelf> {
 
 class _ArtistAlbumCard extends StatefulWidget {
   final Album album;
+  final MusicService? musicService;
   final VoidCallback? onTap;
 
-  const _ArtistAlbumCard({required this.album, this.onTap});
+  const _ArtistAlbumCard({required this.album, this.musicService, this.onTap});
 
   @override
   State<_ArtistAlbumCard> createState() => _ArtistAlbumCardState();
@@ -314,10 +342,22 @@ class _ArtistAlbumCardState extends State<_ArtistAlbumCard> {
                         borderRadius: LyraRadius.smRadius,
                         border: Border.all(color: tokens.borderSubtle),
                       ),
-                      child: Icon(
-                        LucideIcons.disc,
-                        size: 20.0,
-                        color: tokens.primary,
+                      child: LyraCoverImage(
+                        entityKey: album.id.isNotEmpty
+                            ? 'album:${album.id}'
+                            : null,
+                        loader:
+                            widget.musicService != null && album.id.isNotEmpty
+                            ? () => widget.musicService!.getAlbumCover(album.id)
+                            : null,
+                        width: 44.0,
+                        height: 44.0,
+                        borderRadius: LyraRadius.smRadius,
+                        fallback: Icon(
+                          LucideIcons.disc,
+                          size: 20.0,
+                          color: tokens.primary,
+                        ),
                       ),
                     ),
                     const SizedBox(width: LyraSpacing.sm),

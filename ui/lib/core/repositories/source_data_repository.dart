@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import '../../features/models/source_data.dart';
+import '../bridge/lyra_bridge.dart';
 import 'base_repository.dart';
 
 /// Domain repository for source provenance records.
@@ -17,8 +18,9 @@ class SourceDataRepository extends BaseRepository {
       final data = unpackMap(response);
       if (data.isEmpty) return null;
       return SourceData.fromJson(data);
-    } catch (_) {
-      return null;
+    } on LyraBridgeException catch (e) {
+      if (e.code == 404) return null;
+      rethrow;
     }
   }
 

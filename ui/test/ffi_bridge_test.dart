@@ -371,11 +371,7 @@ void main() {
         final bridge = LyraNativeBridge();
         final initFuture = bridge.initialize(forceMock: true);
         final dispatchFuture = bridge.executeCommand('ListTracks');
-        final disposeFuture = bridge.dispose();
-
-        await Future.wait([initFuture.catchError((_) {}), disposeFuture]);
-
-        await expectLater(
+        final dispatchExpectation = expectLater(
           dispatchFuture,
           throwsA(
             isA<LyraBridgeException>().having(
@@ -385,6 +381,10 @@ void main() {
             ),
           ),
         );
+        final disposeFuture = bridge.dispose();
+
+        await Future.wait([initFuture.catchError((_) {}), disposeFuture]);
+        await dispatchExpectation;
       },
     );
 

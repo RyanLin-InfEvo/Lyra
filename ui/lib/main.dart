@@ -12,7 +12,8 @@ import 'design_system/factory/lyra_design_system_scope.dart';
 import 'design_system/factory/shadcn_factory.dart';
 import 'design_system/tokens/lyra_tokens.dart';
 import 'features/about/lyra_licenses.dart';
-import 'features/services/mock_music_service.dart';
+import 'features/services/core_music_service.dart';
+import 'features/services/music_service.dart';
 import 'features/settings/services/preferences_service.dart';
 import 'features/shell/app_shell.dart';
 import 'platform/linux_storage.dart';
@@ -82,8 +83,9 @@ void main() async {
 /// Root application widget configuring Shadcn theme and Lyra Design System Scope.
 class LyraApp extends StatefulWidget {
   final PreferencesService? preferencesService;
+  final MusicService? musicService;
 
-  const LyraApp({super.key, this.preferencesService});
+  const LyraApp({super.key, this.preferencesService, this.musicService});
 
   @override
   State<LyraApp> createState() => _LyraAppState();
@@ -233,12 +235,13 @@ ShadColorScheme deriveShadColorScheme(
 class _LyraAppState extends State<LyraApp> {
   late final ValueNotifier<ThemeMode> _themeModeNotifier;
   String _currentAccentColor = 'zinc';
-  final MockMusicService _musicService = MockMusicService();
+  late final MusicService _musicService;
   final ShadcnFactory _shadcnFactory = const ShadcnFactory();
 
   @override
   void initState() {
     super.initState();
+    _musicService = widget.musicService ?? CoreMusicService();
     _currentAccentColor = widget.preferencesService?.accentColor ?? 'zinc';
     _themeModeNotifier = ValueNotifier<ThemeMode>(
       widget.preferencesService?.themeMode ?? ThemeMode.dark,

@@ -11,6 +11,7 @@ import '../models/source_data.dart';
 import '../models/tag.dart';
 import '../models/track.dart';
 import '../models/work.dart';
+import '../player/models/lyrics.dart';
 import '../../core/models/waveform_data.dart';
 
 /// Abstract service interface for music catalog, CAS storage, and playback metadata.
@@ -53,14 +54,23 @@ abstract class MusicService {
   Future<List<CasObject>> getCasObjects();
 
   /// Ingest and import a new track into CAS storage.
+  ///
+  /// In real Core desktop mode, pass [sourcePath] (with optional [sourceType],
+  /// [note], and [importEmbeddedLyrics]). In mock mode, simulated metadata
+  /// parameters ([title], [artist], [album], [format], [sampleRate],
+  /// [bitDepth], [simulatedHash]) may be provided.
   Future<Track> importTrack({
-    required String title,
-    required String artist,
-    required String album,
-    required String format,
-    required int sampleRate,
-    required int bitDepth,
-    required String simulatedHash,
+    String? sourcePath,
+    String? sourceType,
+    String? note,
+    bool? importEmbeddedLyrics,
+    String? title,
+    String? artist,
+    String? album,
+    String? format,
+    int? sampleRate,
+    int? bitDepth,
+    String? simulatedHash,
   });
 
   /// Fetch acoustic specifications (Tier 3) for a given decoded PCM hash.
@@ -94,14 +104,14 @@ abstract class MusicService {
 
   /// Reorder tracks within the specified playlist.
   ///
-  /// Note: This interface currently follows Flutter `ReorderableListView.onReorder`
-  /// pre-removal index semantics (as used by `AppShell` and `MockMusicService`),
-  /// where dragging down may pass `newIndex == trackCount`.
+  /// Note: This interface follows Flutter `ReorderableListView.onReorder`
+  /// pre-removal index semantics (as used by `AppShell`), where dragging down
+  /// may pass `newIndex == trackCount`.
   ///
   /// Core RPC `ReorderPlaylistTracks` expects 0-based destination indices in
-  /// `[0, trackCount - 1]` (inclusive). A Core FFI `MusicService` implementation
-  /// MUST normalize `if (oldIndex < newIndex) newIndex -= 1;` inside its RPC
-  /// adapter (avoid double-decrementing at the `AppShell` call site), otherwise
+  /// `[0, trackCount - 1]` (inclusive). Implementations MUST normalize
+  /// `if (oldIndex < newIndex) newIndex -= 1;` inside their RPC adapter
+  /// (avoid double-decrementing at the `AppShell` call site), otherwise
   /// `newIndex == trackCount` will be rejected with `OutOfRange`.
   Future<void> reorderPlaylistTracks(
     String playlistId,
@@ -114,4 +124,28 @@ abstract class MusicService {
 
   /// Fetch precomputed or dynamic waveform visualization points for a track or PCM stream.
   Future<WaveformData> getWaveform(String trackIdOrPcmHash, {int points = 120});
+
+  /// Fetch parsed lyrics for the specified [trackId], or null if none exist.
+  Future<LyricsData?> getTrackLyrics(String trackId, {String? language});
+
+  /// Resolve cover art image asset (including local file path) for [trackId].
+  Future<ImageAsset?> getTrackCover(String trackId);
+
+  /// Resolve cover art image asset (including local file path) for [albumId].
+  Future<ImageAsset?> getAlbumCover(String albumId);
+
+  /// Resolve cover art / avatar image asset (including local file path) for [artistId].
+  Future<ImageAsset?> getArtistCover(String artistId);
+
+  /// Resolve cover art image asset (including local file path) for [playlistId].
+  Future<ImageAsset?> getPlaylistCover(String playlistId);
+
+  /// Fetch all tracks belonging to [albumId].
+  Future<List<Track>> getAlbumTracks(String albumId);
+
+  /// Fetch all tracks associated with [artistId].
+  Future<List<Track>> getArtistTracks(String artistId);
+
+  /// Fetch all albums associated with [artistId].
+  Future<List<Album>> getArtistAlbums(String artistId);
 }

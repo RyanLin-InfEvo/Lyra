@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/core/bridge/mock_lyra_bridge.dart';
 import 'package:ui/core/models/waveform_data.dart';
 import 'package:ui/core/repositories/audio_repository.dart';
-import 'package:ui/features/services/mock_music_service.dart';
+import 'package:ui/features/services/core_music_service.dart';
 
 void main() {
   group('WaveformPoint Model', () {
@@ -137,18 +137,17 @@ void main() {
     });
   });
 
-  group('MockMusicService Waveform Integration', () {
+  group('CoreMusicService Waveform Integration', () {
     test(
-      'getWaveform returns deterministic dynamic waveform and caches results',
+      'getWaveform returns deterministic dynamic waveform via MockLyraBridge',
       () async {
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
 
         final wf1 = await service.getWaveform('trk-001', points: 100);
         expect(wf1.points.length, 100);
 
         final wf2 = await service.getWaveform('trk-001', points: 100);
-        // Cache hit returns identical instance
-        expect(identical(wf1, wf2), isTrue);
+        expect(wf1, equals(wf2));
 
         final wfOther = await service.getWaveform('trk-002', points: 100);
         expect(wfOther.pcmHash, isNot(equals(wf1.pcmHash)));

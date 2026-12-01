@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../../design_system/factory/lyra_design_system_scope.dart';
 import '../../../../design_system/tokens/lyra_tokens.dart';
 import '../../../models/track.dart';
+import '../../../services/music_service.dart';
 import '../../controllers/playback_queue_controller.dart';
 import 'song_artwork_card.dart';
 import 'video_surface_card.dart';
@@ -24,6 +25,7 @@ enum MediaViewportMode {
 class MediaViewport extends StatefulWidget {
   final Track? track;
   final PlaybackQueueController playbackController;
+  final MusicService? musicService;
   final MediaViewportMode initialMode;
   final bool isFavorite;
   final VoidCallback? onToggleFavorite;
@@ -36,6 +38,7 @@ class MediaViewport extends StatefulWidget {
     super.key,
     required this.track,
     required this.playbackController,
+    this.musicService,
     this.initialMode = MediaViewportMode.song,
     this.isFavorite = false,
     this.onToggleFavorite,
@@ -222,6 +225,7 @@ class _MediaViewportState extends State<MediaViewport> {
                     key: const ValueKey('song_artwork_mode'),
                     track: widget.track,
                     playbackController: widget.playbackController,
+                    musicService: widget.musicService,
                     isFavorite: widget.isFavorite,
                     onToggleFavorite: widget.onToggleFavorite,
                   )

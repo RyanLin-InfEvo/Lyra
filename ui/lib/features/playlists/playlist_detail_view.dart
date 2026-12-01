@@ -4,10 +4,13 @@
 import 'package:flutter/widgets.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
+import '../../design_system/factory/lyra_design_system_scope.dart';
+import '../../widgets/lyra_local_image.dart';
 import '../common/collection_detail_view.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart';
+import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 import '../tracks/tracks_view.dart';
 
@@ -19,6 +22,7 @@ export '../tracks/tracks_view.dart' show TrackColumn;
 class PlaylistDetailView extends StatelessWidget {
   final Playlist playlist;
   final List<Track> tracks;
+  final MusicService? musicService;
   final VoidCallback onBack;
   final PlaybackQueueController? playbackController;
   final VoidCallback? onPlayAll;
@@ -57,6 +61,7 @@ class PlaylistDetailView extends StatelessWidget {
     super.key,
     required this.playlist,
     required this.tracks,
+    this.musicService,
     required this.onBack,
     this.playbackController,
     this.onPlayAll,
@@ -102,6 +107,22 @@ class PlaylistDetailView extends StatelessWidget {
       description: playlist.description,
       metadataItems: metadataItems,
       artworkIcon: LucideIcons.listMusic,
+      artworkBuilder: musicService != null && playlist.id.isNotEmpty
+          ? (context) {
+              final tokens = LyraDesignSystemScope.of(context).tokens;
+              return LyraCoverImage(
+                entityKey: 'playlist:${playlist.id}',
+                loader: () => musicService!.getPlaylistCover(playlist.id),
+                fallback: Center(
+                  child: Icon(
+                    LucideIcons.listMusic,
+                    size: 52.0,
+                    color: tokens.primary,
+                  ),
+                ),
+              );
+            }
+          : null,
       emptyIcon: LucideIcons.listMusic,
       emptyTitle: 'No tracks in this playlist',
       emptySubtitle: 'Add tracks to this playlist from your library.',

@@ -529,7 +529,7 @@ Unsynced line 3
   });
 
   group('NowPlayingView - Tab Switching between Up Next and Lyrics', () {
-    testWidgets('switches between Up Next and Lyrics tabs with sample lyrics', (
+    testWidgets('switches between Up Next and Lyrics tabs with provided lyrics', (
       tester,
     ) async {
       final controller = PlaybackQueueController(autoStartTimer: false);
@@ -537,7 +537,12 @@ Unsynced line 3
       controller.play(sampleTrack, contextQueue: [sampleTrack]);
 
       await tester.pumpWidget(
-        _buildNowPlayingTest(playbackController: controller),
+        _buildNowPlayingTest(
+          playbackController: controller,
+          lyrics: LyricsData.fromLrc(
+            '[00:00.00]Aurora Lights - Synthwave\n[00:05.00]Glowing across the sky',
+          ),
+        ),
       );
       await tester.pumpAndSettle();
 

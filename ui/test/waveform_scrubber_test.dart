@@ -14,7 +14,9 @@ import 'package:ui/features/models/track.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/player/views/components/waveform_scrubber.dart';
 import 'package:ui/features/player/views/now_playing_view.dart';
-import 'package:ui/features/services/mock_music_service.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/features/services/core_music_service.dart';
+import 'package:ui/features/services/music_service.dart';
 
 Widget _buildScrubberTest({
   WaveformData? waveform,
@@ -858,7 +860,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.first;
 
@@ -907,7 +909,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.first;
 
@@ -959,7 +961,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final playingTrack = tracks[0];
         final otherTrack = tracks[1];
@@ -1002,7 +1004,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = MockMusicService();
+        final service = CoreMusicService(bridge: MockLyraBridge());
         final tracks = await service.getTracks();
         final track = tracks.first;
 
@@ -1032,7 +1034,7 @@ void main() {
 Widget _buildNowPlayingIntegrationTest({
   required PlaybackQueueController playbackController,
   Track? track,
-  MockMusicService? musicService,
+  MusicService? musicService,
 }) {
   final themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
   const factory = ShadcnFactory();
@@ -1090,7 +1092,7 @@ Widget _buildNowPlayingIntegrationTest({
 Widget _buildInspectorIntegrationTest({
   required Track track,
   PlaybackQueueController? playbackController,
-  MockMusicService? musicService,
+  MusicService? musicService,
 }) {
   final themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
   const factory = ShadcnFactory();

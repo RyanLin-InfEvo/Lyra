@@ -1,0 +1,561 @@
+// SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
+import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/core/repositories/repositories.dart';
+import 'package:ui/features/models/track.dart';
+import 'package:ui/features/services/core_music_service.dart';
+
+class _NonMockTestBridge extends MockLyraBridge {
+  @override
+  bool get isMockMode => false;
+}
+
+void main() {
+  group('CoreMusicService with MockLyraBridge', () {
+    late MockLyraBridge bridge;
+    late CoreMusicService service;
+
+    setUp(() async {
+      bridge = MockLyraBridge();
+      await bridge.initialize(forceMock: true);
+      service = CoreMusicService(bridge: bridge);
+    });
+
+    tearDown(() async {
+      await bridge.dispose();
+    });
+
+    test(
+      'lists tracks, works, albums, artists, playlists, tags, and CAS objects',
+      () async {
+        final tracks = await service.getTracks();
+        final works = await service.getWorks();
+        final albums = await service.getAlbums();
+        final artists = await service.getArtists();
+        final playlists = await service.getPlaylists();
+        final tags = await service.getTags();
+        final casObjects = await service.getCasObjects();
+
+        expect(tracks, isNotEmpty);
+        expect(works, isNotEmpty);
+        expect(albums, isNotEmpty);
+        expect(artists, isNotEmpty);
+        expect(playlists, isNotEmpty);
+        expect(playlists.first.trackIds, isNotEmpty);
+        expect(tags, isNotEmpty);
+        expect(casObjects, isNotEmpty);
+
+        // Search filtering
+        final jazzTracks = await service.getTracks(query: 'So What');
+        expect(jazzTracks.length, 1);
+        expect(jazzTracks.first.title, 'So What');
+      },
+    );
+
+    test(
+      'creates and deletes tags and playlists, and manages playlist tracks',
+      () async {
+        final tag = await service.createTag(
+          name: 'TestTag',
+          category: 'custom',
+        );
+        expect(tag.id, isNotEmpty);
+        expect(tag.name, 'TestTag');
+
+        await service.deleteTag(tag.id);
+        final tagsAfterDelete = await service.getTags();
+        expect(tagsAfterDelete.any((t) => t.id == tag.id), isFalse);
+
+        final playlist = await service.createPlaylist(
+          title: 'Unit Test Playlist',
+          description: 'Created by CoreMusicService test',
+          trackIds: const ['trk-001', 'trk-002', 'trk-003'],
+        );
+        expect(playlist.id, isNotEmpty);
+        expect(playlist.trackIds, ['trk-001', 'trk-002', 'trk-003']);
+
+        // Reorder using Flutter ReorderableListView pre-removal index semantics:
+        // dragging index 0 to the end passes newIndex == trackCount (3).
+        await service.reorderPlaylistTracks(playlist.id, 0, 3);
+        var updated = (await service.getPlaylists()).firstWhere(
+          (p) => p.id == playlist.id,
+        );
+        expect(updated.trackIds, ['trk-002', 'trk-003', 'trk-001']);
+
+        // Add & remove track
+        await service.addTrackToPlaylist(playlist.id, 'trk-004');
+        updated = (await service.getPlaylists()).firstWhere(
+          (p) => p.id == playlist.id,
+        );
+        expect(updated.trackIds.contains('trk-004'), isTrue);
+
+        await service.removeTrackFromPlaylist(playlist.id, 'trk-004');
+        updated = (await service.getPlaylists()).firstWhere(
+          (p) => p.id == playlist.id,
+        );
+        expect(updated.trackIds.contains('trk-004'), isFalse);
+
+        await service.deletePlaylist(playlist.id);
+        final playlistsAfterDelete = await service.getPlaylists();
+        expect(playlistsAfterDelete.any((p) => p.id == playlist.id), isFalse);
+      },
+    );
+
+    test(
+      'fetches audio versions and switches track active audio via UpdateTrack',
+      () async {
+        final tracks = await service.getTracks();
+        final track = tracks.first;
+        final versions = await service.getAudioVersions(track.pcmHash);
+        expect(versions.length, greaterThanOrEqualTo(2));
+
+        final alternate = versions.firstWhere(
+          (a) => a.pcmHash != track.pcmHash,
+        );
+        await service.switchTrackAudio(track.id, alternate.pcmHash);
+
+        final refreshed = (await service.getTracks()).firstWhere(
+          (t) => t.id == track.id,
+        );
+        expect(refreshed.pcmHash, alternate.pcmHash);
+      },
+    );
+
+    test(
+      'fetches lyrics via TextRepository and parses LRC via LyricsData.fromLrc',
+      () async {
+        final lyrics = await service.getTrackLyrics('trk-001');
+        expect(lyrics, isNotNull);
+        expect(lyrics!.isSynced, isTrue);
+        expect(lyrics.lines, isNotEmpty);
+
+        // Missing track / missing lyrics returns null without throwing
+        final missing = await service.getTrackLyrics('trk-does-not-exist');
+        expect(missing, isNull);
+      },
+    );
+
+    test('resolves track, album, artist, and playlist cover paths', () async {
+      final albumCover = await service.getAlbumCover('alb-001');
+      expect(albumCover, isNotNull);
+      expect(albumCover!.filePath, isNotNull);
+      expect(albumCover.filePath, isNotEmpty);
+
+      final trackCover = await service.getTrackCover('trk-002');
+      expect(trackCover, isNotNull);
+      expect(trackCover!.filePath, isNotEmpty);
+
+      final artistCover = await service.getArtistCover('art-001');
+      expect(artistCover, isNotNull);
+      expect(artistCover!.filePath, isNotEmpty);
+
+      final playlistCover = await service.getPlaylistCover('pl-001');
+      expect(playlistCover, isNotNull);
+      expect(playlistCover!.filePath, isNotEmpty);
+    });
+
+    test('resolves relational album/artist tracks and artist albums', () async {
+      final albumTracks = await service.getAlbumTracks('alb-001');
+      expect(albumTracks, isNotEmpty);
+
+      final artistTracks = await service.getArtistTracks('art-001');
+      expect(artistTracks, isNotEmpty);
+
+      final artistAlbums = await service.getArtistAlbums('art-001');
+      expect(artistAlbums, isNotEmpty);
+    });
+
+    test(
+      'imports track in mock mode through MockLyraBridge ImportTrack',
+      () async {
+        final imported = await service.importTrack(
+          title: 'Clair de Lune',
+          artist: 'Claude Debussy',
+          album: 'Suite Bergamasque',
+          format: 'FLAC',
+          sampleRate: 96000,
+          bitDepth: 24,
+          simulatedHash:
+              '111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000',
+        );
+
+        expect(imported.id, isNotEmpty);
+        expect(imported.title, 'Clair de Lune');
+        expect(imported.artistName, 'Claude Debussy');
+        expect(imported.albumTitle, 'Suite Bergamasque');
+
+        final allTracks = await service.getTracks();
+        expect(allTracks.any((t) => t.id == imported.id), isTrue);
+      },
+    );
+
+    test(
+      'updateTrack in mock mode strips empty string fields while preserving explicit null clears',
+      () async {
+        const track = Track(
+          id: 'trk-001',
+          pcmHash: '',
+          title: 'Mock Clean Title',
+          artistName: null,
+          albumTitle: null,
+          workId: '',
+          isrc: '',
+        );
+
+        final updated = await service.updateTrack(track);
+        expect(updated.id, 'trk-001');
+        expect(updated.title, 'Mock Clean Title');
+        expect(updated.pcmHash, isNotEmpty);
+        expect(updated.artistName, isNull);
+        expect(updated.albumTitle, isNull);
+      },
+    );
+  });
+
+  group('CoreMusicService real-Core contract adaptation', () {
+    late _NonMockTestBridge bridge;
+    late CoreMusicService service;
+
+    setUp(() async {
+      bridge = _NonMockTestBridge();
+      await bridge.initialize(forceMock: true);
+      service = CoreMusicService(bridge: bridge);
+    });
+
+    tearDown(() async {
+      await bridge.dispose();
+    });
+
+    test(
+      'importTrack in non-mock mode requires sourcePath and hydrates track_id',
+      () async {
+        expect(
+          () => service.importTrack(title: 'Missing Path'),
+          throwsArgumentError,
+        );
+
+        Map<String, dynamic>? capturedParams;
+        bridge.registerMockHandler('ImportTrack', (params) {
+          capturedParams = params;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'track_id': 'trk-001',
+              'pcm_hash':
+                  '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
+              'title': 'Hotel California (Live on MTV 1994)',
+              'imported_texts': <dynamic>[],
+            },
+          };
+        });
+
+        final imported = await service.importTrack(
+          sourcePath: '/music/hotel_california.flac',
+          importEmbeddedLyrics: false,
+        );
+        expect(capturedParams, {
+          'source_path': '/music/hotel_california.flac',
+          'import_embedded_lyrics': false,
+        });
+        expect(imported.id, 'trk-001');
+        expect(imported.artistName, 'Eagles');
+      },
+    );
+
+    test(
+      'updateTrack hydrates full Track when Core returns only {id}',
+      () async {
+        bridge.registerMockHandler('UpdateTrack', (params) {
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'id': params['id']},
+            'message': 'Update Track success.',
+          };
+        });
+
+        final track = (await service.getTracks()).first;
+        final updated = await service.updateTrack(
+          track.copyWith(title: 'Updated Title'),
+        );
+        expect(updated.id, track.id);
+        expect(updated.pcmHash, track.pcmHash);
+      },
+    );
+
+    test('getTracks paginates beyond single 100-item page', () async {
+      int calls = 0;
+      bridge.registerMockHandler('ListTracks', (params) {
+        calls++;
+        final offset = params['offset'] as int;
+        final limit = params['limit'] as int;
+        final count = offset == 0 ? limit : 15;
+        final items = List.generate(
+          count,
+          (i) => {
+            'id': 'trk-${offset + i}',
+            'pcm_hash': 'hash-${offset + i}',
+            'title': 'Track ${offset + i}',
+          },
+        );
+        return {
+          'code': 200,
+          'status': 'success',
+          'data': {
+            'items': items,
+            'total': 115,
+            'offset': offset,
+            'limit': limit,
+          },
+        };
+      });
+
+      final tracks = await service.getTracks();
+      expect(calls, 2);
+      expect(tracks.length, 115);
+    });
+
+    test(
+      'getTrackLyrics returns null when track has no linked lyrics (Core empty state)',
+      () async {
+        bridge.registerMockHandler('text.get_entity_texts', (_) {
+          return {'code': 200, 'status': 'success', 'data': <dynamic>[]};
+        });
+
+        final lyrics = await service.getTrackLyrics('trk-001');
+        expect(lyrics, isNull);
+      },
+    );
+
+    test('TextRepository save/get/getEntityTexts/unlink round-trip', () async {
+      final textRepo = TextRepository(bridge);
+      final saved = await textRepo.saveText(
+        entityId: 'trk-007',
+        role: 'liner_notes',
+        content: 'Recorded at AIR Studios Montserrat.',
+        format: 'txt',
+        language: 'en',
+      );
+      expect(saved.textHash, isNotEmpty);
+      expect(saved.role, 'liner_notes');
+
+      final fetched = await textRepo.getText(textHash: saved.textHash);
+      expect(fetched.content, 'Recorded at AIR Studios Montserrat.');
+
+      final list = await textRepo.getEntityTexts(
+        'trk-007',
+        role: 'liner_notes',
+      );
+      expect(list.any((t) => t.textHash == saved.textHash), isTrue);
+
+      await textRepo.unlinkText(entityId: 'trk-007', textHash: saved.textHash);
+      final afterUnlink = await textRepo.getEntityTexts(
+        'trk-007',
+        role: 'liner_notes',
+      );
+      expect(afterUnlink.any((t) => t.textHash == saved.textHash), isFalse);
+    });
+
+    test(
+      'propagates bridge errors with exact code and error type on failed RPCs',
+      () async {
+        bridge.registerMockHandler('DeletePlaylist', (_) {
+          return {
+            'code': 404,
+            'status': 'error',
+            'error': {
+              'type': 'PlaylistNotFound',
+              'message': 'Playlist not found',
+            },
+          };
+        });
+
+        await expectLater(
+          () => service.deletePlaylist('missing-pl'),
+          throwsA(
+            isA<LyraBridgeException>()
+                .having((e) => e.code, 'code', equals(404))
+                .having(
+                  (e) => (e.details?['error'] as Map?)?['type'],
+                  'errorType',
+                  equals('PlaylistNotFound'),
+                ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'updateTrack omits empty pcm_hash and empty optional string fields for real Core',
+      () async {
+        Map<String, dynamic>? capturedParams;
+        bridge.registerMockHandler('UpdateTrack', (params) {
+          capturedParams = Map<String, dynamic>.from(params);
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'id': params['id']},
+            'message': 'Update Track success.',
+          };
+        });
+
+        const track = Track(
+          id: 'trk-001',
+          pcmHash: '',
+          title: 'Clean Title',
+          workId: '',
+          recordingLocation: '',
+          isrc: '',
+          musicbrainzId: '',
+          spotifyId: '',
+          ytmId: '',
+        );
+
+        await service.updateTrack(track);
+        expect(capturedParams, isNotNull);
+        expect(capturedParams!['id'], 'trk-001');
+        expect(capturedParams!['title'], 'Clean Title');
+        expect(capturedParams!.containsKey('pcm_hash'), isFalse);
+        expect(capturedParams!.containsKey('work_id'), isFalse);
+        expect(capturedParams!.containsKey('recording_location'), isFalse);
+        expect(capturedParams!.containsKey('isrc'), isFalse);
+        expect(capturedParams!.containsKey('musicbrainz_id'), isFalse);
+        expect(capturedParams!.containsKey('spotify_id'), isFalse);
+        expect(capturedParams!.containsKey('ytm_id'), isFalse);
+      },
+    );
+
+    test(
+      'getImageAsset passes search parameter to db.browse_table for Image and Entity_Images',
+      () async {
+        final browseCalls = <Map<String, dynamic>>[];
+        bridge.registerMockHandler('GetAsset', (params) {
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'file_hash': params['file_hash'],
+              'mime_type': 'image/jpeg',
+              'asset_type': 'image',
+              'file_size': 102400,
+              'created_at': '2026-01-15T00:00:00.000Z',
+              'verified': true,
+            },
+          };
+        });
+        bridge.registerMockHandler('GetResourcePath', (_) {
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'path': '/cas/img-hash-999.jpg'},
+          };
+        });
+        bridge.registerMockHandler('db.browse_table', (params) {
+          browseCalls.add(Map<String, dynamic>.from(params));
+          final table = params['table'];
+          final search = params['search'];
+          if (table == 'Image' && search == 'img-hash-999') {
+            return {
+              'code': 200,
+              'status': 'success',
+              'data': {
+                'rows': [
+                  {
+                    'image_hash': 'img-meta-999',
+                    'file_hash': 'img-hash-999',
+                    'width': 4000,
+                    'height': 4000,
+                    'dominant_color': '#223344',
+                  },
+                ],
+              },
+            };
+          }
+          if (table == 'Entity_Images' && search == 'img-meta-999') {
+            return {
+              'code': 200,
+              'status': 'success',
+              'data': {
+                'rows': [
+                  {
+                    'entity_id': 'alb-999',
+                    'image_hash': 'img-meta-999',
+                    'role': 'front',
+                  },
+                ],
+              },
+            };
+          }
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'rows': <dynamic>[]},
+          };
+        });
+
+        final img = await service.getImageAsset('img-hash-999');
+        expect(img, isNotNull);
+        expect(img!.imageHash, 'img-meta-999');
+        expect(img.width, 4000);
+        expect(img.height, 4000);
+        expect(img.dominantColor, '#223344');
+        expect(img.role, 'front');
+        expect(img.filePath, '/cas/img-hash-999.jpg');
+        expect(
+          browseCalls.any(
+            (c) => c['table'] == 'Image' && c['search'] == 'img-hash-999',
+          ),
+          isTrue,
+        );
+        expect(
+          browseCalls.any(
+            (c) =>
+                c['table'] == 'Entity_Images' && c['search'] == 'img-meta-999',
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'transient 500 error in getTrackCover does not poison cover cache with null',
+      () async {
+        int attempts = 0;
+        bridge.registerMockHandler('GetTrackCover', (_) {
+          attempts++;
+          if (attempts == 1) {
+            return {
+              'code': 500,
+              'status': 'error',
+              'error': {'type': 'DatabaseError', 'message': 'Database busy'},
+            };
+          }
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'image_hash': 'img-meta-retry',
+              'file_hash': 'img-hash-retry',
+              'path': '/cas/retry.jpg',
+              'mime_type': 'image/jpeg',
+              'width': 1000,
+              'height': 1000,
+            },
+          };
+        });
+
+        final first = await service.getTrackCover('trk-001');
+        expect(first, isNull);
+
+        final second = await service.getTrackCover('trk-001');
+        expect(attempts, 2);
+        expect(second, isNotNull);
+        expect(second!.filePath, '/cas/retry.jpg');
+      },
+    );
+  });
+}

@@ -36,6 +36,9 @@ class ImageAsset {
   /// Optional color depth / format string (e.g. '24-bit RGB', '32-bit RGBA').
   final String? colorFormat;
 
+  /// Local filesystem path to the image blob in CAS storage, when resolved.
+  final String? filePath;
+
   const ImageAsset({
     required this.imageHash,
     required this.fileHash,
@@ -46,6 +49,7 @@ class ImageAsset {
     this.mimeType,
     this.fileSize,
     this.colorFormat,
+    this.filePath,
   });
 
   /// Formatted color depth or format (e.g. '24-bit RGB', '32-bit RGBA').
@@ -137,6 +141,8 @@ class ImageAsset {
       mimeType: (json['mime_type'] ?? json['mimeType'])?.toString(),
       fileSize: parseNullableInt(json['file_size'] ?? json['fileSize']),
       colorFormat: (json['color_format'] ?? json['colorFormat'])?.toString(),
+      filePath: (json['path'] ?? json['file_path'] ?? json['filePath'])
+          ?.toString(),
     );
   }
 
@@ -152,6 +158,7 @@ class ImageAsset {
       if (mimeType != null) 'mime_type': mimeType,
       if (fileSize != null) 'file_size': fileSize,
       if (colorFormat != null) 'color_format': colorFormat,
+      if (filePath != null) 'path': filePath,
     };
   }
 
@@ -166,6 +173,7 @@ class ImageAsset {
     String? mimeType,
     int? fileSize,
     String? colorFormat,
+    String? filePath,
   }) {
     return ImageAsset(
       imageHash: imageHash ?? this.imageHash,
@@ -177,6 +185,7 @@ class ImageAsset {
       mimeType: mimeType ?? this.mimeType,
       fileSize: fileSize ?? this.fileSize,
       colorFormat: colorFormat ?? this.colorFormat,
+      filePath: filePath ?? this.filePath,
     );
   }
 
@@ -192,7 +201,8 @@ class ImageAsset {
         other.role == role &&
         other.mimeType == mimeType &&
         other.fileSize == fileSize &&
-        other.colorFormat == colorFormat;
+        other.colorFormat == colorFormat &&
+        other.filePath == filePath;
   }
 
   @override
@@ -206,6 +216,7 @@ class ImageAsset {
     mimeType,
     fileSize,
     colorFormat,
+    filePath,
   );
 
   @override
@@ -219,7 +230,8 @@ class ImageAsset {
         'role: $role, '
         'mimeType: $mimeType, '
         'fileSize: $fileSize, '
-        'colorFormat: $colorFormat'
+        'colorFormat: $colorFormat, '
+        'filePath: $filePath'
         ')';
   }
 }

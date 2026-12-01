@@ -22,6 +22,10 @@ abstract class IAudioRepository {
   /// Updates an existing decoded audio stream metadata entry.
   Future<Audio> updateAudio(Audio audio);
 
+  /// Retrieves all related Audio versions (Single-Level Star Topology)
+  /// for the given [trackId] or [pcmHash] (provide exactly one).
+  Future<List<Audio>> getAudioVersions({String? trackId, String? pcmHash});
+
   /// Retrieves downsampled or cached waveform visualization points for a track or PCM stream.
   Future<WaveformData> getWaveform(String trackIdOrPcmHash, {int points = 120});
 }

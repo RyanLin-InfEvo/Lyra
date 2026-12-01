@@ -13,10 +13,12 @@ import '../../design_system/tokens/lyra_tokens.dart';
 import '../../design_system/widgets/lyra_badge.dart';
 import '../../design_system/widgets/lyra_button.dart';
 import '../../design_system/widgets/lyra_tooltip.dart';
+import '../../widgets/lyra_local_image.dart';
 import '../audio/controllers/audio_device_controller.dart';
 import '../audio/widgets/audio_device_button.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart' show RepeatMode;
+import '../services/music_service.dart';
 
 /// Fixed bottom audio player bar with playback controls, progress slider, and audiophile badges.
 class LyraPlayerBar extends StatefulWidget {
@@ -42,6 +44,7 @@ class LyraPlayerBar extends StatefulWidget {
   final VoidCallback? onCycleRepeat;
   final VoidCallback? onAddToPlaylist;
   final AudioDeviceController? audioDeviceController;
+  final MusicService? musicService;
 
   const LyraPlayerBar({
     super.key,
@@ -68,6 +71,7 @@ class LyraPlayerBar extends StatefulWidget {
     this.onCycleRepeat,
     this.onAddToPlaylist,
     this.audioDeviceController,
+    this.musicService,
   }) : _position = position;
 
   final Duration? _position;
@@ -293,11 +297,25 @@ class _LyraPlayerBarState extends State<LyraPlayerBar> {
                                     color: tokens.primary,
                                     borderRadius: LyraRadius.mdRadius,
                                   ),
-                                  child: Center(
-                                    child: Icon(
-                                      LucideIcons.music,
-                                      size: 20.0,
-                                      color: tokens.primaryForeground,
+                                  child: LyraCoverImage(
+                                    entityKey: currentTrack!.id.isNotEmpty
+                                        ? 'track:${currentTrack!.id}'
+                                        : null,
+                                    loader:
+                                        widget.musicService != null &&
+                                            currentTrack!.id.isNotEmpty
+                                        ? () => widget.musicService!
+                                              .getTrackCover(currentTrack!.id)
+                                        : null,
+                                    width: 42.0,
+                                    height: 42.0,
+                                    borderRadius: LyraRadius.mdRadius,
+                                    fallback: Center(
+                                      child: Icon(
+                                        LucideIcons.music,
+                                        size: 20.0,
+                                        color: tokens.primaryForeground,
+                                      ),
                                     ),
                                   ),
                                 ),
