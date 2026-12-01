@@ -17,6 +17,9 @@ Asset map_asset(SQLite::Statement &query) {
     asset.asset_type = SqliteHelper::get_safe<std::string>(query, "asset_type", "");
     asset.file_size = SqliteHelper::get_safe<int>(query, "file_size", 0);
     asset.created_at = SqliteHelper::get_safe<std::string>(query, "created_at", "");
+    if (SqliteHelper::has_column(query, "reference_count")) {
+        asset.reference_count = SqliteHelper::get_safe<int>(query, "reference_count", 0);
+    }
     return asset;
 }
 

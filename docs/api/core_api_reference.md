@@ -1102,7 +1102,7 @@ Asset 代表實體二進位檔案（如 `.flac`, `.mp3`, `.jpg`）。CAS 存放�
 ---
 
 #### `GetAsset`
-依檔案雜湊取得資產詳細資訊。
+依檔案雜湊取得資產詳細資訊（含跨表參照計數 `reference_count`）。
 
 **Request 參數**：`file_hash` (`string`, 必填)。
 
@@ -1116,19 +1116,30 @@ Asset 代表實體二進位檔案（如 `.flac`, `.mp3`, `.jpg`）。CAS 存放�
     "asset_type": "audio",
     "file_size": 52428800,
     "created_at": "2026-09-01 10:00:00",
-    "updated_at": "2026-09-01 10:00:00"
+    "reference_count": 1
   }
 }
 ```
+
+**Response 欄位說明**
+
+| 欄位 | 型別 | 說明 |
+| :--- | :--- | :--- |
+| `file_hash` | `string` | 實體檔案的 SHA-256 雜湊值。 |
+| `mime_type` | `string` | 檔案 MIME 類型（例如 `audio/flac`、`image/jpeg`、`text/plain`）。 |
+| `asset_type` | `string` | 資產分類（例如 `audio`、`image`、`text`）。 |
+| `file_size` | `integer` | 實體檔案位元組大小。 |
+| `created_at` | `string` | 資產寫入時間戳（UTC `YYYY-MM-DD HH:MM:SS`）。 |
+| `reference_count` | `integer` | 該 `file_hash` 於 `Audio_Asset`、`Image`、`Text` 三張表中的總參照次數；未受任何資料表參照之孤兒資產回傳 `0`。 |
 
 **常見 Error Types**：`AssetNotFound`, `InvalidValue`
 
 ---
 
 #### `ListAssets`
-分頁查詢實體資產列表。
+分頁查詢實體資產列表（依 `file_hash ASC` 排序，每筆皆包含跨表參照計數 `reference_count`）。
 
-**Request 參數**：通用分頁參數（`offset`, `limit`, `search`）。
+**Request 參數**：通用分頁參數（`offset`, `limit`, `search`；`search` 會對 `asset_type` 與 `mime_type` 執行模糊比對）。
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -1137,15 +1148,32 @@ Asset 代表實體二進位檔案（如 `.flac`, `.mp3`, `.jpg`）。CAS 存放�
   "data": {
     "items": [
       {
-        "file_hash": "a1b2c3d4...",
+        "file_hash": "a1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0",
         "mime_type": "audio/flac",
-        "file_size": 52428800
+        "asset_type": "audio",
+        "file_size": 52428800,
+        "created_at": "2026-09-01 10:00:00",
+        "reference_count": 2
+      },
+      {
+        "file_hash": "f0e1d2c3b4a5968778695a4b3c2d1e0f0123456789abcdef0123456789abcdef",
+        "mime_type": "image/jpeg",
+        "asset_type": "image",
+        "file_size": 102400,
+        "created_at": "2026-09-01 10:05:00",
+        "reference_count": 0
       }
     ],
-    "total": 1
+    "total": 2,
+    "offset": 0,
+    "limit": 50
   }
 }
 ```
+
+**Response 欄位說明**
+- `items[]`：每個元素結構與 `GetAsset` 回傳相同，其中 `reference_count` 為該 `Asset.file_hash` 在 `Audio_Asset`、`Image`、`Text` 三張表中的參照總數（孤兒資產為 `0`）。
+- `total`、`offset`、`limit`：通用分頁中繼資訊。
 
 **常見 Error Types**：`OutOfRange`, `DatabaseError`
 
@@ -1169,7 +1197,9 @@ Asset 代表實體二進位檔案（如 `.flac`, `.mp3`, `.jpg`）。CAS 存放�
       "file_hash": "a1b2c3d4e5f6...",
       "mime_type": "audio/flac",
       "asset_type": "audio",
-      "file_size": 52428800
+      "file_size": 52428800,
+      "created_at": "2026-09-01 10:00:00",
+      "reference_count": 1
     },
     "audio": {
       "pcm_hash": "e3b0c442...",
@@ -1300,7 +1330,8 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
         "mime_type": "audio/flac",
         "asset_type": "audio",
         "file_size": 52428800,
-        "created_at": "2026-09-01 10:00:00"
+        "created_at": "2026-09-01 10:00:00",
+        "reference_count": 1
       }
     ]
   }

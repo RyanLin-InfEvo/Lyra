@@ -77,13 +77,32 @@ bool test_asset_mapper() {
     db.exec("INSERT INTO Asset VALUES ('hash123', 'audio/flac', 'audio', 1048576, '2026-01-01 00:00:00');");
     db.exec("INSERT INTO Asset VALUES ('hash456', NULL, NULL, NULL, NULL);");
 
-    // Fetch full Asset
+    // Fetch full Asset (without reference_count column -> defaults to 0)
     {
         SQLite::Statement query(db, "SELECT * FROM Asset WHERE file_hash = 'hash123'");
         auto asset = SqliteHelper::fetch_one(query, SqliteMappers::map_asset);
         if (!asset || asset->file_hash != "hash123" || asset->mime_type != "audio/flac" ||
-            asset->asset_type != "audio" || asset->file_size != 1048576 || asset->created_at != "2026-01-01 00:00:00") {
+            asset->asset_type != "audio" || asset->file_size != 1048576 || asset->created_at != "2026-01-01 00:00:00" ||
+            asset->reference_count != 0) {
             std::cerr << "test_asset_mapper failed for full asset!" << std::endl;
+            return false;
+        }
+    }
+
+    // Fetch Asset with explicit reference_count column (integer and NULL fallback)
+    {
+        SQLite::Statement query(db, "SELECT *, 3 AS reference_count FROM Asset WHERE file_hash = 'hash123'");
+        auto asset = SqliteHelper::fetch_one(query, SqliteMappers::map_asset);
+        if (!asset || asset->reference_count != 3) {
+            std::cerr << "test_asset_mapper failed for explicit reference_count!" << std::endl;
+            return false;
+        }
+    }
+    {
+        SQLite::Statement query(db, "SELECT *, NULL AS reference_count FROM Asset WHERE file_hash = 'hash456'");
+        auto asset = SqliteHelper::fetch_one<Asset>(query);
+        if (!asset || asset->reference_count != 0) {
+            std::cerr << "test_asset_mapper failed for NULL reference_count!" << std::endl;
             return false;
         }
     }

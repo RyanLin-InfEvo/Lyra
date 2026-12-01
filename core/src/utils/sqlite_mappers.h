@@ -23,6 +23,14 @@
 namespace lyra {
 namespace SqliteMappers {
 
+// Shared Asset projection computing cross-table reference_count across Audio_Asset, Image, and Text.
+// Expects the outer query to alias the Asset table as `a`.
+inline constexpr const char *kAssetSelectWithRefCount =
+    "SELECT a.file_hash, a.mime_type, a.asset_type, a.file_size, a.created_at, "
+    "((SELECT COUNT(*) FROM Audio_Asset aa WHERE aa.file_hash = a.file_hash) + "
+    " (SELECT COUNT(*) FROM Image i WHERE i.file_hash = a.file_hash) + "
+    " (SELECT COUNT(*) FROM Text t WHERE t.file_hash = a.file_hash)) AS reference_count ";
+
 Asset map_asset(SQLite::Statement &query);
 Audio map_audio(SQLite::Statement &query);
 Track map_track(SQLite::Statement &query);

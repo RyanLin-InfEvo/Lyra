@@ -107,10 +107,10 @@ tl::expected<Audio, std::string> SqliteAudioRepository::get(const std::string &p
             audio) {
             SQLite::Statement asset_query(
                 db,
-                "SELECT a.file_hash, a.mime_type, a.asset_type, a.file_size, a.created_at "
-                "FROM Audio_Asset aa JOIN Asset a ON aa.file_hash = a.file_hash "
-                "WHERE aa.pcm_hash = ? "
-                "ORDER BY a.file_hash ASC");
+                std::string(SqliteMappers::kAssetSelectWithRefCount) +
+                    "FROM Audio_Asset aa_filter JOIN Asset a ON aa_filter.file_hash = a.file_hash "
+                    "WHERE aa_filter.pcm_hash = ? "
+                    "ORDER BY a.file_hash ASC");
             asset_query.bind(1, pcm_hash);
 
             audio->assets = SqliteHelper::fetch_all(asset_query, SqliteMappers::map_asset);

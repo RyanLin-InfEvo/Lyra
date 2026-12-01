@@ -1998,6 +1998,150 @@ bool test_playlist_delete_and_reorder(SqliteDatabaseContext &ctx) {
     return true;
 }
 
+bool test_asset_reference_count() {
+    std::cout << "Running test_asset_reference_count..." << std::endl;
+    const std::string db_path = "test_asset_refcount.db";
+    std::filesystem::remove(db_path);
+    std::filesystem::remove(db_path + "-wal");
+    std::filesystem::remove(db_path + "-shm");
+
+    struct Cleanup {
+        std::string path;
+        ~Cleanup() {
+            std::filesystem::remove(path);
+            std::filesystem::remove(path + "-wal");
+            std::filesystem::remove(path + "-shm");
+        }
+    } cleanup{db_path};
+
+    SqliteDatabaseContext ctx(db_path);
+    SqliteAssetRepository repo(ctx);
+    auto &db = ctx.get_db();
+
+    auto insert_asset = [&](const std::string &hash, const std::string &mime, const std::string &type, int size) {
+        Asset a;
+        a.file_hash = hash;
+        a.mime_type = mime;
+        a.asset_type = type;
+        a.file_size = size;
+        auto res = repo.insert(a);
+        assert(res.has_value());
+    };
+
+    // 0: Orphan asset (no references in Audio_Asset, Image, or Text)
+    insert_asset("a_01_orphan", "audio/flac", "audio", 100);
+    // 1: Single Audio_Asset reference
+    insert_asset("a_02_single_audio", "audio/flac", "audio", 200);
+    // 2: Single Image reference
+    insert_asset("a_03_single_image", "image/jpeg", "image", 300);
+    // 3: Single Text reference
+    insert_asset("a_04_single_text", "text/plain", "text", 400);
+    // 4: Multi-reference within same table (2 Audio_Asset rows)
+    insert_asset("a_05_multi_audio", "audio/wav", "audio", 500);
+    // 5: Cross-table multi-reference (2 Audio_Asset + 2 Image + 1 Text = 5; guards against JOIN Cartesian product)
+    insert_asset("a_06_cross_table", "application/octet-stream", "multi_ref", 600);
+
+    // Seed Audio rows and Audio_Asset references
+    db.exec("INSERT INTO Audio (pcm_hash, sample_rate, channels, duration) VALUES ('pcm_1', 44100, 2, 10.0);");
+    db.exec("INSERT INTO Audio (pcm_hash, sample_rate, channels, duration) VALUES ('pcm_2', 48000, 2, 20.0);");
+    db.exec("INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES ('pcm_1', 'a_02_single_audio');");
+    db.exec("INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES ('pcm_1', 'a_05_multi_audio');");
+    db.exec("INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES ('pcm_2', 'a_05_multi_audio');");
+    db.exec("INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES ('pcm_1', 'a_06_cross_table');");
+    db.exec("INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES ('pcm_2', 'a_06_cross_table');");
+
+    // Seed Image references
+    db.exec("INSERT INTO Image (image_hash, file_hash, width, height) VALUES ('img_1', 'a_03_single_image', 500, 500);");
+    db.exec("INSERT INTO Image (image_hash, file_hash, width, height) VALUES ('img_2', 'a_06_cross_table', 100, 100);");
+    db.exec("INSERT INTO Image (image_hash, file_hash, width, height) VALUES ('img_3', 'a_06_cross_table', 200, 200);");
+
+    // Seed Text references
+    db.exec("INSERT INTO Text (text_hash, file_hash, format) VALUES ('txt_1', 'a_04_single_text', 'lrc');");
+    db.exec("INSERT INTO Text (text_hash, file_hash, format) VALUES ('txt_2', 'a_06_cross_table', 'txt');");
+
+    // Verify GetAsset for every case
+    assert(repo.get("a_01_orphan").value().reference_count == 0);
+    assert(repo.get("a_02_single_audio").value().reference_count == 1);
+    assert(repo.get("a_03_single_image").value().reference_count == 1);
+    assert(repo.get("a_04_single_text").value().reference_count == 1);
+    assert(repo.get("a_05_multi_audio").value().reference_count == 2);
+    assert(repo.get("a_06_cross_table").value().reference_count == 5);
+
+    // Verify get_assets_by_pcm also populates accurate reference_count
+    auto pcm1_assets = repo.get_assets_by_pcm("pcm_1");
+    assert(pcm1_assets.has_value() && pcm1_assets->size() == 3);
+    for (const auto &item : *pcm1_assets) {
+        if (item.file_hash == "a_02_single_audio") {
+            assert(item.reference_count == 1);
+        } else if (item.file_hash == "a_05_multi_audio") {
+            assert(item.reference_count == 2);
+        } else if (item.file_hash == "a_06_cross_table") {
+            assert(item.reference_count == 5);
+        } else {
+            assert(false && "Unexpected asset in pcm_1");
+        }
+    }
+
+    // Verify SqliteAudioRepository::get and get_related_versions populate accurate reference_count on embedded assets
+    SqliteAudioRepository audio_repo(ctx);
+    auto audio1 = audio_repo.get("pcm_1");
+    assert(audio1.has_value() && audio1->assets.size() == 3);
+    assert(audio1->assets[0].file_hash == "a_02_single_audio" && audio1->assets[0].reference_count == 1);
+    assert(audio1->assets[1].file_hash == "a_05_multi_audio" && audio1->assets[1].reference_count == 2);
+    assert(audio1->assets[2].file_hash == "a_06_cross_table" && audio1->assets[2].reference_count == 5);
+
+    auto versions = audio_repo.get_related_versions("pcm_1");
+    assert(versions.has_value() && versions->size() == 1);
+    assert(versions->at(0).assets.size() == 3);
+    assert(versions->at(0).assets[0].reference_count == 1);
+    assert(versions->at(0).assets[1].reference_count == 2);
+    assert(versions->at(0).assets[2].reference_count == 5);
+
+    // Verify ListAssets pagination (ORDER BY file_hash ASC)
+    auto page1 = repo.list(0, 2, std::nullopt);
+    assert(page1.has_value());
+    assert(page1->total == 6);
+    assert(page1->items.size() == 2);
+    assert(page1->items[0].file_hash == "a_01_orphan" && page1->items[0].reference_count == 0);
+    assert(page1->items[1].file_hash == "a_02_single_audio" && page1->items[1].reference_count == 1);
+
+    auto page2 = repo.list(2, 2, std::nullopt);
+    assert(page2.has_value());
+    assert(page2->total == 6);
+    assert(page2->items.size() == 2);
+    assert(page2->items[0].file_hash == "a_03_single_image" && page2->items[0].reference_count == 1);
+    assert(page2->items[1].file_hash == "a_04_single_text" && page2->items[1].reference_count == 1);
+
+    auto page3 = repo.list(4, 2, std::nullopt);
+    assert(page3.has_value());
+    assert(page3->total == 6);
+    assert(page3->items.size() == 2);
+    assert(page3->items[0].file_hash == "a_05_multi_audio" && page3->items[0].reference_count == 2);
+    assert(page3->items[1].file_hash == "a_06_cross_table" && page3->items[1].reference_count == 5);
+
+    // Verify search filter with LIKE escape on asset_type ("multi_ref")
+    auto search_underscore = repo.list(0, 10, std::string("multi_ref"));
+    assert(search_underscore.has_value());
+    assert(search_underscore->total == 1);
+    assert(search_underscore->items.size() == 1);
+    assert(search_underscore->items[0].file_hash == "a_06_cross_table");
+    assert(search_underscore->items[0].reference_count == 5);
+
+    // Verify dynamic decrement when a reference is removed
+    db.exec("DELETE FROM Image WHERE image_hash = 'img_2';");
+    assert(repo.get("a_06_cross_table").value().reference_count == 4);
+
+    // Verify JSON serialization includes reference_count and preserves backward-compatible fields
+    nlohmann::json j = repo.get("a_01_orphan").value();
+    assert(j.contains("reference_count") && j["reference_count"].is_number_integer() && j["reference_count"] == 0);
+    assert(j["file_hash"] == "a_01_orphan");
+    assert(j["mime_type"] == "audio/flac");
+    assert(j["asset_type"] == "audio");
+    assert(j["file_size"] == 100);
+
+    return true;
+}
+
 int main() {
     std::string db_path = "test_repo.db";
     std::filesystem::remove(db_path);
@@ -2012,6 +2156,7 @@ int main() {
         if (!test_playlist_get_by_title(ctx)) success = false;
         if (!test_track_album_relationships(ctx)) success = false;
         if (!test_asset_repository_operations(ctx)) success = false;
+        if (!test_asset_reference_count()) success = false;
         if (!test_audio_get_related_versions(ctx)) success = false;
         if (!test_sqlite_update_builder(ctx)) success = false;
         if (!test_entity_repository_crud(ctx)) success = false;

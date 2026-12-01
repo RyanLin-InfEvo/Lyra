@@ -18,6 +18,7 @@ struct Asset {
     std::string asset_type = "";
     int file_size = 0;
     std::string created_at = "";
+    int reference_count = 0;
 };
 
 struct AssetUpdate {
@@ -32,7 +33,7 @@ struct AssetUpdate {
     }
 };
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Asset, file_hash, mime_type, asset_type, file_size, created_at)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Asset, file_hash, mime_type, asset_type, file_size, created_at, reference_count)
 // NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(AssetUpdate, file_hash, mime_type, asset_type, file_size, created_at)
 
 } // namespace lyra

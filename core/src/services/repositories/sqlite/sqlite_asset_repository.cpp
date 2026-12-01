@@ -125,7 +125,9 @@ tl::expected<Asset, std::string> SqliteAssetRepository::get(const std::string &f
     try {
         auto &db = m_context.get_db();
 
-        SQLite::Statement query(db, "SELECT * FROM Asset WHERE file_hash = ?");
+        SQLite::Statement query(
+            db,
+            std::string(SqliteMappers::kAssetSelectWithRefCount) + "FROM Asset a WHERE a.file_hash = ?");
         query.bind(1, file_hash);
 
         if (auto asset = SqliteHelper::fetch_one(query, SqliteMappers::map_asset);
@@ -155,15 +157,17 @@ tl::expected<PaginatedResult<Asset>, std::string> SqliteAssetRepository::list(
     int offset, int limit, const std::optional<std::string> &search) {
     try {
         auto &db = m_context.get_db();
-        std::string count_sql = "SELECT COUNT(*) FROM Asset";
-        std::string select_sql = "SELECT * FROM Asset";
+        std::string count_sql = "SELECT COUNT(*) FROM Asset a";
+        std::string select_sql = std::string(SqliteMappers::kAssetSelectWithRefCount) + "FROM Asset a";
 
         if (search.has_value()) {
-            count_sql += R"( WHERE asset_type LIKE ? OR mime_type LIKE ? ESCAPE '\' )";
-            select_sql += R"( WHERE asset_type LIKE ? OR mime_type LIKE ? ESCAPE '\' )";
+            constexpr const char *kWhereClause =
+                R"( WHERE a.asset_type LIKE ? ESCAPE '\' OR a.mime_type LIKE ? ESCAPE '\' )";
+            count_sql += kWhereClause;
+            select_sql += kWhereClause;
         }
 
-        select_sql += " ORDER BY file_hash ASC LIMIT ? OFFSET ?";
+        select_sql += " ORDER BY a.file_hash ASC LIMIT ? OFFSET ?";
 
         int total = 0;
         {
@@ -284,9 +288,9 @@ tl::expected<std::vector<Asset>, std::string> SqliteAssetRepository::get_assets_
         auto &db = m_context.get_db();
         SQLite::Statement query(
             db,
-            "SELECT a.file_hash, a.mime_type, a.asset_type, a.file_size, a.created_at "
-            "FROM Audio_Asset aa JOIN Asset a ON aa.file_hash = a.file_hash "
-            "WHERE aa.pcm_hash = ?");
+            std::string(SqliteMappers::kAssetSelectWithRefCount) +
+                "FROM Audio_Asset aa_filter JOIN Asset a ON aa_filter.file_hash = a.file_hash "
+                "WHERE aa_filter.pcm_hash = ?");
         query.bind(1, pcm_hash);
 
         return SqliteHelper::fetch_all(query, SqliteMappers::map_asset);

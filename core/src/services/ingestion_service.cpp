@@ -390,6 +390,12 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
     }
     tx->commit();
 
+    if (auto persisted_asset = m_asset_repo.get(file_hash); persisted_asset.has_value()) {
+        asset = std::move(persisted_asset.value());
+    } else {
+        asset.reference_count = 1;
+    }
+
     std::optional<std::string> cover_image_hash = std::nullopt;
     std::optional<std::string> cover_file_hash = std::nullopt;
 
