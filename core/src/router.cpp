@@ -278,6 +278,9 @@ void Router::init_handlers() {
     m_handlers["AddTrackArtist"] = [this](const json &p) { return handleAddTrackArtist(p); };
     m_handlers["RemoveTrackArtist"] = [this](const json &p) { return handleRemoveTrackArtist(p); };
     m_handlers["UpdateTrackArtist"] = [this](const json &p) { return handleUpdateTrackArtist(p); };
+    m_handlers["AddTrackAlbum"] = [this](const json &p) { return handleAddTrackAlbum(p); };
+    m_handlers["RemoveTrackAlbum"] = [this](const json &p) { return handleRemoveTrackAlbum(p); };
+    m_handlers["UpdateTrackAlbum"] = [this](const json &p) { return handleUpdateTrackAlbum(p); };
 
     // Playlist
     m_handlers["CreatePlaylist"] = [this](const json &p) { return handleCreatePlaylist(p); };
@@ -1333,6 +1336,94 @@ json Router::handleUpdateTrackArtist(const json &params) {
     std::string err_msg = res.error();
     if (err_msg.find("Relation not found") != std::string::npos) {
         return ApiResponse::error({ErrorType::RelationNotFound, "Relation between Track and Artist not found."});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+// --- Track-Album Relation Handlers ---
+
+json Router::handleAddTrackAlbum(const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
+                                                    {"album_id", Type::String, true, StringFormat::UUID},
+                                                    {.key = "position", .expected_type = Type::Integer, .is_required = false, .min_int = kIntMin, .max_int = kIntMax}});
+        err) return *err;
+
+    TrackAlbumParams track_album;
+    track_album.track_id = params["track_id"].get<std::string>();
+    track_album.album_id = params["album_id"].get<std::string>();
+    track_album.position = JsonHelper::get_optional<int>(params, "position");
+    auto res = m_track_controller->add_album(track_album);
+    if (res) {
+        json response;
+        response["code"] = 201;
+        response["data"]["track_id"] = track_album.track_id;
+        response["data"]["album_id"] = track_album.album_id;
+        if (track_album.position)
+            response["data"]["position"] = *track_album.position;
+        response["message"] = "Add Track_Album success.";
+        return response;
+    }
+    std::string err_msg = res.error();
+    if (err_msg.find("Track not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TrackNotFound, err_msg});
+    } else if (err_msg.find("Album not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AlbumNotFound, err_msg});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+json Router::handleRemoveTrackAlbum(const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
+                                                    {"album_id", Type::String, false, StringFormat::UUID}});
+        err) return *err;
+    if (params.contains("album_id") && params["album_id"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Key 'album_id' cannot be null."});
+    }
+
+    const std::string track_id = params["track_id"].get<std::string>();
+    auto album_id_opt = JsonHelper::get_optional<std::string>(params, "album_id");
+    auto res = album_id_opt.has_value() ? m_track_controller->remove_album(track_id, *album_id_opt)
+                                        : m_track_controller->remove_all_albums(track_id);
+    if (res) {
+        json response;
+        response["code"] = 200;
+        response["message"] = "Remove Track_Album success.";
+        return response;
+    }
+    std::string err_msg = res.error();
+    if (err_msg.find("Track not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TrackNotFound, err_msg});
+    }
+    if (err_msg.find("Relation not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::RelationNotFound, "Relation between Track and Album not found."});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+json Router::handleUpdateTrackAlbum(const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
+                                                    {"album_id", Type::String, true, StringFormat::UUID},
+                                                    {.key = "position", .expected_type = Type::Integer, .is_required = true, .min_int = kIntMin, .max_int = kIntMax}});
+        err) return *err;
+
+    TrackAlbumParams track_album;
+    track_album.track_id = params["track_id"].get<std::string>();
+    track_album.album_id = params["album_id"].get<std::string>();
+    track_album.position = params["position"].get<int>();
+    auto res = m_track_controller->update_album(track_album);
+    if (res) {
+        json response;
+        response["code"] = 200;
+        response["data"]["track_id"] = track_album.track_id;
+        response["data"]["album_id"] = track_album.album_id;
+        if (track_album.position)
+            response["data"]["position"] = *track_album.position;
+        response["message"] = "Update Track_Album success.";
+        return response;
+    }
+    std::string err_msg = res.error();
+    if (err_msg.find("Relation not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::RelationNotFound, "Relation between Track and Album not found."});
     }
     return ApiResponse::error({ErrorType::DatabaseError, err_msg});
 }

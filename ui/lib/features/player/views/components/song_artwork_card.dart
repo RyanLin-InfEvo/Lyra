@@ -62,7 +62,7 @@ class SongArtworkCard extends StatelessWidget {
                 borderRadius: LyraRadius.xlRadius,
                 child: LyraCoverImage(
                   entityKey: activeTrack != null && activeTrack.id.isNotEmpty
-                      ? 'track:${activeTrack.id}'
+                      ? 'track:${activeTrack.id}:${activeTrack.albumTitle ?? ''}'
                       : null,
                   loader:
                       service != null &&

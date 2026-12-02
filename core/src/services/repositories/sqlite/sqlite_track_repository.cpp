@@ -501,6 +501,32 @@ tl::expected<void, std::string> SqliteTrackRepository::remove_album(
     }
 }
 
+tl::expected<void, std::string> SqliteTrackRepository::remove_all_albums(const std::string &track_id) {
+    try {
+        return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
+            auto &db = m_context.get_db();
+
+            {
+                SQLite::Statement check_track(db, "SELECT 1 FROM Track WHERE id = ?");
+                check_track.bind(1, track_id);
+                if (!check_track.executeStep()) {
+                    return tl::unexpected("Target Track not found.");
+                }
+            }
+
+            SQLite::Statement query(db, "DELETE FROM Track_Album WHERE track_id = ?");
+            query.bind(1, track_id);
+            const int deleted = query.exec();
+            if (deleted > 0) {
+                return touch_entity(track_id);
+            }
+            return {};
+        });
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
+}
+
 tl::expected<void, std::string> SqliteTrackRepository::update_album(const TrackAlbumParams &params) {
     try {
         return m_context.with_transaction([&]() -> tl::expected<void, std::string> {

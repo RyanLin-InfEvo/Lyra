@@ -18,6 +18,7 @@ import 'package:ui/design_system/widgets/lyra_spinner.dart';
 import 'package:ui/features/inspector/audio_inspector_drawer.dart';
 import 'package:ui/features/models/asset.dart';
 import 'package:ui/features/models/audio.dart';
+import 'package:ui/features/models/image_asset.dart';
 import 'package:ui/features/models/source_data.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
@@ -3538,7 +3539,91 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'Track summary thumbnail renders LyraCoverImage and reloads when albumTitle changes',
+      (tester) async {
+        int coverLoadCalls = 0;
+        final service = _CoverCountingMusicService(
+          onGetTrackCover: (_) {
+            coverLoadCalls++;
+            return null;
+          },
+        );
+        const trackWithAlbum = Track(
+          id: 'trk-thumb-1',
+          pcmHash: 'pcm-thumb-1',
+          title: 'Thumb Song',
+          albumTitle: 'Album A',
+        );
+        const trackClearedAlbum = Track(
+          id: 'trk-thumb-1',
+          pcmHash: 'pcm-thumb-1',
+          title: 'Thumb Song',
+          albumTitle: null,
+        );
+
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(
+            track: trackWithAlbum,
+            musicService: service,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('inspector_track_thumbnail_trk-thumb-1')),
+          findsOneWidget,
+        );
+        expect(coverLoadCalls, 1);
+
+        // Rebuild with cleared albumTitle -> LyraCoverImage must reload cover
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(
+            track: trackClearedAlbum,
+            musicService: service,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(coverLoadCalls, 2);
+      },
+    );
+
+    testWidgets(
+      'Inspector summary hides Unknown Album when track has no album',
+      (tester) async {
+        const trackWithoutAlbum = Track(
+          id: 'trk-no-album',
+          pcmHash: 'pcm-no-album',
+          title: 'Solo Single',
+          artistName: 'Jane Doe',
+          albumTitle: null,
+        );
+
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(track: trackWithoutAlbum),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Jane Doe'), findsOneWidget);
+        expect(find.textContaining('Unknown Album'), findsNothing);
+        expect(find.textContaining('•'), findsNothing);
+      },
+    );
   });
+}
+
+class _CoverCountingMusicService extends CoreMusicService {
+  final ImageAsset? Function(String trackId) onGetTrackCover;
+
+  _CoverCountingMusicService({required this.onGetTrackCover})
+    : super(bridge: MockLyraBridge());
+
+  @override
+  Future<ImageAsset?> getTrackCover(String trackId) async {
+    return onGetTrackCover(trackId);
+  }
 }
 
 class _ControllableInspectorLoadingMusicService extends CoreMusicService {

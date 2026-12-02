@@ -25,6 +25,10 @@ class TrackController {
     tl::expected<void, std::string> add_artist(const TrackArtistParams &params);
     tl::expected<void, std::string> remove_artist(const TrackArtistParams &params);
     tl::expected<void, std::string> update_artist(const TrackArtistParams &params);
+    tl::expected<void, std::string> add_album(const TrackAlbumParams &params);
+    tl::expected<void, std::string> remove_album(const std::string &track_id, const std::string &album_id);
+    tl::expected<void, std::string> remove_all_albums(const std::string &track_id);
+    tl::expected<void, std::string> update_album(const TrackAlbumParams &params);
     tl::expected<std::vector<Track>, std::string> get_by_title(const std::string &title);
     tl::expected<std::vector<Track>, std::string> get_by_album(const std::string &album_id);
     tl::expected<std::vector<Track>, std::string> get_by_artist(const std::string &artist_id);

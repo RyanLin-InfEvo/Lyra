@@ -276,7 +276,7 @@ class TrackCoverThumbnail extends StatelessWidget {
     );
     final content = (musicService != null && track.id.isNotEmpty)
         ? LyraCoverImage(
-            entityKey: 'track:${track.id}',
+            entityKey: 'track:${track.id}:${track.albumTitle ?? ''}',
             loader: () => musicService!.getTrackCover(track.id),
             width: innerSize,
             height: innerSize,

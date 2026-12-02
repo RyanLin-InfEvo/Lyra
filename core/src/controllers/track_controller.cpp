@@ -41,6 +41,23 @@ tl::expected<void, std::string> TrackController::update_artist(const TrackArtist
     return m_repo.update_artist(params);
 }
 
+tl::expected<void, std::string> TrackController::add_album(const TrackAlbumParams &params) {
+    return m_repo.add_album(params);
+}
+
+tl::expected<void, std::string> TrackController::remove_album(
+    const std::string &track_id, const std::string &album_id) {
+    return m_repo.remove_album(track_id, album_id);
+}
+
+tl::expected<void, std::string> TrackController::remove_all_albums(const std::string &track_id) {
+    return m_repo.remove_all_albums(track_id);
+}
+
+tl::expected<void, std::string> TrackController::update_album(const TrackAlbumParams &params) {
+    return m_repo.update_album(params);
+}
+
 tl::expected<PaginatedResult<Track>, std::string> TrackController::list(
     int offset, int limit, const std::optional<std::string> &search) {
     return m_repo.list(offset, limit, search);

@@ -106,6 +106,9 @@ class Router {
     json handleAddTrackArtist(const json &p);
     json handleRemoveTrackArtist(const json &p);
     json handleUpdateTrackArtist(const json &p);
+    json handleAddTrackAlbum(const json &p);
+    json handleRemoveTrackAlbum(const json &p);
+    json handleUpdateTrackAlbum(const json &p);
 
     json handleCreatePlaylist(const json &p);
     json handleUpdatePlaylist(const json &p);

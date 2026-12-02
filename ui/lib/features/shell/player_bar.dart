@@ -299,7 +299,7 @@ class _LyraPlayerBarState extends State<LyraPlayerBar> {
                                   ),
                                   child: LyraCoverImage(
                                     entityKey: currentTrack!.id.isNotEmpty
-                                        ? 'track:${currentTrack!.id}'
+                                        ? 'track:${currentTrack!.id}:${currentTrack!.albumTitle ?? ''}'
                                         : null,
                                     loader:
                                         widget.musicService != null &&

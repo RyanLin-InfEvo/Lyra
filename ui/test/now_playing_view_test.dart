@@ -41,6 +41,8 @@ Widget _buildNowPlayingTest({
   MusicService? musicService,
   void Function(Track track)? onAddToPlaylist,
   void Function(Track track)? onInspectAudio,
+  void Function(Track updatedTrack)? onTrackUpdated,
+  void Function(String newPcmHash)? onActiveAudioChanged,
   ValueChanged<String>? onGoToAlbum,
   ValueChanged<String>? onGoToArtist,
   PreferencesService? preferencesService,
@@ -86,6 +88,8 @@ Widget _buildNowPlayingTest({
                 musicService: musicService,
                 onAddToPlaylist: onAddToPlaylist,
                 onInspectAudio: onInspectAudio,
+                onTrackUpdated: onTrackUpdated,
+                onActiveAudioChanged: onActiveAudioChanged,
                 onGoToAlbum: onGoToAlbum,
                 onGoToArtist: onGoToArtist,
                 preferencesService: preferencesService,
@@ -1964,6 +1968,60 @@ void main() {
           find.textContaining('Soundwaves drifting through the digital sea'),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'NowPlayingView forwards onTrackUpdated from embedded AudioInspectorContent',
+      (tester) async {
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+        final service = CoreMusicService(bridge: bridge);
+        final tracks = await service.getTracks();
+        final targetTrack = tracks.first;
+
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(targetTrack, contextQueue: [targetTrack]);
+
+        final tabNotifier = ValueNotifier<int>(2); // Inspector tab
+        addTearDown(tabNotifier.dispose);
+
+        Track? propagatedTrack;
+        String? propagatedPcmHash;
+        await tester.pumpWidget(
+          _buildNowPlayingTest(
+            playbackController: controller,
+            track: targetTrack,
+            musicService: service,
+            selectedTabNotifier: tabNotifier,
+            onTrackUpdated: (updated) => propagatedTrack = updated,
+            onActiveAudioChanged: (hash) => propagatedPcmHash = hash,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final inspectorWidget = tester.widget<AudioInspectorContent>(
+          find.byType(AudioInspectorContent),
+        );
+        expect(inspectorWidget.onTrackUpdated, isNotNull);
+        expect(inspectorWidget.onActiveAudioChanged, isNotNull);
+
+        // Invoke the callbacks and verify propagation
+        final clearedTrack = Track(
+          id: targetTrack.id,
+          pcmHash: targetTrack.pcmHash,
+          title: targetTrack.title,
+          artistName: targetTrack.artistName,
+          albumTitle: null,
+        );
+        inspectorWidget.onTrackUpdated!(clearedTrack);
+        expect(propagatedTrack?.id, targetTrack.id);
+        expect(propagatedTrack?.albumTitle, isNull);
+
+        inspectorWidget.onActiveAudioChanged!('new-pcm-hash-123');
+        expect(propagatedPcmHash, 'new-pcm-hash-123');
       },
     );
   });

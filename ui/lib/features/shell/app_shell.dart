@@ -2791,17 +2791,19 @@ class AppShellState extends State<AppShell> {
                                                                               (
                                                                                 newPcmHash,
                                                                               ) {
-                                                                                if (_inspectedTrack !=
+                                                                                final targetTrack =
+                                                                                    _inspectedTrack ??
+                                                                                    _currentTrack;
+                                                                                if (targetTrack !=
                                                                                     null) {
-                                                                                  setState(
-                                                                                    () {
-                                                                                      _inspectedTrack = _inspectedTrack!.copyWith(
-                                                                                        pcmHash: newPcmHash,
-                                                                                      );
-                                                                                    },
+                                                                                  _handleTrackUpdated(
+                                                                                    targetTrack.copyWith(
+                                                                                      pcmHash: newPcmHash,
+                                                                                    ),
                                                                                   );
+                                                                                } else {
+                                                                                  _loadCatalog();
                                                                                 }
-                                                                                _loadCatalog();
                                                                               },
                                                                           onTrackUpdated:
                                                                               _handleTrackUpdated,
@@ -2915,6 +2917,24 @@ class AppShellState extends State<AppShell> {
                                                                 _showAddToPlaylistDialog,
                                                             onInspectAudio:
                                                                 _openInspectorForAudio,
+                                                            onTrackUpdated:
+                                                                _handleTrackUpdated,
+                                                            onActiveAudioChanged: (newPcmHash) {
+                                                              final activeTrack =
+                                                                  _currentTrack;
+                                                              if (activeTrack !=
+                                                                  null) {
+                                                                _handleTrackUpdated(
+                                                                  activeTrack
+                                                                      .copyWith(
+                                                                        pcmHash:
+                                                                            newPcmHash,
+                                                                      ),
+                                                                );
+                                                              } else {
+                                                                _loadCatalog();
+                                                              }
+                                                            },
                                                             onGoToAlbum:
                                                                 _navigateToAlbum,
                                                             onGoToArtist:

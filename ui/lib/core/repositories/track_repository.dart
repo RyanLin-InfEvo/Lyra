@@ -102,6 +102,32 @@ class TrackRepository extends BaseRepository {
     return getTrack(trackId);
   }
 
+  /// Links [trackId] to [albumId] with an optional track [position].
+  Future<void> addTrackAlbum(
+    String trackId,
+    String albumId, {
+    int? position,
+  }) async {
+    final response = await bridge.executeCommand('AddTrackAlbum', {
+      'track_id': trackId,
+      'album_id': albumId,
+      'position': ?position,
+    });
+    checkResponse(response);
+  }
+
+  /// Removes a Track-Album relation for [trackId].
+  ///
+  /// When [albumId] is omitted (`null`), clears all album links for [trackId].
+  /// Passing an empty [albumId] is forwarded so Core rejects it with `InvalidValue`.
+  Future<void> removeTrackAlbum(String trackId, {String? albumId}) async {
+    final response = await bridge.executeCommand('RemoveTrackAlbum', {
+      'track_id': trackId,
+      'album_id': ?albumId,
+    });
+    checkResponse(response);
+  }
+
   /// Ingests and decodes an audio file from [sourcePath] into the Lyra CAS library.
   ///
   /// Optional [extraParams] (e.g., simulated metadata fields in mock mode) are

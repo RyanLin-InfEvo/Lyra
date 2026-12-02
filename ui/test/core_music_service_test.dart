@@ -557,5 +557,234 @@ void main() {
         expect(second!.filePath, '/cas/retry.jpg');
       },
     );
+
+    test(
+      'updateTrack in non-mock mode unlinks album when albumTitle is cleared',
+      () async {
+        final nonMockBridge = _NonMockTrackAlbumBridge(
+          currentAlbumTitle: 'Original Album',
+        );
+        final nonMockService = CoreMusicService(bridge: nonMockBridge);
+
+        // Prime _coverCache and verify cache hit before updateTrack
+        await nonMockService.getTrackCover('trk-core-1');
+        await nonMockService.getTrackCover('trk-core-1');
+        expect(
+          nonMockBridge.commands.where((c) => c == 'GetTrackCover').length,
+          1,
+        );
+
+        final updated = await nonMockService.updateTrack(
+          const Track(
+            id: 'trk-core-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: null,
+          ),
+        );
+
+        expect(nonMockBridge.commands, contains('RemoveTrackAlbum'));
+        expect(updated.albumTitle, isNull);
+        expect(updated.album, isEmpty);
+
+        // Verify cover cache is evicted on album clear (subsequent getTrackCover hits bridge again)
+        await nonMockService.getTrackCover('trk-core-1');
+        expect(
+          nonMockBridge.commands.where((c) => c == 'GetTrackCover').length,
+          2,
+        );
+      },
+    );
+
+    test(
+      'updateTrack in non-mock mode re-links album when albumTitle changes',
+      () async {
+        final nonMockBridge = _NonMockTrackAlbumBridge(
+          currentAlbumTitle: 'Original Album',
+        );
+        final nonMockService = CoreMusicService(bridge: nonMockBridge);
+
+        final updated = await nonMockService.updateTrack(
+          const Track(
+            id: 'trk-core-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: 'Brand New Album',
+            trackNumber: 4,
+          ),
+        );
+
+        expect(nonMockBridge.commands, contains('CreateAlbum'));
+        expect(nonMockBridge.commands, contains('RemoveTrackAlbum'));
+        expect(nonMockBridge.commands, contains('AddTrackAlbum'));
+        expect(updated.albumTitle, 'Brand New Album');
+        expect(updated.trackNumber, 4);
+      },
+    );
+
+    test(
+      'updateTrack in non-mock mode replaces Track_Album link on same-album trackNumber update',
+      () async {
+        final nonMockBridge = _NonMockTrackAlbumBridge(
+          currentAlbumTitle: 'Original Album',
+        )..currentTrackNumber = 1;
+        final nonMockService = CoreMusicService(bridge: nonMockBridge);
+
+        final updated = await nonMockService.updateTrack(
+          const Track(
+            id: 'trk-core-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: 'Original Album',
+            trackNumber: 9,
+          ),
+        );
+
+        final removeIdx = nonMockBridge.commands.indexOf('RemoveTrackAlbum');
+        final addIdx = nonMockBridge.commands.indexOf('AddTrackAlbum');
+        expect(removeIdx, isNonNegative);
+        expect(addIdx, greaterThan(removeIdx));
+        expect(updated.albumTitle, 'Original Album');
+        expect(updated.trackNumber, 9);
+      },
+    );
+
+    test(
+      'updateTrack in non-mock mode throws LyraBridgeException when RemoveTrackAlbum or AddTrackAlbum fails',
+      () async {
+        final failingRemoveBridge = _NonMockTrackAlbumBridge(
+          currentAlbumTitle: 'Original Album',
+          failRemoveTrackAlbum: true,
+        );
+        final removeService = CoreMusicService(bridge: failingRemoveBridge);
+        await expectLater(
+          () => removeService.updateTrack(
+            const Track(
+              id: 'trk-core-1',
+              pcmHash: 'pcm-core-1',
+              title: 'Song A',
+              albumTitle: null,
+            ),
+          ),
+          throwsA(
+            isA<LyraBridgeException>().having((e) => e.code, 'code', 500),
+          ),
+        );
+
+        final failingAddBridge = _NonMockTrackAlbumBridge(
+          currentAlbumTitle: null,
+          failAddTrackAlbum: true,
+        );
+        final addService = CoreMusicService(bridge: failingAddBridge);
+        await expectLater(
+          () => addService.updateTrack(
+            const Track(
+              id: 'trk-core-1',
+              pcmHash: 'pcm-core-1',
+              title: 'Song A',
+              albumTitle: 'New Album',
+            ),
+          ),
+          throwsA(
+            isA<LyraBridgeException>().having((e) => e.code, 'code', 404),
+          ),
+        );
+      },
+    );
   });
+}
+
+class _NonMockTrackAlbumBridge extends MockLyraBridge {
+  final List<String> commands = [];
+  String? currentAlbumTitle;
+  int? currentTrackNumber;
+  final bool failRemoveTrackAlbum;
+  final bool failAddTrackAlbum;
+  final Map<String, String> albumsById = {};
+
+  _NonMockTrackAlbumBridge({
+    this.currentAlbumTitle,
+    this.failRemoveTrackAlbum = false,
+    this.failAddTrackAlbum = false,
+  });
+
+  @override
+  bool get isMockMode => false;
+
+  @override
+  Future<Map<String, dynamic>> executeCommand(
+    String command, [
+    Map<String, dynamic>? params,
+  ]) async {
+    commands.add(command);
+    switch (command) {
+      case 'UpdateTrack':
+        return {
+          'code': 200,
+          'status': 'success',
+          'data': {'id': params?['id'] ?? 'trk-core-1'},
+        };
+      case 'GetTrack':
+        return {
+          'code': 200,
+          'status': 'success',
+          'data': {
+            'id': params?['id'] ?? 'trk-core-1',
+            'pcm_hash': 'pcm-core-1',
+            'title': 'Song A',
+            'album_title': currentAlbumTitle,
+            'track_number': currentTrackNumber,
+          },
+        };
+      case 'RemoveTrackAlbum':
+        if (failRemoveTrackAlbum) {
+          return {
+            'code': 500,
+            'status': 'error',
+            'error': {'type': 'DatabaseError', 'message': 'DB locked'},
+          };
+        }
+        currentAlbumTitle = null;
+        currentTrackNumber = null;
+        return {'code': 200, 'status': 'success', 'data': {}};
+      case 'GetAlbumsByTitle':
+        return {'code': 200, 'status': 'success', 'data': <dynamic>[]};
+      case 'CreateAlbum':
+        final title = params?['title'] as String? ?? '';
+        const newId = 'alb-new-1';
+        albumsById[newId] = title;
+        return {
+          'code': 201,
+          'status': 'success',
+          'data': {'id': newId, 'title': title},
+        };
+      case 'AddTrackAlbum':
+        if (failAddTrackAlbum) {
+          return {
+            'code': 404,
+            'status': 'error',
+            'error': {'type': 'AlbumNotFound', 'message': 'Album missing'},
+          };
+        }
+        final albumId = params?['album_id'] as String? ?? '';
+        currentAlbumTitle = albumsById[albumId];
+        currentTrackNumber = params?['position'] as int?;
+        return {'code': 201, 'status': 'success', 'data': {}};
+      case 'GetTrackCover':
+        return {
+          'code': 200,
+          'status': 'success',
+          'data': {
+            'image_hash': 'img-core-1',
+            'file_hash': 'file-core-1',
+            'path': '/cas/cover.jpg',
+            'mime_type': 'image/jpeg',
+            'width': 500,
+            'height': 500,
+          },
+        };
+      default:
+        return super.executeCommand(command, params);
+    }
+  }
 }

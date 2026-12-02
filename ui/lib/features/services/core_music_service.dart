@@ -490,11 +490,50 @@ class CoreMusicService implements MusicService {
   }
 
   @override
-  Future<Track> updateTrack(Track track) {
-    return trackRepository.updateTrack(
+  Future<Track> updateTrack(Track track) async {
+    if (_bridge.isMockMode) {
+      return trackRepository.updateTrack(track, includeExplicitNulls: true);
+    }
+
+    final saved = await trackRepository.updateTrack(
       track,
-      includeExplicitNulls: _bridge.isMockMode,
+      includeExplicitNulls: false,
     );
+
+    final desiredAlbum = track.albumTitle?.trim() ?? '';
+    final currentAlbum = saved.albumTitle?.trim() ?? '';
+    final albumChanged = desiredAlbum != currentAlbum;
+    final trackNumberChanged = track.trackNumber != saved.trackNumber;
+
+    if (albumChanged || (desiredAlbum.isNotEmpty && trackNumberChanged)) {
+      if (desiredAlbum.isEmpty) {
+        await trackRepository.removeTrackAlbum(track.id);
+      } else {
+        final existingAlbums = await albumRepository.getAlbumsByTitle(
+          desiredAlbum,
+        );
+        Album? targetAlbum = existingAlbums
+            .where(
+              (a) => a.title.trim().toLowerCase() == desiredAlbum.toLowerCase(),
+            )
+            .firstOrNull;
+        targetAlbum ??= await albumRepository.createAlbum(
+          Album(id: '', title: desiredAlbum),
+        );
+        if (currentAlbum.isNotEmpty) {
+          await trackRepository.removeTrackAlbum(track.id);
+        }
+        await trackRepository.addTrackAlbum(
+          track.id,
+          targetAlbum.id,
+          position: track.trackNumber,
+        );
+      }
+      _coverCache.remove('track:${track.id}');
+      return trackRepository.getTrack(track.id);
+    }
+
+    return saved;
   }
 
   @override

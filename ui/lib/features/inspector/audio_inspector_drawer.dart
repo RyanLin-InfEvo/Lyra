@@ -35,6 +35,7 @@ import '../../design_system/widgets/lyra_skeleton.dart';
 import '../../design_system/widgets/lyra_spinner.dart';
 import '../../design_system/widgets/lyra_toast.dart';
 import '../../design_system/widgets/lyra_tooltip.dart';
+import '../../widgets/lyra_local_image.dart';
 import '../models/asset.dart';
 import '../models/audio.dart';
 import '../models/image_asset.dart';
@@ -1860,6 +1861,37 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     );
   }
 
+  Widget _buildTrackSummaryThumbnail(Track track, LyraThemeTokens tokens) {
+    final fallback = Container(
+      width: 32.0,
+      height: 32.0,
+      decoration: BoxDecoration(
+        color: tokens.primary,
+        borderRadius: LyraRadius.smRadius,
+      ),
+      child: Center(
+        child: Icon(
+          LucideIcons.music,
+          size: 16.0,
+          color: tokens.primaryForeground,
+        ),
+      ),
+    );
+    final service = widget.musicService;
+    if (service == null || track.id.isEmpty) {
+      return fallback;
+    }
+    return LyraCoverImage(
+      key: Key('inspector_track_thumbnail_${track.id}'),
+      entityKey: 'track:${track.id}:${track.albumTitle ?? ''}',
+      loader: () => service.getTrackCover(track.id),
+      width: 32.0,
+      height: 32.0,
+      borderRadius: LyraRadius.smRadius,
+      fallback: fallback,
+    );
+  }
+
   Widget _buildEntitySummarySection(LyraThemeTokens tokens) {
     final track = _track;
     final asset = _resolvedAsset ?? widget.asset;
@@ -1870,21 +1902,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         children: [
           Row(
             children: [
-              Container(
-                width: 32.0,
-                height: 32.0,
-                decoration: BoxDecoration(
-                  color: tokens.primary,
-                  borderRadius: LyraRadius.smRadius,
-                ),
-                child: Center(
-                  child: Icon(
-                    LucideIcons.music,
-                    size: 16.0,
-                    color: tokens.primaryForeground,
-                  ),
-                ),
-              ),
+              _buildTrackSummaryThumbnail(track, tokens),
               const SizedBox(width: LyraSpacing.sm),
               Expanded(
                 child: Column(
@@ -1898,7 +1916,11 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     Text(
-                      '${track.artist.isNotEmpty ? track.artist : "Unknown Artist"} • ${track.album.isNotEmpty ? track.album : "Unknown Album"}',
+                      track.album.isNotEmpty
+                          ? '${track.artist.isNotEmpty ? track.artist : "Unknown Artist"} • ${track.album}'
+                          : (track.artist.isNotEmpty
+                                ? track.artist
+                                : 'Unknown Artist'),
                       style: LyraTypography.small(
                         tokens,
                       ).copyWith(color: tokens.textMuted, fontSize: 12.5),
