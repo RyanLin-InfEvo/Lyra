@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -29,11 +30,13 @@ std::optional<double> get_json_double(const nlohmann::json &j, const std::string
         return std::nullopt;
     }
     if (j[key].is_number()) {
-        return j[key].get<double>();
+        const double val = j[key].get<double>();
+        return std::isfinite(val) ? std::optional<double>(val) : std::nullopt;
     }
     if (j[key].is_string()) {
         try {
-            return std::stod(j[key].get<std::string>());
+            const double val = std::stod(j[key].get<std::string>());
+            return std::isfinite(val) ? std::optional<double>(val) : std::nullopt;
         } catch (...) {
             return std::nullopt;
         }
@@ -466,7 +469,14 @@ void collect_lyrics_from_tags_obj(
             continue;
         }
         const std::string &val = it.value().get_ref<const std::string &>();
-        if (val.find_first_not_of(" \t\r\n") == std::string::npos) {
+        std::string_view val_view(val);
+        if (val_view.size() >= 3 &&
+            static_cast<unsigned char>(val_view[0]) == 0xEF &&
+            static_cast<unsigned char>(val_view[1]) == 0xBB &&
+            static_cast<unsigned char>(val_view[2]) == 0xBF) {
+            val_view.remove_prefix(3);
+        }
+        if (val_view.find_first_not_of(" \t\r\n") == std::string_view::npos) {
             continue;
         }
 
@@ -529,6 +539,36 @@ std::vector<EmbeddedLyricsTag> extract_embedded_lyrics(const nlohmann::json &jso
     return lyrics;
 }
 
+std::string to_ffmpeg_file_input(const std::string &filepath) {
+    return "file:" + filepath;
+}
+
+tl::expected<std::vector<std::string>, std::string> build_cover_art_ffmpeg_args(
+    const std::string &filepath,
+    const MediaMetadata &meta) {
+    const std::string file_input = to_ffmpeg_file_input(filepath);
+    if (meta.has_cover_art) {
+        if (meta.cover_stream_index.has_value() && *meta.cover_stream_index >= 0) {
+            return std::vector<std::string>{
+                "ffmpeg", "-v", "error", "-protocol_whitelist", "file",
+                "-i", file_input, "-map", "0:" + std::to_string(*meta.cover_stream_index),
+                "-an", "-frames:v", "1", "-c:v", "copy", "-f", "image2pipe", "-"};
+        }
+        return std::vector<std::string>{
+            "ffmpeg", "-v", "error", "-protocol_whitelist", "file",
+            "-i", file_input, "-an", "-frames:v", "1", "-c:v", "copy", "-f", "image2pipe", "-"};
+    }
+    if (meta.video_width.has_value() && meta.video_height.has_value()) {
+        double seek_time = (meta.duration > 2.0) ? 2.0 : 0.0;
+        std::stringstream ss;
+        ss << std::fixed << std::setprecision(6) << seek_time;
+        return std::vector<std::string>{
+            "ffmpeg", "-v", "error", "-protocol_whitelist", "file",
+            "-ss", ss.str(), "-i", file_input, "-an", "-vframes", "1", "-f", "image2pipe", "-"};
+    }
+    return tl::unexpected("No cover art or video stream found");
+}
+
 } // namespace
 
 tl::expected<std::string, std::string> AudioHelper::calculate_pcm_hash(const std::string &filepath) {
@@ -538,7 +578,8 @@ tl::expected<std::string, std::string> AudioHelper::calculate_pcm_hash(const std
     };
 
     std::vector<std::string> args = {
-        "ffmpeg", "-v", "error", "-i", filepath, "-f", "s32le", "-acodec", "pcm_s32le", "-"};
+        "ffmpeg", "-v", "error", "-protocol_whitelist", "file",
+        "-i", to_ffmpeg_file_input(filepath), "-f", "s32le", "-acodec", "pcm_s32le", "-"};
 
     auto result = ProcessRunner::run(args, callback, 0);
     if (!result) {
@@ -561,11 +602,12 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
 
     std::vector<std::string> args = {
         "ffprobe", "-v", "error",
+        "-protocol_whitelist", "file",
         "-show_entries", "format=format_name,duration,tags",
         "-show_entries", "format_tags",
-        "-show_entries", "stream=sample_rate,channels,duration,disposition,width,height,codec_name,codec_type,tags:disposition=attached_pic",
+        "-show_entries", "stream=index,sample_rate,channels,duration,disposition,width,height,codec_name,codec_type,tags:disposition=attached_pic",
         "-show_entries", "stream_tags",
-        "-of", "json", filepath};
+        "-of", "json", "-i", to_ffmpeg_file_input(filepath)};
 
     // Limit output size to 2MB
     auto result = ProcessRunner::run(args, callback, 2 * 1024 * 1024);
@@ -586,6 +628,13 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
     double audio_duration = 0.0;
     bool has_audio_duration = false;
 
+    if (json_data.contains("format") && json_data["format"].is_object()) {
+        if (auto fmt_name = get_json_string(json_data["format"], "format_name");
+            fmt_name && !fmt_name->empty()) {
+            metadata.format_name = *fmt_name;
+        }
+    }
+
     if (json_data.contains("streams") && json_data["streams"].is_array()) {
         for (const auto &stream : json_data["streams"]) {
             auto codec_type = get_json_string(stream, "codec_type");
@@ -601,6 +650,11 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
                     audio_duration = *dur;
                     has_audio_duration = true;
                 }
+                if (!metadata.audio_codec.has_value()) {
+                    if (auto codec = get_json_string(stream, "codec_name"); codec && !codec->empty()) {
+                        metadata.audio_codec = *codec;
+                    }
+                }
             } else if (*codec_type == "video") {
                 bool is_attached_pic = false;
                 if (stream.contains("disposition") && stream["disposition"].is_object()) {
@@ -608,7 +662,22 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
                     if (auto attached = get_json_int(disp, "attached_pic");
                         attached && *attached == 1) {
                         is_attached_pic = true;
+                        const bool first_attached_pic = !metadata.has_cover_art;
                         metadata.has_cover_art = true;
+                        if (first_attached_pic) {
+                            if (auto idx = get_json_int(stream, "index"); idx && *idx >= 0) {
+                                metadata.cover_stream_index = *idx;
+                            }
+                            if (auto w = get_json_int(stream, "width"); w && *w > 0) {
+                                metadata.cover_width = *w;
+                            }
+                            if (auto h = get_json_int(stream, "height"); h && *h > 0) {
+                                metadata.cover_height = *h;
+                            }
+                            if (auto codec = get_json_string(stream, "codec_name"); codec && !codec->empty()) {
+                                metadata.cover_codec = *codec;
+                            }
+                        }
                     }
                 }
                 if (!is_attached_pic) {
@@ -643,24 +712,12 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
     return metadata;
 }
 
-tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_art(const std::string &filepath) {
-    auto meta_res = extract_metadata(filepath);
-    if (!meta_res) {
-        return tl::unexpected("Metadata extraction failed: " + meta_res.error());
-    }
-
-    const auto &meta = meta_res.value();
-    std::vector<std::string> args;
-
-    if (meta.video_width.has_value() && meta.video_height.has_value()) {
-        double seek_time = (meta.duration > 2.0) ? 2.0 : 0.0;
-        std::stringstream ss;
-        ss << std::fixed << std::setprecision(6) << seek_time;
-        args = {"ffmpeg", "-v", "error", "-ss", ss.str(), "-i", filepath, "-an", "-vframes", "1", "-f", "image2pipe", "-"};
-    } else if (meta.has_cover_art) {
-        args = {"ffmpeg", "-v", "error", "-i", filepath, "-an", "-c:v", "copy", "-f", "image2pipe", "-"};
-    } else {
-        return tl::unexpected("No cover art or video stream found");
+tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_art(
+    const std::string &filepath,
+    const MediaMetadata &meta) {
+    auto args_res = build_cover_art_ffmpeg_args(filepath, meta);
+    if (!args_res) {
+        return tl::unexpected(args_res.error());
     }
 
     std::vector<uint8_t> buffer;
@@ -669,7 +726,7 @@ tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_art(c
     };
 
     // Limit output to 10MB
-    auto result = ProcessRunner::run(args, callback, 10 * 1024 * 1024);
+    auto result = ProcessRunner::run(args_res.value(), callback, 10 * 1024 * 1024);
     if (!result) {
         return tl::unexpected("Process execution failed: " + result.error());
     }
@@ -681,24 +738,82 @@ tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_art(c
     return buffer;
 }
 
+tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_art(const std::string &filepath) {
+    auto meta_res = extract_metadata(filepath);
+    if (!meta_res) {
+        return tl::unexpected("Metadata extraction failed: " + meta_res.error());
+    }
+    return extract_cover_art(filepath, meta_res.value());
+}
+
+tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_thumbnail(
+    const std::string &filepath,
+    const MediaMetadata &meta,
+    int max_dimension) {
+    if (!meta.has_cover_art) {
+        return tl::unexpected("No embedded cover art found");
+    }
+
+    const int clamped_dim = std::clamp(max_dimension, 32, 512);
+    const std::string stream_map =
+        (meta.cover_stream_index.has_value() && *meta.cover_stream_index >= 0)
+            ? ("0:" + std::to_string(*meta.cover_stream_index))
+            : "0:v:0";
+    const std::string scale_filter =
+        "scale=w='min(" + std::to_string(clamped_dim) + ",iw)':h='min(" + std::to_string(clamped_dim) +
+        ",ih)':force_original_aspect_ratio=decrease";
+
+    std::vector<std::string> args = {
+        "ffmpeg", "-v", "error",
+        "-protocol_whitelist", "file",
+        "-i", to_ffmpeg_file_input(filepath),
+        "-map", stream_map,
+        "-an",
+        "-frames:v", "1",
+        "-vf", scale_filter,
+        "-c:v", "mjpeg",
+        "-q:v", "5",
+        "-f", "image2pipe", "-"};
+
+    std::vector<uint8_t> buffer;
+    auto callback = [&buffer](const uint8_t *data, size_t size) {
+        buffer.insert(buffer.end(), data, data + size);
+    };
+
+    // Cap thumbnail payload to 256 KiB so FFI JSON responses remain lightweight.
+    auto result = ProcessRunner::run(args, callback, 256 * 1024);
+    if (!result) {
+        return tl::unexpected("Process execution failed: " + result.error());
+    }
+    if (result.value() != 0) {
+        return tl::unexpected("ffmpeg exited with code: " + std::to_string(result.value()));
+    }
+    if (buffer.empty()) {
+        return tl::unexpected("Extracted cover thumbnail was empty");
+    }
+
+    return buffer;
+}
+
+tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_thumbnail(
+    const std::string &filepath,
+    int max_dimension) {
+    auto meta_res = extract_metadata(filepath);
+    if (!meta_res) {
+        return tl::unexpected("Metadata extraction failed: " + meta_res.error());
+    }
+    return extract_cover_thumbnail(filepath, meta_res.value(), max_dimension);
+}
+
 tl::expected<void, std::string> AudioHelper::extract_cover_art_to_file(const std::string &filepath, const std::string &output_image_path) {
     auto meta_res = extract_metadata(filepath);
     if (!meta_res) {
         return tl::unexpected("Metadata extraction failed: " + meta_res.error());
     }
 
-    const auto &meta = meta_res.value();
-    std::vector<std::string> args;
-
-    if (meta.video_width.has_value() && meta.video_height.has_value()) {
-        double seek_time = (meta.duration > 2.0) ? 2.0 : 0.0;
-        std::stringstream ss;
-        ss << std::fixed << std::setprecision(6) << seek_time;
-        args = {"ffmpeg", "-v", "error", "-ss", ss.str(), "-i", filepath, "-an", "-vframes", "1", "-f", "image2pipe", "-"};
-    } else if (meta.has_cover_art) {
-        args = {"ffmpeg", "-v", "error", "-i", filepath, "-an", "-c:v", "copy", "-f", "image2pipe", "-"};
-    } else {
-        return tl::unexpected("No cover art or video stream found");
+    auto args_res = build_cover_art_ffmpeg_args(filepath, meta_res.value());
+    if (!args_res) {
+        return tl::unexpected(args_res.error());
     }
 
     std::ofstream out(output_image_path, std::ios::binary);
@@ -711,7 +826,7 @@ tl::expected<void, std::string> AudioHelper::extract_cover_art_to_file(const std
     };
 
     // Limit to 10MB to prevent disk exhaustion DoS
-    auto result = ProcessRunner::run(args, callback, 10 * 1024 * 1024);
+    auto result = ProcessRunner::run(args_res.value(), callback, 10 * 1024 * 1024);
     out.close();
 
     if (!result) {

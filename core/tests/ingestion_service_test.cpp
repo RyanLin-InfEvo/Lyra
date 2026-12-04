@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace lyra;
@@ -404,6 +405,303 @@ bool test_configuration_service_path_normalization() {
     return true;
 }
 
+bool test_probe_track_metadata_readonly_and_cas_flag(const std::string &temp_dir) {
+    std::cout << "Running test_probe_track_metadata_readonly_and_cas_flag..." << std::endl;
+
+    const std::filesystem::path root = std::filesystem::path(temp_dir) / "probe_test_root";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+
+    const std::string db_path = (root / "lyra.db").string();
+    SqliteDatabaseContext ctx(db_path);
+
+    SqliteAlbumRepository album_repo(ctx);
+    SqliteArtistRepository artist_repo(ctx);
+    SqliteAssetRepository asset_repo(ctx);
+    SqliteAudioRepository audio_repo(ctx);
+    SqliteTrackRepository track_repo(ctx);
+    SqliteImageRepository image_repo(ctx);
+    SqliteSourceDataRepository source_data_repo(ctx);
+
+    IngestionService service(ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+
+    std::string wav_path = (root / "probe_sample_song.wav").string();
+    write_dummy_wav(wav_path, 1.0, 44100, 2);
+
+    // 1. Probe before import: read-only, already_in_cas == false, no objects directory written
+    TrackProbeRequest probe_req;
+    probe_req.source_path = wav_path;
+    auto probe_before = service.probe_track_metadata(probe_req);
+    assert(probe_before.has_value());
+    assert(probe_before->file_name == "probe_sample_song.wav");
+    assert(probe_before->fallback_title == "probe_sample_song");
+    assert(probe_before->format == "WAV");
+    assert(probe_before->sample_rate == 44100);
+    assert(probe_before->channels == 2);
+    assert(probe_before->duration > 0.5);
+    assert(!probe_before->file_hash.empty());
+    assert(probe_before->already_in_cas == false);
+    assert(probe_before->has_cover_art == false);
+    assert(!std::filesystem::exists(root / "objects"));
+    auto asset_check = asset_repo.exists(probe_before->file_hash);
+    assert(asset_check.has_value() && asset_check.value() == false);
+
+    // 2. Import track, then probe again -> already_in_cas == true
+    TrackImportRequest import_req;
+    import_req.source_path = wav_path;
+    auto import_res = service.import_track(import_req);
+    assert(import_res.has_value());
+
+    auto probe_after = service.probe_track_metadata(probe_req);
+    assert(probe_after.has_value());
+    assert(probe_after->file_hash == probe_before->file_hash);
+    assert(probe_after->already_in_cas == true);
+
+    // 3. Probing a directory or missing file fails fast with InvalidValue
+    TrackProbeRequest dir_req;
+    dir_req.source_path = root.string();
+    auto dir_res = service.probe_track_metadata(dir_req);
+    assert(!dir_res.has_value());
+    assert(dir_res.error().type == ErrorType::InvalidValue);
+
+    TrackProbeRequest missing_req;
+    missing_req.source_path = (root / "does_not_exist.wav").string();
+    auto missing_res = service.probe_track_metadata(missing_req);
+    assert(!missing_res.has_value());
+    assert(missing_res.error().type == ErrorType::InvalidValue);
+
+    std::filesystem::remove_all(root);
+    return true;
+}
+
+bool test_import_rollback_and_null_image_repo_cas_cleanup(const std::string &temp_dir) {
+    std::cout << "Running test_import_rollback_and_null_image_repo_cas_cleanup..." << std::endl;
+
+    const std::filesystem::path root = std::filesystem::path(temp_dir) / "rollback_cas_test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+
+    const std::string db_path = (root / "lyra.db").string();
+    SqliteDatabaseContext ctx(db_path);
+
+    SqliteAlbumRepository album_repo(ctx);
+    SqliteArtistRepository artist_repo(ctx);
+    SqliteAssetRepository asset_repo(ctx);
+    SqliteAudioRepository audio_repo(ctx);
+    SqliteTrackRepository track_repo(ctx);
+    SqliteImageRepository image_repo(ctx);
+    SqliteSourceDataRepository source_data_repo(ctx);
+
+    // Create an MP3 with cover art using ffmpeg
+    const std::string cover_jpg = (root / "c.jpg").string();
+    const std::string raw_wav = (root / "a.wav").string();
+    const std::string mp3_path = (root / "with_cover.mp3").string();
+    write_dummy_wav(raw_wav, 1.0, 44100, 2);
+    int r1 = std::system(("ffmpeg -y -v error -f lavfi -i color=c=blue:s=64x64 -vframes 1 \"" + cover_jpg + "\"").c_str());
+    assert(r1 == 0);
+    int r2 = std::system(
+        ("ffmpeg -y -v error -i \"" + raw_wav + "\" -i \"" + cover_jpg +
+         "\" -map 0:0 -map 1:0 -c:a mp3 -c:v copy -id3v2_version 3 -disposition:v attached_pic "
+         "-metadata title=\"Rollback Track\" -metadata artist=\"Rollback Artist\" \"" +
+         mp3_path + "\"")
+            .c_str());
+    assert(r2 == 0);
+
+    // Positive control: prove mp3_path carries a detectable attached_pic stream before running negative tests.
+    {
+        IngestionService probe_svc(
+            ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+        TrackProbeRequest pr;
+        pr.source_path = mp3_path;
+        auto probed = probe_svc.probe_track_metadata(pr);
+        assert(probed.has_value() && probed->has_cover_art);
+    }
+
+    // 1. When m_image_repo == nullptr, import_track must NOT return a cover_image_hash or write orphan image CAS files
+    {
+        IngestionService no_img_service(
+            ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), nullptr, &source_data_repo);
+        TrackImportRequest req;
+        req.source_path = mp3_path;
+        auto res = no_img_service.import_track(req);
+        assert(res.has_value());
+        assert(!res->cover_image_hash.has_value());
+        auto assets = asset_repo.list(0, 50, std::nullopt);
+        assert(assets.has_value());
+        for (const auto &a : assets->items) {
+            assert(a.asset_type != "image");
+        }
+    }
+
+    // 2. When import_track fails mid-transaction (simulated via a trigger rejecting Track insert),
+    //    newly published audio AND cover CAS files must be cleaned up (zero orphan CAS files).
+    {
+        const std::filesystem::path root2 = std::filesystem::path(temp_dir) / "rollback_cas_test2";
+        std::filesystem::remove_all(root2);
+        std::filesystem::create_directories(root2);
+        const std::string db_path2 = (root2 / "lyra.db").string();
+        SqliteDatabaseContext ctx2(db_path2);
+
+        SqliteAlbumRepository album_repo2(ctx2);
+        SqliteArtistRepository artist_repo2(ctx2);
+        SqliteAssetRepository asset_repo2(ctx2);
+        SqliteAudioRepository audio_repo2(ctx2);
+        SqliteTrackRepository track_repo2(ctx2);
+        SqliteImageRepository image_repo2(ctx2);
+        SqliteSourceDataRepository source_data_repo2(ctx2);
+
+        // Force Track insert to fail after asset+audio+cover were ingested inside outer transaction
+        ctx2.get_db().exec("CREATE TRIGGER fail_track_insert BEFORE INSERT ON Track BEGIN SELECT RAISE(ABORT, 'simulated track insert failure'); END;");
+
+        IngestionService svc2(
+            ctx2, asset_repo2, audio_repo2, artist_repo2, album_repo2, track_repo2, root2.string(), &image_repo2, &source_data_repo2);
+        TrackImportRequest req;
+        req.source_path = mp3_path;
+        auto fail_res = svc2.import_track(req);
+        assert(!fail_res.has_value());
+
+        // Verify ZERO files exist under root2/objects
+        size_t cas_file_count = 0;
+        if (std::filesystem::exists(root2 / "objects")) {
+            for (const auto &entry : std::filesystem::recursive_directory_iterator(root2 / "objects")) {
+                if (entry.is_regular_file()) {
+                    ++cas_file_count;
+                }
+            }
+        }
+        assert(cas_file_count == 0);
+        std::filesystem::remove_all(root2);
+    }
+
+    // 3. When Image insert fails (BEFORE INSERT ON Image trigger), cover persistence must roll back
+    //    both the cover Asset row and the cover CAS file (zero orphan image Asset / CAS file) for
+    //    both standalone ingest_asset and import_track.
+    {
+        const std::filesystem::path root3 = std::filesystem::path(temp_dir) / "rollback_image_test3";
+        std::filesystem::remove_all(root3);
+        std::filesystem::create_directories(root3);
+        const std::string db_path3 = (root3 / "lyra.db").string();
+        SqliteDatabaseContext ctx3(db_path3);
+
+        SqliteAlbumRepository album_repo3(ctx3);
+        SqliteArtistRepository artist_repo3(ctx3);
+        SqliteAssetRepository asset_repo3(ctx3);
+        SqliteAudioRepository audio_repo3(ctx3);
+        SqliteTrackRepository track_repo3(ctx3);
+        SqliteImageRepository image_repo3(ctx3);
+        SqliteSourceDataRepository source_data_repo3(ctx3);
+
+        ctx3.get_db().exec("CREATE TRIGGER fail_image_insert BEFORE INSERT ON Image BEGIN SELECT RAISE(ABORT, 'simulated image insert failure'); END;");
+
+        IngestionService svc3(
+            ctx3, asset_repo3, audio_repo3, artist_repo3, album_repo3, track_repo3, root3.string(), &image_repo3, &source_data_repo3);
+
+        // 3a. Standalone ingest_asset: audio succeeds, cover insert fails atomically -> no image Asset, no Image row, only 1 audio CAS file
+        auto ing_res = svc3.ingest_asset(mp3_path);
+        assert(ing_res.has_value());
+        assert(!ing_res->cover_image_hash.has_value());
+
+        auto assets3 = asset_repo3.list(0, 50, std::nullopt);
+        assert(assets3.has_value());
+        assert(assets3->items.size() == 1);
+        assert(assets3->items[0].asset_type == "audio");
+
+        size_t cas_files3 = 0;
+        if (std::filesystem::exists(root3 / "objects")) {
+            for (const auto &entry : std::filesystem::recursive_directory_iterator(root3 / "objects")) {
+                if (entry.is_regular_file()) {
+                    ++cas_files3;
+                }
+            }
+        }
+        assert(cas_files3 == 1);
+
+        // 3b. import_track on same file: track succeeds without cover, still 0 orphan image Assets and still 1 CAS file
+        TrackImportRequest req3;
+        req3.source_path = mp3_path;
+        auto imp_res3 = svc3.import_track(req3);
+        assert(imp_res3.has_value());
+        assert(!imp_res3->cover_image_hash.has_value());
+
+        auto assets3_after = asset_repo3.list(0, 50, std::nullopt);
+        assert(assets3_after.has_value());
+        assert(assets3_after->items.size() == 1);
+        assert(assets3_after->items[0].asset_type == "audio");
+
+        size_t cas_files3_after = 0;
+        if (std::filesystem::exists(root3 / "objects")) {
+            for (const auto &entry : std::filesystem::recursive_directory_iterator(root3 / "objects")) {
+                if (entry.is_regular_file()) {
+                    ++cas_files3_after;
+                }
+            }
+        }
+        assert(cas_files3_after == 1);
+
+        // Verify zero rows exist in Image table as well
+        {
+            SQLite::Statement img_cnt(ctx3.get_db(), "SELECT COUNT(*) FROM Image");
+            assert(img_cnt.executeStep() && img_cnt.getColumn(0).getInt() == 0);
+        }
+
+        std::filesystem::remove_all(root3);
+    }
+
+    // 4. Concurrent ingest_asset race on identical content with extension case difference (.wav vs .WAV):
+    //    must produce exactly 1 Source_Data row and 1 CAS object on disk.
+    {
+        const std::filesystem::path root4 = std::filesystem::path(temp_dir) / "concurrent_ingest_test4";
+        std::filesystem::remove_all(root4);
+        std::filesystem::create_directories(root4);
+        const std::string db_path4 = (root4 / "lyra.db").string();
+        SqliteDatabaseContext ctx4(db_path4);
+
+        SqliteAlbumRepository album_repo4(ctx4);
+        SqliteArtistRepository artist_repo4(ctx4);
+        SqliteAssetRepository asset_repo4(ctx4);
+        SqliteAudioRepository audio_repo4(ctx4);
+        SqliteTrackRepository track_repo4(ctx4);
+        SqliteImageRepository image_repo4(ctx4);
+        SqliteSourceDataRepository source_data_repo4(ctx4);
+
+        const std::string lower_wav = (root4 / "race_song.wav").string();
+        const std::string upper_wav = (root4 / "race_song.WAV").string();
+        write_dummy_wav(lower_wav, 1.0, 44100, 2);
+        std::filesystem::copy_file(lower_wav, upper_wav);
+
+        IngestionService svc4(
+            ctx4, asset_repo4, audio_repo4, artist_repo4, album_repo4, track_repo4, root4.string(), &image_repo4, &source_data_repo4);
+
+        tl::expected<AssetIngestResult, std::string> res_a = tl::unexpected(std::string("uninitialized"));
+        tl::expected<AssetIngestResult, std::string> res_b = tl::unexpected(std::string("uninitialized"));
+        std::thread t1([&]() { res_a = svc4.ingest_asset(lower_wav, "race_a", "note_a"); });
+        std::thread t2([&]() { res_b = svc4.ingest_asset(upper_wav, "race_b", "note_b"); });
+        t1.join();
+        t2.join();
+
+        assert(res_a.has_value() && res_b.has_value());
+        assert(res_a->asset.file_hash == res_b->asset.file_hash);
+
+        auto sd_list = source_data_repo4.list_by_asset(res_a->asset.file_hash);
+        assert(sd_list.has_value() && sd_list->size() == 1);
+
+        size_t cas_files4 = 0;
+        if (std::filesystem::exists(root4 / "objects")) {
+            for (const auto &entry : std::filesystem::recursive_directory_iterator(root4 / "objects")) {
+                if (entry.is_regular_file()) {
+                    ++cas_files4;
+                }
+            }
+        }
+        assert(cas_files4 == 1);
+
+        std::filesystem::remove_all(root4);
+    }
+
+    std::filesystem::remove_all(root);
+    return true;
+}
+
 int main(int argc, char *argv[]) {
     std::string temp_dir = ".";
     if (argc > 1) {
@@ -416,6 +714,8 @@ int main(int argc, char *argv[]) {
         if (!test_import_track_workflow(temp_dir)) success = false;
         if (!test_ingestion_waveform_mode(temp_dir)) success = false;
         if (!test_configuration_service_path_normalization()) success = false;
+        if (!test_probe_track_metadata_readonly_and_cas_flag(temp_dir)) success = false;
+        if (!test_import_rollback_and_null_image_repo_cas_cleanup(temp_dir)) success = false;
     } catch (const std::exception &e) {
         std::cerr << "Exception in IngestionService tests: " << e.what() << std::endl;
         success = false;

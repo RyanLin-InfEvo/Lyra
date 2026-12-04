@@ -694,6 +694,89 @@ bool test_format_from_mime_type_and_lossless() {
     return true;
 }
 
+bool test_extract_cover_thumbnail_and_stream_meta() {
+    std::cout << "Running test_extract_cover_thumbnail_and_stream_meta..." << std::endl;
+
+    auto meta_mp3 = AudioHelper::extract_metadata("test_with_cover.mp3");
+    assert(meta_mp3.has_value());
+    assert(meta_mp3->has_cover_art);
+    assert(meta_mp3->cover_stream_index.has_value());
+    assert(meta_mp3->cover_width.has_value() && *meta_mp3->cover_width == 100);
+    assert(meta_mp3->cover_height.has_value() && *meta_mp3->cover_height == 100);
+    assert(meta_mp3->cover_codec.has_value() && !meta_mp3->cover_codec->empty());
+
+    // Extract downscaled thumbnail (64px) using pre-extracted metadata
+    auto thumb_res = AudioHelper::extract_cover_thumbnail("test_with_cover.mp3", *meta_mp3, 64);
+    if (!thumb_res.has_value()) {
+        std::cerr << "extract_cover_thumbnail failed: " << thumb_res.error() << std::endl;
+        return false;
+    }
+    const auto &bytes = thumb_res.value();
+    assert(bytes.size() >= 3);
+    // Must be valid JPEG magic bytes (\xFF\xD8\xFF)
+    assert(bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF);
+
+    // WAV without cover art must fail cleanly
+    auto no_cover_thumb = AudioHelper::extract_cover_thumbnail("test_44k_stereo.wav", 64);
+    assert(!no_cover_thumb.has_value());
+
+    // Local relative filename starting with '-' and containing ':' must work safely
+    int r_special = std::system(
+        "ffmpeg -y -v error -f lavfi -i sine=frequency=440:duration=0.5 -f wav \"file:-01:special.wav\" > /dev/null 2>&1");
+    assert(r_special == 0);
+    auto meta_special = AudioHelper::extract_metadata("-01:special.wav");
+    assert(meta_special.has_value());
+    assert(meta_special->duration > 0.3);
+    auto pcm_special = AudioHelper::calculate_pcm_hash("-01:special.wav");
+    assert(pcm_special.has_value() && !pcm_special->empty());
+    std::remove("-01:special.wav");
+
+    // Non-file protocol URL must be rejected by protocol whitelist
+    auto url_meta = AudioHelper::extract_metadata("http://127.0.0.1:1/should_not_connect.mp3");
+    assert(!url_meta.has_value());
+
+    // Container with BOTH video stream and attached_pic must prioritize attached_pic in extract_cover_art & extract_cover_thumbnail
+    int r_vid_cover = std::system(
+        "ffmpeg -y -v error -i test_video.mp4 -i cover.jpg -map 0:v -map 0:a -map 1:v "
+        "-c:v copy -c:a copy -disposition:v:1 attached_pic test_video_with_cover.mp4 > /dev/null 2>&1");
+    assert(r_vid_cover == 0);
+    {
+        auto meta_vc = AudioHelper::extract_metadata("test_video_with_cover.mp4");
+        assert(meta_vc.has_value());
+        assert(meta_vc->has_cover_art);
+        assert(meta_vc->video_width.has_value());
+        assert(meta_vc->cover_width.has_value() && *meta_vc->cover_width == 100);
+
+        auto extracted = AudioHelper::extract_cover_art("test_video_with_cover.mp4", *meta_vc);
+        assert(extracted.has_value() && !extracted->empty());
+        // Extracted bytes must match the 100x100 attached_pic (JPEG), NOT a 320x240 video frame!
+        std::ofstream check_out("extracted_vc_cover.jpg", std::ios::binary);
+        check_out.write(reinterpret_cast<const char *>(extracted->data()), static_cast<std::streamsize>(extracted->size()));
+        check_out.close();
+        auto check_meta = AudioHelper::extract_metadata("extracted_vc_cover.jpg");
+        assert(check_meta.has_value());
+        assert(check_meta->video_width.has_value() && *check_meta->video_width == 100);
+        assert(check_meta->video_height.has_value() && *check_meta->video_height == 100);
+
+        // extract_cover_thumbnail must also select the square attached_pic (64x64), not 320x240 video
+        auto thumb_vc = AudioHelper::extract_cover_thumbnail("test_video_with_cover.mp4", *meta_vc, 64);
+        assert(thumb_vc.has_value() && !thumb_vc->empty());
+        std::ofstream thumb_out("extracted_vc_thumb.jpg", std::ios::binary);
+        thumb_out.write(reinterpret_cast<const char *>(thumb_vc->data()), static_cast<std::streamsize>(thumb_vc->size()));
+        thumb_out.close();
+        auto thumb_meta = AudioHelper::extract_metadata("extracted_vc_thumb.jpg");
+        assert(thumb_meta.has_value());
+        assert(thumb_meta->video_width.has_value() && *thumb_meta->video_width == 64);
+        assert(thumb_meta->video_height.has_value() && *thumb_meta->video_height == 64);
+
+        std::remove("extracted_vc_thumb.jpg");
+        std::remove("extracted_vc_cover.jpg");
+        std::remove("test_video_with_cover.mp4");
+    }
+
+    return true;
+}
+
 int main() {
     setup_fixtures();
 
@@ -707,6 +790,7 @@ int main() {
         if (!test_extract_cover_art_to_file_invalid_path()) success = false;
         if (!test_extract_video_thumbnail()) success = false;
         if (!test_extract_cover_art_from_wav_failure()) success = false;
+        if (!test_extract_cover_thumbnail_and_stream_meta()) success = false;
         if (!test_evaluate_quality()) success = false;
         if (!test_evaluate_asset_quality()) success = false;
         if (!test_matches_format()) success = false;

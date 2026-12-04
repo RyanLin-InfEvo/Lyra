@@ -29,7 +29,13 @@ struct MediaMetadata {
     double duration = 0.0;
     int sample_rate = 0;
     int channels = 0;
+    std::optional<std::string> format_name;
+    std::optional<std::string> audio_codec;
     bool has_cover_art = false;
+    std::optional<int> cover_stream_index;
+    std::optional<int> cover_width;
+    std::optional<int> cover_height;
+    std::optional<std::string> cover_codec;
     std::optional<int> video_width;
     std::optional<int> video_height;
     std::optional<std::string> video_codec;
@@ -53,6 +59,16 @@ class AudioHelper {
     static tl::expected<std::string, std::string> calculate_pcm_hash(const std::string &filepath);
     static tl::expected<MediaMetadata, std::string> extract_metadata(const std::string &filepath);
     static tl::expected<std::vector<uint8_t>, std::string> extract_cover_art(const std::string &filepath);
+    static tl::expected<std::vector<uint8_t>, std::string> extract_cover_art(
+        const std::string &filepath,
+        const MediaMetadata &meta);
+    static tl::expected<std::vector<uint8_t>, std::string> extract_cover_thumbnail(
+        const std::string &filepath,
+        const MediaMetadata &meta,
+        int max_dimension = 128);
+    static tl::expected<std::vector<uint8_t>, std::string> extract_cover_thumbnail(
+        const std::string &filepath,
+        int max_dimension = 128);
     static tl::expected<void, std::string> extract_cover_art_to_file(const std::string &filepath, const std::string &output_image_path);
     static AudioQualityInfo evaluate_quality(const Audio &audio);
     static AudioQualityInfo evaluate_quality(const Audio &audio, const Asset &asset);

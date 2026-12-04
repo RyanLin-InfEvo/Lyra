@@ -244,6 +244,7 @@ void Router::init_handlers() {
     m_handlers["UpdateTrack"] = [this](const json &p) { return handleUpdateTrack(p); };
     m_handlers["GetTrack"] = [this](const json &p) { return handleGetTrack(p); };
     m_handlers["ListTracks"] = [this](const json &p) { return handleListTracks(p); };
+    m_handlers["ProbeTrackMetadata"] = [this](const json &p) { return handleProbeTrackMetadata(p); };
     m_handlers["ImportTrack"] = [this](const json &p) { return handleImportTrack(p); };
 
     // Album
@@ -698,11 +699,94 @@ json Router::handleListTracks(const json &params) {
 }
 
 /**
+ * @brief Handles 'ProbeTrackMetadata' to inspect embedded audio tags, acoustic specs, CAS dedup status,
+ *        and optional cover thumbnail without mutating the database or CAS storage.
+ */
+json Router::handleProbeTrackMetadata(const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"source_path", Type::String, true, StringFormat::SingleLineText},
+                     {"include_cover_thumbnail", Type::Boolean, false},
+                     {.key = "cover_thumbnail_max_dim",
+                      .expected_type = Type::Integer,
+                      .is_required = false,
+                      .min_int = 32,
+                      .max_int = 512}});
+        err) {
+        return *err;
+    }
+
+    if (params.contains("include_cover_thumbnail") && params["include_cover_thumbnail"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'include_cover_thumbnail' must be a boolean, not null."});
+    }
+    if (params.contains("cover_thumbnail_max_dim") && params["cover_thumbnail_max_dim"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'cover_thumbnail_max_dim' must be an integer, not null."});
+    }
+
+    TrackProbeRequest req;
+    req.source_path = params["source_path"].get<std::string>();
+    req.include_cover_thumbnail = JsonHelper::get_safe<bool>(params, "include_cover_thumbnail", false);
+    req.cover_thumbnail_max_dim = JsonHelper::get_safe<int>(params, "cover_thumbnail_max_dim", 128);
+
+    auto res = m_ingestion_service->probe_track_metadata(req);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+
+    const auto &val = res.value();
+    json response_data;
+    response_data["source_path"] = val.source_path;
+    response_data["file_name"] = val.file_name;
+    response_data["fallback_title"] = val.fallback_title;
+    response_data["file_size"] = val.file_size;
+    response_data["file_hash"] = val.file_hash;
+    response_data["already_in_cas"] = val.already_in_cas;
+
+    response_data["duration"] = val.duration;
+    response_data["sample_rate"] = val.sample_rate;
+    response_data["channels"] = val.channels;
+    response_data["format"] = val.format;
+
+    response_data["title"] = val.title.has_value() ? json(*val.title) : json(nullptr);
+    response_data["artist"] = val.artist.has_value() ? json(*val.artist) : json(nullptr);
+    response_data["album"] = val.album.has_value() ? json(*val.album) : json(nullptr);
+    response_data["date"] = val.date.has_value() ? json(*val.date) : json(nullptr);
+    response_data["recording_year"] = val.recording_year.has_value() ? json(*val.recording_year) : json(nullptr);
+    response_data["recording_month"] = val.recording_month.has_value() ? json(*val.recording_month) : json(nullptr);
+    response_data["recording_day"] = val.recording_day.has_value() ? json(*val.recording_day) : json(nullptr);
+    response_data["track_number"] = val.track_number.has_value() ? json(*val.track_number) : json(nullptr);
+    response_data["parsed_track_position"] =
+        val.parsed_track_position.has_value() ? json(*val.parsed_track_position) : json(nullptr);
+
+    response_data["has_cover_art"] = val.has_cover_art;
+    response_data["cover_width"] = val.cover_width.has_value() ? json(*val.cover_width) : json(nullptr);
+    response_data["cover_height"] = val.cover_height.has_value() ? json(*val.cover_height) : json(nullptr);
+    response_data["cover_codec"] = val.cover_codec.has_value() ? json(*val.cover_codec) : json(nullptr);
+    response_data["cover_thumbnail_base64"] =
+        val.cover_thumbnail_base64.has_value() ? json(*val.cover_thumbnail_base64) : json(nullptr);
+    response_data["cover_thumbnail_mime"] =
+        val.cover_thumbnail_mime.has_value() ? json(*val.cover_thumbnail_mime) : json(nullptr);
+
+    json lyrics_json = json::array();
+    for (const auto &lyr : val.embedded_lyrics) {
+        lyrics_json.push_back({
+            {"language", lyr.language},
+            {"format", lyr.format},
+            {"line_count", lyr.line_count},
+            {"preview", lyr.preview},
+        });
+    }
+    response_data["embedded_lyrics"] = std::move(lyrics_json);
+
+    return ApiResponse::success(response_data);
+}
+
+/**
  * @brief Handles 'ImportTrack' to ingest an audio file into CAS and create Track/Artist/Album metadata.
  *
  * UI Usage Notes:
- * - Pre-import toggle: Pass `"import_embedded_lyrics": true|false` (defaults to `true`) to match the UI
- *   import dialog checkbox for whether embedded audio tag lyrics should be imported automatically.
+ * - Pre-import toggles: Pass optional boolean flags (`import_embedded_title`, `import_embedded_artist`,
+ *   `import_embedded_album`, `import_embedded_date`, `import_embedded_cover`, `import_embedded_lyrics`,
+ *   all defaulting to `true`) to match the UI preview table checkboxes for which embedded tags to import.
  * - Sibling `.lrc` sidecar files on disk are intentionally NOT scanned by Core; UI should handle sidecar
  *   discovery/encoding conversion and call `text.save` after user confirmation.
  * - Post-import undo: `data.imported_texts` lists every `Text` metadata record auto-attached during import
@@ -713,13 +797,38 @@ json Router::handleImportTrack(const json &params) {
             params, {{"source_path", Type::String, true, StringFormat::SingleLineText},
                      {.key = "source_type", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::SingleLineText, .allow_empty = true},
                      {.key = "note", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::MultilineText, .allow_empty = true},
+                     {"import_embedded_title", Type::Boolean, false},
+                     {"import_embedded_artist", Type::Boolean, false},
+                     {"import_embedded_album", Type::Boolean, false},
+                     {"import_embedded_date", Type::Boolean, false},
+                     {"import_embedded_cover", Type::Boolean, false},
                      {"import_embedded_lyrics", Type::Boolean, false}});
         err) return *err;
+
+    static constexpr const char *kImportBoolKeys[] = {
+        "import_embedded_title",
+        "import_embedded_artist",
+        "import_embedded_album",
+        "import_embedded_date",
+        "import_embedded_cover",
+        "import_embedded_lyrics",
+    };
+    for (const char *key : kImportBoolKeys) {
+        if (params.contains(key) && params[key].is_null()) {
+            return ApiResponse::error(
+                {ErrorType::InvalidValue, std::string("Value of key '") + key + "' must be a boolean, not null."});
+        }
+    }
 
     TrackImportRequest req;
     req.source_path = params["source_path"].get<std::string>();
     req.source_type = JsonHelper::get_safe<std::string>(params, "source_type", "");
     req.note = JsonHelper::get_safe<std::string>(params, "note", "");
+    req.import_embedded_title = JsonHelper::get_safe<bool>(params, "import_embedded_title", true);
+    req.import_embedded_artist = JsonHelper::get_safe<bool>(params, "import_embedded_artist", true);
+    req.import_embedded_album = JsonHelper::get_safe<bool>(params, "import_embedded_album", true);
+    req.import_embedded_date = JsonHelper::get_safe<bool>(params, "import_embedded_date", true);
+    req.import_embedded_cover = JsonHelper::get_safe<bool>(params, "import_embedded_cover", true);
     req.import_embedded_lyrics = JsonHelper::get_safe<bool>(params, "import_embedded_lyrics", true);
 
     auto res = m_ingestion_service->import_track(req);

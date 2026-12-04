@@ -690,7 +690,12 @@ class TestJsonValidator(BaseLyraTestCase):
         self.assertValidationError(
             self.dispatch("ImportTrack", {"source_path": overlong_path}),
             expected_type="InvalidValue",
-            expected_message_content="Failed to extract metadata",
+            expected_message_content="Source path does not exist or is not a regular file",
+        )
+        self.assertValidationError(
+            self.dispatch("ProbeTrackMetadata", {"source_path": overlong_path}),
+            expected_type="InvalidValue",
+            expected_message_content="Source path does not exist or is not a regular file",
         )
 
 

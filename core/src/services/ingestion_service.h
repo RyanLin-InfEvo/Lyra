@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -20,8 +21,13 @@
 #include "../models/audio.h"
 #include "../models/text.h"
 #include "../models/track.h"
+#include "../utils/make_error.h"
 
 namespace lyra {
+
+namespace utils {
+struct MediaMetadata;
+}
 
 class IDatabaseContext;
 class IAssetRepository;
@@ -41,10 +47,61 @@ struct AssetIngestResult {
     std::optional<std::string> cover_file_hash = std::nullopt;
 };
 
+struct TrackProbeRequest {
+    std::string source_path;
+    bool include_cover_thumbnail = false;
+    int cover_thumbnail_max_dim = 128;
+};
+
+struct ProbedLyricsSummary {
+    std::string language;
+    std::string format;
+    int line_count = 0;
+    std::string preview;
+};
+
+struct TrackProbeResult {
+    std::string source_path;
+    std::string file_name;
+    std::string fallback_title;
+    uint64_t file_size = 0;
+    std::string file_hash;
+    bool already_in_cas = false;
+
+    double duration = 0.0;
+    int sample_rate = 0;
+    int channels = 0;
+    std::string format;
+
+    std::optional<std::string> title = std::nullopt;
+    std::optional<std::string> artist = std::nullopt;
+    std::optional<std::string> album = std::nullopt;
+    std::optional<std::string> date = std::nullopt;
+    std::optional<uint16_t> recording_year = std::nullopt;
+    std::optional<uint8_t> recording_month = std::nullopt;
+    std::optional<uint8_t> recording_day = std::nullopt;
+    std::optional<std::string> track_number = std::nullopt;
+    std::optional<int> parsed_track_position = std::nullopt;
+
+    bool has_cover_art = false;
+    std::optional<int> cover_width = std::nullopt;
+    std::optional<int> cover_height = std::nullopt;
+    std::optional<std::string> cover_codec = std::nullopt;
+    std::optional<std::string> cover_thumbnail_base64 = std::nullopt;
+    std::optional<std::string> cover_thumbnail_mime = std::nullopt;
+
+    std::vector<ProbedLyricsSummary> embedded_lyrics;
+};
+
 struct TrackImportRequest {
     std::string source_path;
     std::string source_type = "";
     std::string note = "";
+    bool import_embedded_title = true;
+    bool import_embedded_artist = true;
+    bool import_embedded_album = true;
+    bool import_embedded_date = true;
+    bool import_embedded_cover = true;
     bool import_embedded_lyrics = true;
 };
 
@@ -73,6 +130,7 @@ class IngestionService {
         TextService *text_service = nullptr,
         const ConfigurationService *config_service = nullptr);
 
+    tl::expected<TrackProbeResult, Error> probe_track_metadata(const TrackProbeRequest &request);
     tl::expected<AssetIngestResult, std::string> ingest_asset(
         const std::string &source_path,
         const std::string &source_type = "",
@@ -85,7 +143,16 @@ class IngestionService {
         const std::string &source_type,
         const std::string &note,
         bool precompute_waveform,
-        std::filesystem::path *out_audio_path = nullptr);
+        bool extract_cover_art = true,
+        const utils::MediaMetadata *pre_extracted_meta = nullptr,
+        std::filesystem::path *out_audio_path = nullptr,
+        std::vector<std::filesystem::path> *out_created_cas_files = nullptr);
+
+    std::optional<std::string> extract_and_store_cover_art(
+        const std::filesystem::path &audio_path,
+        const std::string &fallback_source_path,
+        const utils::MediaMetadata &meta,
+        std::vector<std::filesystem::path> *out_created_cas_files = nullptr);
 
     void precompute_waveform_if_needed(
         const std::string &pcm_hash,
