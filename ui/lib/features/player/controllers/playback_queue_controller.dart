@@ -66,6 +66,7 @@ class PlaybackQueueController extends ChangeNotifier {
   StreamSubscription<Map<String, dynamic>>? _eventSubscription;
   String _backendState = 'STOPPED';
   int _playSequence = 0;
+  int _transportGeneration = 0;
   bool _isPlayDispatchInFlight = false;
   String? _lastQueuedNextKey;
   bool _isDisposed = false;
@@ -255,6 +256,7 @@ class PlaybackQueueController extends ChangeNotifier {
   /// Pauses audio playback and stops the progress timer.
   void pause() {
     if (!_isPlaying) return;
+    _invalidateInFlightPlay();
     _isPlaying = false;
     _stopPlaybackTimer();
     _stopPositionPollTimer();
@@ -268,6 +270,7 @@ class PlaybackQueueController extends ChangeNotifier {
   /// Resumes playback if a track is selected.
   void resume() {
     if (_isPlaying || currentTrack == null) return;
+    _transportGeneration++;
     _isPlaying = true;
     if (_bridge != null) {
       if (_backendState == 'PAUSED') {
@@ -285,6 +288,7 @@ class PlaybackQueueController extends ChangeNotifier {
 
   /// Stops playback and resets transport position to zero.
   void stop() {
+    _invalidateInFlightPlay();
     _isPlaying = false;
     _stopPlaybackTimer();
     _stopPositionPollTimer();
@@ -441,6 +445,7 @@ class PlaybackQueueController extends ChangeNotifier {
     } else if (trackDuration > Duration.zero && target > trackDuration) {
       target = trackDuration;
     }
+    _transportGeneration++;
     _positionNotifier.value = target;
     if (_bridge != null && _backendState != 'STOPPED') {
       _fireAndForget('audio.seek', {
@@ -575,6 +580,7 @@ class PlaybackQueueController extends ChangeNotifier {
     if (index == _currentIndex) {
       _queue.removeAt(index);
       if (_queue.isEmpty) {
+        _invalidateInFlightPlay();
         _currentIndex = -1;
         _isPlaying = false;
         _stopPlaybackTimer();
@@ -594,7 +600,9 @@ class PlaybackQueueController extends ChangeNotifier {
         _positionNotifier.value = Duration.zero;
         if (_bridge != null && _isPlaying && currentTrack != null) {
           _dispatchPlay(currentTrack!);
+          _startPositionPollTimer();
         } else {
+          _invalidateInFlightPlay();
           _syncQueueNext();
         }
       }
@@ -675,6 +683,7 @@ class PlaybackQueueController extends ChangeNotifier {
 
   /// Clears the queue and resets all playback state.
   void clearQueue() {
+    _invalidateInFlightPlay();
     _queue.clear();
     _queueItemIds.clear();
     _currentIndex = -1;
@@ -779,8 +788,15 @@ class PlaybackQueueController extends ChangeNotifier {
     return status == 'error' || (code is int && (code < 200 || code >= 300));
   }
 
+  void _invalidateInFlightPlay() {
+    _playSequence++;
+    _isPlayDispatchInFlight = false;
+    _transportGeneration++;
+  }
+
   void _revertFailedPlay() {
     _isPlayDispatchInFlight = false;
+    _transportGeneration++;
     _isPlaying = false;
     _backendState = 'STOPPED';
     _lastQueuedNextKey = null;
@@ -797,6 +813,7 @@ class PlaybackQueueController extends ChangeNotifier {
     _backendState = 'PLAYING';
     _isPlayDispatchInFlight = true;
     _lastQueuedNextKey = null;
+    _transportGeneration++;
     final seq = ++_playSequence;
 
     bridge
@@ -808,21 +825,14 @@ class PlaybackQueueController extends ChangeNotifier {
             return;
           }
           _isPlayDispatchInFlight = false;
+          _transportGeneration++;
           final data = response['data'];
           if (data is Map) {
             final map = Map<String, dynamic>.from(data);
             _syncPositionFromPayload(map);
             final state = map['state']?.toString().toUpperCase();
             if (state != null && state.isNotEmpty) {
-              _backendState = state;
-              final nowPlaying = state == 'PLAYING';
-              if (_isPlaying != nowPlaying) {
-                _isPlaying = nowPlaying;
-                if (!_isPlaying) {
-                  _stopPositionPollTimer();
-                }
-                notifyListeners();
-              }
+              _applyBackendPlayingState(state);
             }
           }
           if (_isPlaying) {
@@ -928,24 +938,21 @@ class PlaybackQueueController extends ChangeNotifier {
 
     switch (eventName) {
       case 'audio_state_changed':
+        if (currentTrack == null) break;
         final state = data['state']?.toString().toUpperCase();
         if (state != null && state.isNotEmpty) {
-          _backendState = state;
-          final nowPlaying = state == 'PLAYING';
+          if (_isPlayDispatchInFlight && state == 'STOPPED') {
+            break;
+          }
+          _transportGeneration++;
           _syncPositionFromPayload(data);
-          if (nowPlaying) {
-            _startPositionPollTimer();
-          } else {
-            _stopPositionPollTimer();
-          }
-          if (_isPlaying != nowPlaying) {
-            _isPlaying = nowPlaying;
-            notifyListeners();
-          }
+          _applyBackendPlayingState(state);
         }
         break;
 
       case 'audio_seek':
+        if (currentTrack == null) break;
+        _transportGeneration++;
         _syncPositionFromPayload(data);
         break;
 
@@ -957,7 +964,7 @@ class PlaybackQueueController extends ChangeNotifier {
         break;
 
       case 'audio_track_changed':
-        if (_isPlayDispatchInFlight) break;
+        if (_isPlayDispatchInFlight || currentTrack == null) break;
         final nextIdx = _computeNextIndex();
         if (nextIdx != null && nextIdx >= 0 && nextIdx < _queue.length) {
           if (_repeatMode != RepeatMode.one &&
@@ -971,6 +978,7 @@ class PlaybackQueueController extends ChangeNotifier {
           }
           _currentIndex = nextIdx;
         }
+        _transportGeneration++;
         _backendState = 'PLAYING';
         _isPlaying = true;
         _positionNotifier.value = Duration.zero;
@@ -982,10 +990,12 @@ class PlaybackQueueController extends ChangeNotifier {
         break;
 
       case 'audio_ended':
+        if (_isPlayDispatchInFlight) break;
         final nextIdx = _computeNextIndex();
         if (nextIdx != null && nextIdx >= 0 && nextIdx < _queue.length) {
           next();
         } else {
+          _invalidateInFlightPlay();
           _isPlaying = false;
           _backendState = 'STOPPED';
           _stopPositionPollTimer();
@@ -996,6 +1006,7 @@ class PlaybackQueueController extends ChangeNotifier {
         break;
 
       case 'audio_device_unavailable':
+        _invalidateInFlightPlay();
         _isPlaying = false;
         _backendState = 'STOPPED';
         _stopPositionPollTimer();
@@ -1009,15 +1020,35 @@ class PlaybackQueueController extends ChangeNotifier {
     }
   }
 
+  void _applyBackendPlayingState(String state) {
+    _backendState = state;
+    final nowPlaying = state == 'PLAYING' && currentTrack != null;
+    final playingChanged = _isPlaying != nowPlaying;
+    _isPlaying = nowPlaying;
+    if (_isPlaying) {
+      _startPositionPollTimer();
+    } else {
+      _stopPositionPollTimer();
+    }
+    if (playingChanged) {
+      notifyListeners();
+    }
+  }
+
   void _startPositionPollTimer() {
-    _stopPositionPollTimer();
     if (_bridge == null ||
         !autoStartTimer ||
         _isDisposed ||
         !_isPlaying ||
+        currentTrack == null ||
         timerInterval <= Duration.zero) {
+      _stopPositionPollTimer();
       return;
     }
+    if (_positionPollTimer?.isActive ?? false) {
+      return;
+    }
+    _stopPositionPollTimer();
     _positionPollTimer = Timer.periodic(timerInterval, (_) {
       _pollAudioState();
     });
@@ -1030,14 +1061,19 @@ class PlaybackQueueController extends ChangeNotifier {
 
   void _pollAudioState() {
     final bridge = _bridge;
-    if (bridge == null || _isDisposed || !_isPlaying || _isPollingState) {
+    if (bridge == null ||
+        _isDisposed ||
+        !_isPlaying ||
+        _isPollingState ||
+        _isPlayDispatchInFlight) {
       return;
     }
     _isPollingState = true;
+    final gen = _transportGeneration;
     bridge
         .executeCommand('audio.get_state')
         .then((response) {
-          if (_isDisposed) return;
+          if (_isDisposed || gen != _transportGeneration) return;
           final data = response['data'];
           if (data is Map) {
             final map = Map<String, dynamic>.from(data);
@@ -1045,15 +1081,7 @@ class PlaybackQueueController extends ChangeNotifier {
             if (!_isPlayDispatchInFlight) {
               final state = map['state']?.toString().toUpperCase();
               if (state != null && state.isNotEmpty) {
-                _backendState = state;
-                final nowPlaying = state == 'PLAYING';
-                if (_isPlaying != nowPlaying) {
-                  _isPlaying = nowPlaying;
-                  if (!_isPlaying) {
-                    _stopPositionPollTimer();
-                  }
-                  notifyListeners();
-                }
+                _applyBackendPlayingState(state);
               }
             }
           }

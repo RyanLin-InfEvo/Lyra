@@ -245,6 +245,528 @@ void main() {
         expect(controller.isPlaying, isFalse);
       },
     );
+
+    test(
+      'restarts position polling after STOPPED -> PLAYING audio_state_changed sequence',
+      () async {
+        var pollCount = 0;
+        bridge.registerMockHandler('audio.get_state', (_) {
+          pollCount++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': pollCount.toDouble()},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        // Simulate native AudioEngine::play() emitting STOPPED then PLAYING
+        // after the audio.play response has already returned.
+        bridge.emitMockEvent({
+          'event': 'audio_state_changed',
+          'data': {'state': 'STOPPED', 'position': 0.0},
+        });
+        bridge.emitMockEvent({
+          'event': 'audio_state_changed',
+          'data': {'state': 'PLAYING', 'position': 0.0},
+        });
+
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+
+        expect(controller.isPlaying, isTrue);
+        expect(pollCount, greaterThanOrEqualTo(2));
+        expect(
+          controller.positionNotifier.value,
+          greaterThanOrEqualTo(const Duration(seconds: 2)),
+        );
+      },
+    );
+
+    test(
+      'restarts position polling after PAUSED -> PLAYING audio_state_changed sequence',
+      () async {
+        var pollCount = 0;
+        bridge.registerMockHandler('audio.get_state', (_) {
+          pollCount++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'state': 'PLAYING',
+              'position': 10.0 + pollCount.toDouble(),
+            },
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        bridge.emitMockEvent({
+          'event': 'audio_state_changed',
+          'data': {'state': 'PAUSED', 'position': 10.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        final countWhilePaused = pollCount;
+        expect(controller.isPlaying, isFalse);
+
+        // Wait longer than 2x timerInterval (20ms) to verify polling actually stopped while paused.
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(pollCount, equals(countWhilePaused));
+
+        bridge.emitMockEvent({
+          'event': 'audio_state_changed',
+          'data': {'state': 'PLAYING', 'position': 10.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+
+        expect(controller.isPlaying, isTrue);
+        expect(pollCount, greaterThanOrEqualTo(countWhilePaused + 2));
+        expect(
+          controller.positionNotifier.value,
+          greaterThanOrEqualTo(const Duration(seconds: 12)),
+        );
+      },
+    );
+
+    test(
+      'ignores transient STOPPED while audio.play is in flight and preserves concurrent pause',
+      () async {
+        final playCompleter = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler('audio.play', (_) => playCompleter.future);
+
+        var pauseCalls = 0;
+        bridge.registerMockHandler('audio.pause', (_) {
+          pauseCalls++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PAUSED', 'position': 0.0},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+
+        // Transient STOPPED event from AudioEngine::play() -> stop() arrives while audio.play is in flight.
+        bridge.emitMockEvent({
+          'event': 'audio_state_changed',
+          'data': {'state': 'STOPPED', 'position': 0.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        // Must NOT flicker isPlaying to false during in-flight play dispatch.
+        expect(controller.isPlaying, isTrue);
+
+        // Concurrent user pause must not be dropped.
+        controller.pause();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(pauseCalls, equals(1));
+        expect(controller.isPlaying, isFalse);
+
+        // Late audio.play completion must NOT resurrect playback after pause.
+        playCompleter.complete({
+          'code': 200,
+          'status': 'success',
+          'data': {'state': 'PLAYING', 'position': 0.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(controller.isPlaying, isFalse);
+      },
+    );
+
+    test(
+      'discards stale audio.get_state PLAYING response after clearQueue',
+      () async {
+        final firstPollCompleter = Completer<Map<String, dynamic>>();
+        final stopCompleter = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler('audio.stop', (_) => stopCompleter.future);
+        var pollCount = 0;
+        bridge.registerMockHandler('audio.get_state', (_) {
+          pollCount++;
+          if (pollCount == 1) {
+            return firstPollCompleter.future;
+          }
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': 99.0},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        // Wait for the first poll to be dispatched and held in flight.
+        await Future<void>.delayed(const Duration(milliseconds: 35));
+        expect(pollCount, equals(1));
+
+        controller.clearQueue();
+        expect(controller.isPlaying, isFalse);
+        expect(controller.currentTrack, isNull);
+        expect(controller.positionNotifier.value, equals(Duration.zero));
+
+        // Stale poll resolves after clearQueue() before audio.stop completes.
+        firstPollCompleter.complete({
+          'code': 200,
+          'status': 'success',
+          'data': {'state': 'PLAYING', 'position': 42.5},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+
+        expect(controller.isPlaying, isFalse);
+        expect(controller.currentTrack, isNull);
+        expect(controller.positionNotifier.value, equals(Duration.zero));
+        expect(pollCount, equals(1));
+      },
+    );
+
+    test(
+      'discards stale audio.play response after clearQueue without restarting polling',
+      () async {
+        final playCompleter = Completer<Map<String, dynamic>>();
+        final stopCompleter = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler('audio.play', (_) => playCompleter.future);
+        bridge.registerMockHandler('audio.stop', (_) => stopCompleter.future);
+
+        var pollCount = 0;
+        bridge.registerMockHandler('audio.get_state', (_) {
+          pollCount++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': pollCount.toDouble()},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        controller.clearQueue();
+        final pollsAfterClear = pollCount;
+
+        playCompleter.complete({
+          'code': 200,
+          'status': 'success',
+          'data': {'state': 'PLAYING', 'position': 5.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+
+        expect(controller.isPlaying, isFalse);
+        expect(controller.currentTrack, isNull);
+        expect(controller.positionNotifier.value, equals(Duration.zero));
+        expect(pollCount, equals(pollsAfterClear));
+      },
+    );
+
+    test(
+      'continues position polling when removing the currently playing track from queue',
+      () async {
+        var pollCount = 0;
+        bridge.registerMockHandler('audio.get_state', (_) {
+          pollCount++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': pollCount.toDouble()},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final pollsBeforeRemove = pollCount;
+        controller.removeFromQueue(0);
+
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+
+        expect(controller.isPlaying, isTrue);
+        expect(controller.currentTrack?.id, equals(tracks[1].id));
+        expect(pollCount, greaterThanOrEqualTo(pollsBeforeRemove + 2));
+      },
+    );
+
+    test(
+      'does not dispatch audio.get_state while audio.play is in flight',
+      () async {
+        final playCompleter = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler('audio.play', (_) => playCompleter.future);
+
+        var pollCount = 0;
+        bridge.registerMockHandler('audio.get_state', (_) {
+          pollCount++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'STOPPED', 'position': 77.0},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        // Wait across multiple poll intervals while audio.play is still in flight.
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+
+        expect(pollCount, equals(0));
+        expect(controller.positionNotifier.value, equals(Duration.zero));
+        expect(controller.isPlaying, isTrue);
+
+        // Now complete audio.play and switch audio.get_state to PLAYING.
+        bridge.registerMockHandler('audio.get_state', (_) {
+          pollCount++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': pollCount.toDouble()},
+          };
+        });
+        playCompleter.complete({
+          'code': 200,
+          'status': 'success',
+          'data': {'state': 'PLAYING', 'position': 0.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+
+        expect(controller.isPlaying, isTrue);
+        expect(pollCount, greaterThanOrEqualTo(2));
+      },
+    );
+
+    test(
+      'discards stale audio.get_state PLAYING response after backend audio_state_changed PAUSED',
+      () async {
+        final firstPollCompleter = Completer<Map<String, dynamic>>();
+        var pollCount = 0;
+        bridge.registerMockHandler('audio.get_state', (_) {
+          pollCount++;
+          if (pollCount == 1) {
+            return firstPollCompleter.future;
+          }
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': 99.0},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 35));
+        expect(pollCount, equals(1));
+
+        // Backend emits PAUSED while the poll is still in flight.
+        bridge.emitMockEvent({
+          'event': 'audio_state_changed',
+          'data': {'state': 'PAUSED', 'position': 10.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(controller.isPlaying, isFalse);
+
+        // Stale PLAYING poll resolves after PAUSED event.
+        firstPollCompleter.complete({
+          'code': 200,
+          'status': 'success',
+          'data': {'state': 'PLAYING', 'position': 9.5},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+
+        expect(controller.isPlaying, isFalse);
+        expect(
+          controller.positionNotifier.value,
+          equals(const Duration(seconds: 10)),
+        );
+        expect(pollCount, equals(1));
+      },
+    );
+
+    test(
+      'ignores delayed audio_state_changed PLAYING when currentTrack is null after clearQueue',
+      () async {
+        final stopCompleter = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler('audio.stop', (_) => stopCompleter.future);
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        controller.clearQueue();
+
+        bridge.emitMockEvent({
+          'event': 'audio_state_changed',
+          'data': {'state': 'PLAYING', 'position': 3.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(controller.isPlaying, isFalse);
+        expect(controller.currentTrack, isNull);
+        expect(controller.positionNotifier.value, equals(Duration.zero));
+      },
+    );
+
+    test(
+      'ignores stale audio_ended event while manual audio.play is in flight',
+      () async {
+        final playCompleter = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler('audio.play', (_) => playCompleter.future);
+        bridge.registerMockHandler('audio.get_state', (_) {
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': 1.0},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          timerInterval: const Duration(milliseconds: 20),
+          autoStartTimer: true,
+        );
+        addTearDown(controller.dispose);
+
+        // Play the last track in a 2-track queue.
+        controller.play(tracks[1], contextQueue: tracks.sublist(0, 2));
+        expect(controller.currentIndex, equals(1));
+
+        // Stale audio_ended from outgoing track arrives while audio.play is in flight.
+        bridge.emitMockEvent({
+          'event': 'audio_ended',
+          'data': {'state': 'STOPPED', 'position': 0.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        expect(controller.isPlaying, isTrue);
+        expect(controller.currentIndex, equals(1));
+
+        playCompleter.complete({
+          'code': 200,
+          'status': 'success',
+          'data': {'state': 'PLAYING', 'position': 0.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(controller.isPlaying, isTrue);
+        expect(controller.currentIndex, equals(1));
+      },
+    );
+
+    test(
+      'ignores delayed audio_track_changed and audio_state_changed PAUSED when currentTrack is null',
+      () async {
+        final stopCompleter = Completer<Map<String, dynamic>>();
+        bridge.registerMockHandler('audio.stop', (_) => stopCompleter.future);
+
+        var playCalls = 0;
+        var resumeCalls = 0;
+        bridge.registerMockHandler('audio.play', (_) {
+          playCalls++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': 0.0},
+          };
+        });
+        bridge.registerMockHandler('audio.resume', (_) {
+          resumeCalls++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': 0.0},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          autoStartTimer: false,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(playCalls, equals(1));
+
+        controller.clearQueue();
+        expect(controller.currentTrack, isNull);
+
+        // Delayed audio_track_changed after clearQueue must not flip isPlaying to true.
+        bridge.emitMockEvent({
+          'event': 'audio_track_changed',
+          'data': {'state': 'PLAYING', 'position': 2.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(controller.isPlaying, isFalse);
+        expect(controller.currentTrack, isNull);
+        expect(controller.positionNotifier.value, equals(Duration.zero));
+
+        // Delayed audio_state_changed PAUSED after clearQueue must not poison _backendState or position.
+        bridge.emitMockEvent({
+          'event': 'audio_state_changed',
+          'data': {'state': 'PAUSED', 'position': 15.0},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(controller.isPlaying, isFalse);
+        expect(controller.positionNotifier.value, equals(Duration.zero));
+
+        // Adding a new track and resuming must dispatch audio.play (not audio.resume).
+        controller.addToQueue(tracks[1]);
+        controller.resume();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(playCalls, equals(2));
+        expect(resumeCalls, equals(0));
+      },
+    );
   });
 
   group('AppShell Volume, Toast & Bidirectional Device Sync Tests', () {
