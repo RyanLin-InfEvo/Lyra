@@ -114,6 +114,18 @@ void update_router_event_callback_locked() {
         g_router->set_event_callback(nullptr);
     }
 }
+// Caller must hold g_router_mutex (unique).
+void clear_callbacks_and_drain_locked() {
+    std::unique_lock<std::mutex> lock(g_callback_mutex);
+    g_callback_slot = EventCallbackSlot{};
+    update_router_event_callback_locked();
+    if (tl_in_borrowed_dispatch == 0 && tl_in_owned_dispatch == 0) {
+        g_callback_cv.wait(lock, [] {
+            return g_active_borrowed_dispatches == 0 &&
+                   g_active_owned_dispatches == 0;
+        });
+    }
+}
 } // namespace
 
 // Lyra core initialization
@@ -131,6 +143,14 @@ int lyra_init(const char *storage_root) {
         }
 
         std::unique_lock<std::shared_mutex> router_lock(g_router_mutex);
+        if (g_router) {
+            // Re-initialization without prior lyra_deinit() (e.g. Flutter Hot
+            // Restart): detach and drain any stale callbacks before destroying
+            // the previous Router/AudioEngine so teardown events cannot invoke
+            // a deleted host callback.
+            clear_callbacks_and_drain_locked();
+            g_router.reset();
+        }
         std::string db_path = std::string(storage_root) + "/lyra.db";
         g_router = std::make_unique<Router>(db_path);
         {
@@ -147,17 +167,7 @@ int lyra_init(const char *storage_root) {
 int lyra_deinit(void) {
     try {
         std::unique_lock<std::shared_mutex> router_lock(g_router_mutex);
-        {
-            std::unique_lock<std::mutex> lock(g_callback_mutex);
-            g_callback_slot = EventCallbackSlot{};
-            update_router_event_callback_locked();
-            if (tl_in_borrowed_dispatch == 0 && tl_in_owned_dispatch == 0) {
-                g_callback_cv.wait(lock, [] {
-                    return g_active_borrowed_dispatches == 0 &&
-                           g_active_owned_dispatches == 0;
-                });
-            }
-        }
+        clear_callbacks_and_drain_locked();
         g_router.reset();
         shutdown_local_audio_context();
         return 0;

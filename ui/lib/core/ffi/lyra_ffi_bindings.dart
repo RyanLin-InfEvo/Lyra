@@ -127,6 +127,9 @@ class LyraFfiBindings {
       for (final name in libNames) {
         paths.add('$exeDir/lib/$name');
         paths.add('$exeDir/$name');
+        // Flutter desktop debug/release bundle lives under
+        // <repo>/ui/build/<platform>/<arch>/<mode>/bundle/
+        paths.add('$exeDir/../../../../../../core/build/$name');
         if (Platform.isMacOS) {
           paths.add('$exeDir/../Frameworks/$name');
         }

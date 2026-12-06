@@ -1,0 +1,31 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Lyra (Linux)",
+            "cwd": "ui",
+            "request": "launch",
+            "type": "dart",
+            "program": "lib/main.dart",
+            "deviceId": "linux",
+            "env": {
+                "LYRA_CORE_LIB_PATH": "${workspaceFolder}/core/build/liblyra_core.so",
+                "GDK_BACKEND": "x11"
+            }
+        },
+        {
+            "name": "Lyra (Linux Mock Mode)",
+            "cwd": "ui",
+            "request": "launch",
+            "type": "dart",
+            "program": "lib/main.dart",
+            "deviceId": "linux",
+            "args": [
+                "--dart-define=LYRA_MOCK=true"
+            ],
+            "env": {
+                "GDK_BACKEND": "x11"
+            }
+        }
+    ]
+}

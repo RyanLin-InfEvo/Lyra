@@ -284,6 +284,57 @@ class TestAudioEngine(BaseLyraTestCase):
             self._owned_c_callback = None
             self._borrowed_c_callback = None
 
+    def test_reinit_clears_stale_callbacks_before_destroying_router(self):
+        """
+        Simulate Flutter Hot Restart: lyra_init() is called again while an
+        existing Router and registered callbacks are still active (without
+        prior lyra_deinit()). Destroying the old Router/AudioEngine must NOT
+        invoke the stale callbacks, nor should the new Router retain them.
+        """
+        borrowed_calls = []
+        owned_calls = []
+
+        def on_borrowed(json_bytes, _user_data):
+            borrowed_calls.append(json_bytes.decode("utf-8") if json_bytes else "")
+
+        def on_owned(json_ptr, _user_data):
+            try:
+                if json_ptr:
+                    owned_calls.append(ctypes.string_at(json_ptr).decode("utf-8"))
+            finally:
+                if json_ptr:
+                    self.lib.lyra_free_string(json_ptr)
+
+        c_borrowed = EVENT_CALLBACK_TYPE(on_borrowed)
+        c_owned = OWNED_EVENT_CALLBACK_TYPE(on_owned)
+        try:
+            self.lib.lyra_register_event_callback(c_borrowed, None)
+            self.lib.lyra_register_owned_event_callback(c_owned, None)
+
+            # Re-initialize without calling lyra_deinit() first (Hot Restart).
+            ret = self.lib.lyra_init(self.test_db_dir.encode("utf-8"))
+            self.assertEqual(ret, 0)
+
+            self.assertEqual(
+                borrowed_calls,
+                [],
+                f"Stale borrowed callback invoked during lyra_init: {borrowed_calls}",
+            )
+            self.assertEqual(
+                owned_calls,
+                [],
+                f"Stale owned callback invoked during lyra_init: {owned_calls}",
+            )
+
+            # Subsequent events must not be delivered to stale callbacks either.
+            res = self.dispatch("audio.set_volume", {"volume": 0.42})
+            self.assertResponseCode(res, 200)
+            self.assertEqual(borrowed_calls, [])
+            self.assertEqual(owned_calls, [])
+        finally:
+            self.lib.lyra_register_owned_event_callback(OWNED_EVENT_CALLBACK_TYPE(), None)
+            self.lib.lyra_register_event_callback(EVENT_CALLBACK_TYPE(), None)
+
     def test_concurrent_owned_callback_unregister_barrier(self):
         """
         Verify unregistering owned_cb waits for in-flight dispatches so zero
