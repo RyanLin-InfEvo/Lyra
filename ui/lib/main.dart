@@ -97,7 +97,7 @@ ShadColorScheme deriveShadColorScheme(
   Brightness brightness,
 ) {
   final isDark = brightness == Brightness.dark;
-  final lower = accentColor.toLowerCase().trim();
+  final tokens = deriveLyraThemeTokens(accentColor, isDark);
 
   if (isDark) {
     const base = ShadZincColorScheme.dark(
@@ -117,119 +117,19 @@ ShadColorScheme deriveShadColorScheme(
       mutedForeground: Color(0xFF8E8E8E),
     );
 
-    switch (lower) {
-      case 'zinc':
-        return base.copyWith(
-          primary: const Color(0xFFEDEDED),
-          primaryForeground: const Color(0xFF101010),
-          ring: const Color(0xFF71717A),
-        );
-      case 'blue':
-        return base.copyWith(
-          primary: const Color(0xFF3B82F6),
-          primaryForeground: const Color(0xFFFFFFFF),
-          ring: const Color(0xFF60A5FA),
-          accent: const Color(0xFF3B82F6).withValues(alpha: 0.2),
-        );
-      case 'emerald':
-        return base.copyWith(
-          primary: const Color(0xFF10B981),
-          primaryForeground: const Color(0xFFFFFFFF),
-          ring: const Color(0xFF34D399),
-          accent: const Color(0xFF10B981).withValues(alpha: 0.2),
-        );
-      case 'violet':
-        return base.copyWith(
-          primary: const Color(0xFF8B5CF6),
-          primaryForeground: const Color(0xFFFFFFFF),
-          ring: const Color(0xFFA78BFA),
-          accent: const Color(0xFF8B5CF6).withValues(alpha: 0.2),
-        );
-      case 'rose':
-        return base.copyWith(
-          primary: const Color(0xFFF43F5E),
-          primaryForeground: const Color(0xFFFFFFFF),
-          ring: const Color(0xFFFB7185),
-          accent: const Color(0xFFF43F5E).withValues(alpha: 0.2),
-        );
-      case 'amber':
-        return base.copyWith(
-          primary: const Color(0xFFF59E0B),
-          primaryForeground: const Color(0xFF101010),
-          ring: const Color(0xFFFBBF24),
-          accent: const Color(0xFFF59E0B).withValues(alpha: 0.2),
-        );
-      case 'slate':
-        return base.copyWith(
-          primary: const Color(0xFF94A3B8),
-          primaryForeground: const Color(0xFF0F172A),
-          ring: const Color(0xFFCBD5E1),
-          accent: const Color(0xFF94A3B8).withValues(alpha: 0.2),
-        );
-    }
-
-    final customColor = parseHexColor(accentColor);
-    if (customColor != null) {
-      final isLight = customColor.computeLuminance() > 0.5;
-      final fg = isLight ? const Color(0xFF0A0A0A) : const Color(0xFFFFFFFF);
-      return base.copyWith(
-        primary: customColor,
-        primaryForeground: fg,
-        ring: customColor,
-        accent: customColor.withValues(alpha: 0.2),
-        accentForeground: const Color(0xFFEDEDED),
-      );
-    }
-
     return base.copyWith(
-      primary: const Color(0xFFFAFAFA),
-      primaryForeground: const Color(0xFF18181B),
-      ring: const Color(0xFF71717A),
+      primary: tokens.primary,
+      primaryForeground: tokens.primaryForeground,
+      ring: tokens.ring,
     );
   }
 
-  switch (lower) {
-    case 'zinc':
-      return const ShadZincColorScheme.light();
-    case 'slate':
-      return const ShadSlateColorScheme.light();
-    case 'blue':
-      return const ShadBlueColorScheme.light();
-    case 'emerald':
-      final base = const ShadGreenColorScheme.light();
-      return base.copyWith(
-        primary: LyraColors.emerald500,
-        ring: LyraColors.emerald500,
-        accent: LyraColors.emerald500.withValues(alpha: 0.12),
-      );
-    case 'violet':
-      return const ShadVioletColorScheme.light();
-    case 'rose':
-      return const ShadRoseColorScheme.light();
-    case 'amber':
-      final base = const ShadYellowColorScheme.light();
-      return base.copyWith(
-        primary: LyraColors.amber500,
-        ring: LyraColors.amber500,
-        accent: LyraColors.amber500.withValues(alpha: 0.12),
-      );
-  }
-
-  final customColor = parseHexColor(accentColor);
-  if (customColor != null) {
-    final base = const ShadZincColorScheme.light();
-    final isDarkColor = customColor.computeLuminance() < 0.5;
-    final fg = isDarkColor ? Colors.white : Colors.black;
-    return base.copyWith(
-      primary: customColor,
-      primaryForeground: fg,
-      ring: customColor,
-      accent: customColor.withValues(alpha: 0.12),
-      accentForeground: Colors.black,
-    );
-  }
-
-  return const ShadZincColorScheme.light();
+  const base = ShadZincColorScheme.light();
+  return base.copyWith(
+    primary: tokens.primary,
+    primaryForeground: tokens.primaryForeground,
+    ring: tokens.ring,
+  );
 }
 
 class _LyraAppState extends State<LyraApp> {
@@ -327,6 +227,11 @@ class _LyraAppState extends State<LyraApp> {
                   ? LyraColors.charcoal700
                   : tokens.secondary.elevate(6, isDark: tokens.isDark),
               foregroundColor: tokens.text,
+            ),
+            outlineButtonTheme: ShadButtonTheme(
+              foregroundColor: tokens.text,
+              hoverForegroundColor: tokens.text,
+              hoverBackgroundColor: tokens.accent,
             ),
             ghostButtonTheme: ShadButtonTheme(
               hoverBackgroundColor: tokens.accent,

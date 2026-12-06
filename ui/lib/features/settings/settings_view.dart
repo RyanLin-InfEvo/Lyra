@@ -76,31 +76,30 @@ int percentToDensityPoints(int pct, WaveformTarget target) {
   return (baseWidth / spacing).round().clamp(10, maxPts);
 }
 
-/// Available accent colors matching Shadcn Zinc design system palette.
+/// Available accent colors calibrated for both light and dark themes.
 class AccentColorOption {
   final String key;
   final String label;
-  final Color color;
 
-  const AccentColorOption({
-    required this.key,
-    required this.label,
-    required this.color,
-  });
+  const AccentColorOption({required this.key, required this.label});
+
+  /// Returns the calibrated swatch preview color for the active theme brightness.
+  Color swatchColor(bool isDark) {
+    if (key == 'zinc') {
+      return isDark ? LyraColors.zinc400 : LyraColors.zinc700;
+    }
+    return deriveLyraThemeTokens(key, isDark).primary;
+  }
 }
 
 const List<AccentColorOption> kAccentColorOptions = [
-  AccentColorOption(key: 'zinc', label: 'Zinc', color: LyraColors.zinc400),
-  AccentColorOption(key: 'slate', label: 'Slate', color: Color(0xFF64748B)),
-  AccentColorOption(key: 'blue', label: 'Blue', color: LyraColors.blue500),
-  AccentColorOption(
-    key: 'emerald',
-    label: 'Emerald',
-    color: LyraColors.emerald500,
-  ),
-  AccentColorOption(key: 'violet', label: 'Violet', color: Color(0xFF8B5CF6)),
-  AccentColorOption(key: 'rose', label: 'Rose', color: Color(0xFFF43F5E)),
-  AccentColorOption(key: 'amber', label: 'Amber', color: LyraColors.amber500),
+  AccentColorOption(key: 'zinc', label: 'Zinc'),
+  AccentColorOption(key: 'slate', label: 'Slate'),
+  AccentColorOption(key: 'blue', label: 'Blue'),
+  AccentColorOption(key: 'emerald', label: 'Emerald'),
+  AccentColorOption(key: 'violet', label: 'Violet'),
+  AccentColorOption(key: 'rose', label: 'Rose'),
+  AccentColorOption(key: 'amber', label: 'Amber'),
 ];
 
 /// Sub-navigation section identifiers.
@@ -3048,7 +3047,7 @@ class _AccentColorCardState extends State<_AccentColorCard> {
                   width: 12.0,
                   height: 12.0,
                   decoration: BoxDecoration(
-                    color: widget.option.color,
+                    color: widget.option.swatchColor(tokens.isDark),
                     shape: BoxShape.circle,
                   ),
                 ),

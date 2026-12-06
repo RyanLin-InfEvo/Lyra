@@ -290,13 +290,9 @@ class _LyraPlayerBarState extends State<LyraPlayerBar> {
                               child: Listener(
                                 behavior: HitTestBehavior.opaque,
                                 onPointerUp: (_) => onExpandNowPlaying?.call(),
-                                child: Container(
+                                child: SizedBox(
                                   width: 42.0,
                                   height: 42.0,
-                                  decoration: BoxDecoration(
-                                    color: tokens.primary,
-                                    borderRadius: LyraRadius.mdRadius,
-                                  ),
                                   child: LyraCoverImage(
                                     entityKey: currentTrack!.id.isNotEmpty
                                         ? 'track:${currentTrack!.id}:${currentTrack!.albumTitle ?? ''}'
@@ -310,11 +306,17 @@ class _LyraPlayerBarState extends State<LyraPlayerBar> {
                                     width: 42.0,
                                     height: 42.0,
                                     borderRadius: LyraRadius.mdRadius,
-                                    fallback: Center(
-                                      child: Icon(
-                                        LucideIcons.music,
-                                        size: 20.0,
-                                        color: tokens.primaryForeground,
+                                    fallback: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: tokens.primary,
+                                        borderRadius: LyraRadius.mdRadius,
+                                      ),
+                                      child: Center(
+                                        child: Icon(
+                                          LucideIcons.music,
+                                          size: 20.0,
+                                          color: tokens.primaryForeground,
+                                        ),
                                       ),
                                     ),
                                   ),

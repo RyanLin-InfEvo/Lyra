@@ -1424,6 +1424,43 @@ void main() {
         expect(find.byIcon(LucideIcons.heart), findsNothing);
       },
     );
+
+    testWidgets('tapping large artwork cover toggles play and pause', (
+      tester,
+    ) async {
+      final controller = PlaybackQueueController(autoStartTimer: false);
+      addTearDown(controller.dispose);
+      controller.play(track1, contextQueue: [track1, track2]);
+
+      await tester.pumpWidget(
+        _buildNowPlayingTest(playbackController: controller),
+      );
+      await tester.pumpAndSettle();
+
+      expect(controller.isPlaying, isTrue);
+      expect(
+        find.descendant(
+          of: find.byType(SongArtworkCard),
+          matching: find.bySemanticsLabel('Pause'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byType(SongArtworkCard));
+      await tester.pumpAndSettle();
+      expect(controller.isPlaying, isFalse);
+      expect(
+        find.descendant(
+          of: find.byType(SongArtworkCard),
+          matching: find.bySemanticsLabel('Play'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byType(SongArtworkCard));
+      await tester.pumpAndSettle();
+      expect(controller.isPlaying, isTrue);
+    });
   });
 
   group('VideoSurfaceCard - Dynamic Aspect Ratios & Theater Viewport', () {

@@ -539,7 +539,7 @@ class _SelectItemTileState<T> extends State<_SelectItemTile<T>> {
         onTap: widget.onTap,
         child: Container(
           color: (_isHovered || isFocused)
-              ? tokens.accent.withValues(alpha: 0.15)
+              ? tokens.accent
               : (isSelected
                     ? tokens.secondary.withValues(alpha: 0.5)
                     : Colors.transparent),

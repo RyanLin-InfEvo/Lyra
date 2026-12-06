@@ -124,7 +124,7 @@ class _WaveformScrubberState extends State<WaveformScrubber>
       curve: Curves.easeOutCubic,
     );
     if (_shouldAnimate) {
-      _animController.repeat(reverse: true);
+      _animController.repeat();
     }
 
     widget.playbackController?.positionNotifier.addListener(_onStateChanged);
@@ -152,7 +152,7 @@ class _WaveformScrubberState extends State<WaveformScrubber>
     if (widget.enableAnimation != oldWidget.enableAnimation ||
         widget.isPlaying != oldWidget.isPlaying) {
       if (_shouldAnimate && !_animController.isAnimating) {
-        _animController.repeat(reverse: true);
+        _animController.repeat();
       } else if (!_shouldAnimate && _animController.isAnimating) {
         _animController.stop();
       }
@@ -713,11 +713,15 @@ class _WaveformPainter extends CustomPainter {
         ..style = PaintingStyle.fill;
 
       final unplayedPaint = Paint()
-        ..color = tokens.border.withValues(alpha: 0.70)
+        ..color = tokens.mutedForeground.withValues(
+          alpha: tokens.isDark ? 0.35 : 0.30,
+        )
         ..style = PaintingStyle.fill;
 
       final hoveredUnplayedPaint = Paint()
-        ..color = tokens.border
+        ..color = tokens.mutedForeground.withValues(
+          alpha: tokens.isDark ? 0.55 : 0.50,
+        )
         ..style = PaintingStyle.fill;
 
       for (int i = 0; i < count; i++) {

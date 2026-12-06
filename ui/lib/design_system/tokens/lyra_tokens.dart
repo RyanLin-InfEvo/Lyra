@@ -418,7 +418,23 @@ Color? parseHexColor(String hex) {
   return null;
 }
 
+/// Picks the highest-contrast foreground color (pure white or charcoal950)
+/// for a given [background] using the WCAG 2.1 relative luminance formula.
+Color bestContrastForeground(Color background) {
+  final bgLum = background.computeLuminance();
+  final whiteContrast = (1.0 + 0.05) / (bgLum + 0.05);
+  final darkLum = LyraColors.charcoal950.computeLuminance();
+  final darkContrast = (bgLum + 0.05) / (darkLum + 0.05);
+  return darkContrast >= whiteContrast
+      ? LyraColors.charcoal950
+      : const Color(0xFFFFFFFF);
+}
+
 /// Derives [LyraThemeTokens] reflecting the specified [accentColor] (preset name or hex code).
+///
+/// Neutral hover surfaces (`accent`, `accentForeground`) are strictly preserved
+/// across all accent presets so only selection, active controls, primary actions,
+/// and focus rings carry the accent hue.
 LyraThemeTokens deriveLyraThemeTokens(String accentColor, bool isDark) {
   final base = isDark ? LyraThemeTokens.dark() : LyraThemeTokens.light();
   final lower = accentColor.toLowerCase().trim();
@@ -430,7 +446,6 @@ LyraThemeTokens deriveLyraThemeTokens(String accentColor, bool isDark) {
           primary: LyraColors.softWhite,
           primaryForeground: LyraColors.charcoal950,
           ring: const Color(0xFF71717A),
-          accent: LyraColors.charcoalHover,
           secondary: LyraColors.charcoal750,
         );
       case 'slate':
@@ -438,127 +453,100 @@ LyraThemeTokens deriveLyraThemeTokens(String accentColor, bool isDark) {
           primary: const Color(0xFF94A3B8),
           primaryForeground: const Color(0xFF0F172A),
           ring: const Color(0xFFCBD5E1),
-          accent: const Color(0xFF94A3B8).withValues(alpha: 0.2),
         );
       case 'blue':
         return base.copyWith(
-          primary: const Color(0xFF3B82F6),
-          primaryForeground: const Color(0xFFFFFFFF),
-          ring: const Color(0xFF60A5FA),
-          accent: const Color(0xFF3B82F6).withValues(alpha: 0.2),
+          primary: const Color(0xFF60A5FA),
+          primaryForeground: LyraColors.charcoal950,
+          ring: const Color(0xFF93C5FD),
         );
       case 'emerald':
         return base.copyWith(
-          primary: const Color(0xFF10B981),
-          primaryForeground: const Color(0xFFFFFFFF),
-          ring: const Color(0xFF34D399),
-          accent: const Color(0xFF10B981).withValues(alpha: 0.2),
+          primary: const Color(0xFF34D399),
+          primaryForeground: LyraColors.charcoal950,
+          ring: const Color(0xFF6EE7B7),
         );
       case 'violet':
         return base.copyWith(
-          primary: const Color(0xFF8B5CF6),
-          primaryForeground: const Color(0xFFFFFFFF),
-          ring: const Color(0xFFA78BFA),
-          accent: const Color(0xFF8B5CF6).withValues(alpha: 0.2),
+          primary: const Color(0xFFA78BFA),
+          primaryForeground: LyraColors.charcoal950,
+          ring: const Color(0xFFC4B5FD),
         );
       case 'rose':
         return base.copyWith(
-          primary: const Color(0xFFF43F5E),
-          primaryForeground: const Color(0xFFFFFFFF),
-          ring: const Color(0xFFFB7185),
-          accent: const Color(0xFFF43F5E).withValues(alpha: 0.2),
+          primary: const Color(0xFFFB7185),
+          primaryForeground: LyraColors.charcoal950,
+          ring: const Color(0xFFFDA4AF),
         );
       case 'amber':
         return base.copyWith(
-          primary: const Color(0xFFF59E0B),
+          primary: const Color(0xFFFBBF24),
           primaryForeground: LyraColors.charcoal950,
-          ring: const Color(0xFFFBBF24),
-          accent: const Color(0xFFF59E0B).withValues(alpha: 0.2),
+          ring: const Color(0xFFFCD34D),
         );
     }
 
     final customColor = parseHexColor(accentColor);
     if (customColor != null) {
-      final luminance = customColor.computeLuminance();
-      final fg = luminance > 0.5
-          ? LyraColors.charcoal950
-          : const Color(0xFFFFFFFF);
       return base.copyWith(
         primary: customColor,
-        primaryForeground: fg,
+        primaryForeground: bestContrastForeground(customColor),
         ring: customColor,
-        accent: customColor.withValues(alpha: 0.2),
       );
     }
 
     return base;
   }
 
-  // Light Mode
+  // Light Mode: calibrated deeper tones that pass WCAG AA (>= 4.5:1)
+  // both on white surfaces and with white foreground labels.
   switch (lower) {
     case 'zinc':
       return base;
     case 'slate':
-      const c = Color(0xFF64748B);
       return base.copyWith(
-        primary: c,
+        primary: const Color(0xFF475569),
         primaryForeground: const Color(0xFFFFFFFF),
-        ring: c,
-        accent: c.withValues(alpha: 0.12),
+        ring: const Color(0xFF64748B),
       );
     case 'blue':
-      const c = LyraColors.blue500;
       return base.copyWith(
-        primary: c,
+        primary: const Color(0xFF2563EB),
         primaryForeground: const Color(0xFFFFFFFF),
-        ring: c,
-        accent: c.withValues(alpha: 0.12),
+        ring: const Color(0xFF3B82F6),
       );
     case 'emerald':
-      const c = LyraColors.emerald500;
       return base.copyWith(
-        primary: c,
+        primary: const Color(0xFF047857),
         primaryForeground: const Color(0xFFFFFFFF),
-        ring: c,
-        accent: c.withValues(alpha: 0.12),
+        ring: const Color(0xFF059669),
       );
     case 'violet':
-      const c = Color(0xFF8B5CF6);
       return base.copyWith(
-        primary: c,
+        primary: const Color(0xFF7C3AED),
         primaryForeground: const Color(0xFFFFFFFF),
-        ring: c,
-        accent: c.withValues(alpha: 0.12),
+        ring: const Color(0xFF8B5CF6),
       );
     case 'rose':
-      const c = Color(0xFFF43F5E);
       return base.copyWith(
-        primary: c,
+        primary: const Color(0xFFE11D48),
         primaryForeground: const Color(0xFFFFFFFF),
-        ring: c,
-        accent: c.withValues(alpha: 0.12),
+        ring: const Color(0xFFF43F5E),
       );
     case 'amber':
-      const c = LyraColors.amber500;
       return base.copyWith(
-        primary: c,
-        primaryForeground: const Color(0xFF000000),
-        ring: c,
-        accent: c.withValues(alpha: 0.12),
+        primary: const Color(0xFFB45309),
+        primaryForeground: const Color(0xFFFFFFFF),
+        ring: const Color(0xFFD97706),
       );
   }
 
   final customColor = parseHexColor(accentColor);
   if (customColor != null) {
-    final luminance = customColor.computeLuminance();
-    final fg = luminance > 0.5
-        ? const Color(0xFF000000)
-        : const Color(0xFFFFFFFF);
     return base.copyWith(
       primary: customColor,
-      primaryForeground: fg,
+      primaryForeground: bestContrastForeground(customColor),
       ring: customColor,
-      accent: customColor.withValues(alpha: 0.12),
     );
   }
 

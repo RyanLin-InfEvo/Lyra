@@ -3476,9 +3476,7 @@ class _AutocompleteItemTileState extends State<_AutocompleteItemTile> {
             horizontal: LyraSpacing.md,
             vertical: LyraSpacing.xs + 2.0,
           ),
-          color: isSelected
-              ? tokens.accent.withValues(alpha: 0.15)
-              : Colors.transparent,
+          color: isSelected ? tokens.accent : Colors.transparent,
           child: Row(
             children: [
               Icon(

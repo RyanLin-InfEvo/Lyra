@@ -35,31 +35,33 @@ class SongArtworkCard extends StatelessWidget {
     final activeTrack = track;
     final service = musicService;
 
+    final canToggle = playbackController != null && activeTrack != null;
+
     return RepaintBoundary(
       child: LayoutBuilder(
         builder: (context, constraints) {
           final artSize =
               min(constraints.maxWidth, constraints.maxHeight) * 0.8;
 
-          return Center(
-            child: Container(
-              width: artSize,
-              height: artSize,
-              decoration: BoxDecoration(
+          final card = Container(
+            width: artSize,
+            height: artSize,
+            decoration: BoxDecoration(
+              borderRadius: LyraRadius.xlRadius,
+              border: Border.all(color: tokens.border, width: 1.0),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x33000000),
+                  blurRadius: 24.0,
+                  offset: Offset(0, 10.0),
+                  spreadRadius: -2.0,
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: LyraRadius.xlRadius,
+              child: ColoredBox(
                 color: tokens.secondary,
-                borderRadius: LyraRadius.xlRadius,
-                border: Border.all(color: tokens.border, width: 1.0),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x33000000),
-                    blurRadius: 24.0,
-                    offset: Offset(0, 10.0),
-                    spreadRadius: -2.0,
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: LyraRadius.xlRadius,
                 child: LyraCoverImage(
                   entityKey: activeTrack != null && activeTrack.id.isNotEmpty
                       ? 'track:${activeTrack.id}:${activeTrack.albumTitle ?? ''}'
@@ -81,6 +83,31 @@ class SongArtworkCard extends StatelessWidget {
                   ),
                 ),
               ),
+            ),
+          );
+
+          if (!canToggle) {
+            return Center(child: card);
+          }
+
+          return Center(
+            child: ListenableBuilder(
+              listenable: playbackController!,
+              builder: (context, child) {
+                return Semantics(
+                  button: true,
+                  label: playbackController!.isPlaying ? 'Pause' : 'Play',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: playbackController!.togglePlay,
+                      child: child,
+                    ),
+                  ),
+                );
+              },
+              child: card,
             ),
           );
         },

@@ -263,16 +263,22 @@ class TrackCoverThumbnail extends StatelessWidget {
         tokens ??
         LyraDesignSystemScope.maybeOf(context)?.tokens ??
         LyraThemeTokens.dark();
-    final fallback = Center(
-      child: Icon(
-        LucideIcons.music,
-        size: math.max(12.0, size * 0.42),
-        color: isActive ? effectiveTokens.primary : effectiveTokens.textMuted,
-      ),
-    );
     final innerSize = math.max(0.0, size - 2.0);
     final innerRadius = BorderRadius.circular(
       math.max(0.0, borderRadius - 1.0),
+    );
+    final fallback = DecoratedBox(
+      decoration: BoxDecoration(
+        color: effectiveTokens.secondary,
+        borderRadius: innerRadius,
+      ),
+      child: Center(
+        child: Icon(
+          LucideIcons.music,
+          size: math.max(12.0, size * 0.42),
+          color: isActive ? effectiveTokens.primary : effectiveTokens.textMuted,
+        ),
+      ),
     );
     final content = (musicService != null && track.id.isNotEmpty)
         ? LyraCoverImage(
@@ -290,12 +296,13 @@ class TrackCoverThumbnail extends StatelessWidget {
       height: size,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: effectiveTokens.secondary,
           borderRadius: BorderRadius.circular(borderRadius),
           border: Border.all(
             color: isActive
                 ? effectiveTokens.primary.withValues(alpha: 0.45)
-                : effectiveTokens.border.withValues(alpha: 0.6),
+                : (effectiveTokens.isDark
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : effectiveTokens.border.withValues(alpha: 0.6)),
             width: 1.0,
           ),
         ),

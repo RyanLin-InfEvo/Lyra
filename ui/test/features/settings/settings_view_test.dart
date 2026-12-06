@@ -707,31 +707,148 @@ void main() {
     testWidgets(
       'deriveShadColorScheme and deriveLyraThemeTokens handle presets and custom hex correctly',
       (tester) async {
-        // Presets in Dark Mode
-        final zincDark = deriveLyraThemeTokens('zinc', true);
-        expect(zincDark.primary, LyraColors.softWhite);
+        double contrastRatio(Color a, Color b) {
+          final l1 = a.computeLuminance();
+          final l2 = b.computeLuminance();
+          final lighter = l1 > l2 ? l1 : l2;
+          final darker = l1 > l2 ? l2 : l1;
+          return (lighter + 0.05) / (darker + 0.05);
+        }
 
-        final blueDark = deriveLyraThemeTokens('blue', true);
-        expect(blueDark.primary, LyraColors.blue500);
+        const presets = [
+          'zinc',
+          'slate',
+          'blue',
+          'emerald',
+          'violet',
+          'rose',
+          'amber',
+        ];
 
-        final emeraldDark = deriveLyraThemeTokens('emerald', true);
-        expect(emeraldDark.primary, LyraColors.emerald500);
+        for (final isDark in [true, false]) {
+          final brightness = isDark ? Brightness.dark : Brightness.light;
+          final expectedAccent = isDark
+              ? LyraColors.charcoalHover
+              : LyraColors.zinc100;
 
-        final amberDark = deriveLyraThemeTokens('amber', true);
-        expect(amberDark.primary, LyraColors.amber500);
+          for (final preset in presets) {
+            final tokens = deriveLyraThemeTokens(preset, isDark);
+            final scheme = deriveShadColorScheme(preset, brightness);
+
+            // Exact token parity between LyraThemeTokens and ShadColorScheme
+            expect(
+              scheme.primary,
+              tokens.primary,
+              reason: '$preset ($brightness) primary parity',
+            );
+            expect(
+              scheme.primaryForeground,
+              tokens.primaryForeground,
+              reason: '$preset ($brightness) primaryForeground parity',
+            );
+            expect(
+              scheme.ring,
+              tokens.ring,
+              reason: '$preset ($brightness) ring parity',
+            );
+
+            // Neutral hover surface preserved (no colored hover washout)
+            expect(
+              tokens.accent,
+              expectedAccent,
+              reason: '$preset ($brightness) neutral hover accent',
+            );
+            expect(
+              scheme.accent,
+              expectedAccent,
+              reason: '$preset ($brightness) ShadColorScheme neutral accent',
+            );
+
+            // WCAG AA (>= 4.5:1) contrast for primary on card & primaryForeground on primary
+            expect(
+              contrastRatio(tokens.primary, tokens.card),
+              greaterThanOrEqualTo(4.5),
+              reason: '$preset ($brightness) primary vs card contrast',
+            );
+            expect(
+              contrastRatio(tokens.primary, tokens.primaryForeground),
+              greaterThanOrEqualTo(4.5),
+              reason:
+                  '$preset ($brightness) primary vs primaryForeground contrast',
+            );
+          }
+        }
 
         // Custom Hex in Dark & Light Mode
-        final customTokens = deriveLyraThemeTokens('#FF0055', true);
-        expect(customTokens.primary, const Color(0xFFFF0055));
-        expect(customTokens.ring, const Color(0xFFFF0055));
+        final customDarkTokens = deriveLyraThemeTokens('#FF0055', true);
+        expect(customDarkTokens.primary, const Color(0xFFFF0055));
+        expect(customDarkTokens.ring, const Color(0xFFFF0055));
+        expect(customDarkTokens.accent, LyraColors.charcoalHover);
+        expect(
+          customDarkTokens.primaryForeground,
+          bestContrastForeground(const Color(0xFFFF0055)),
+        );
 
-        // ShadColorScheme derivation
-        final blueScheme = deriveShadColorScheme('blue', Brightness.dark);
-        expect(blueScheme.primary, isNotNull);
+        final customLightTokens = deriveLyraThemeTokens('#F59E0B', false);
+        expect(customLightTokens.primary, const Color(0xFFF59E0B));
+        expect(customLightTokens.ring, const Color(0xFFF59E0B));
+        expect(customLightTokens.accent, LyraColors.zinc100);
+        expect(customLightTokens.primaryForeground, LyraColors.charcoal950);
 
-        final customScheme = deriveShadColorScheme('#3B82F6', Brightness.dark);
-        expect(customScheme.primary, const Color(0xFF3B82F6));
-        expect(customScheme.ring, const Color(0xFF3B82F6));
+        final customDarkScheme = deriveShadColorScheme(
+          '#3B82F6',
+          Brightness.dark,
+        );
+        expect(customDarkScheme.primary, const Color(0xFF3B82F6));
+        expect(customDarkScheme.ring, const Color(0xFF3B82F6));
+        expect(customDarkScheme.accent, LyraColors.charcoalHover);
+        expect(
+          customDarkScheme.primaryForeground,
+          bestContrastForeground(const Color(0xFF3B82F6)),
+        );
+
+        final customLightScheme = deriveShadColorScheme(
+          '#1D4ED8',
+          Brightness.light,
+        );
+        expect(customLightScheme.primary, const Color(0xFF1D4ED8));
+        expect(customLightScheme.primaryForeground, const Color(0xFFFFFFFF));
+        expect(customLightScheme.accent, LyraColors.zinc100);
+
+        // bestContrastForeground boundary coverage
+        expect(
+          bestContrastForeground(const Color(0xFF000000)),
+          const Color(0xFFFFFFFF),
+        );
+        expect(
+          bestContrastForeground(const Color(0xFFFFFFFF)),
+          LyraColors.charcoal950,
+        );
+        expect(
+          bestContrastForeground(const Color(0xFFF59E0B)),
+          LyraColors.charcoal950,
+        );
+        expect(
+          bestContrastForeground(const Color(0xFF2563EB)),
+          const Color(0xFFFFFFFF),
+        );
+
+        // Swatch preview colors match calibrated light/dark tokens
+        for (final opt in kAccentColorOptions) {
+          if (opt.key == 'zinc') {
+            expect(opt.swatchColor(true), LyraColors.zinc400);
+            expect(opt.swatchColor(false), LyraColors.zinc700);
+          } else {
+            expect(
+              opt.swatchColor(true),
+              deriveLyraThemeTokens(opt.key, true).primary,
+            );
+            expect(
+              opt.swatchColor(false),
+              deriveLyraThemeTokens(opt.key, false).primary,
+            );
+          }
+        }
       },
     );
 
@@ -826,23 +943,23 @@ void main() {
         );
         expect(
           deriveLyraThemeTokens('blue', true).ring,
-          const Color(0xFF60A5FA),
+          const Color(0xFF93C5FD),
         );
         expect(
           deriveLyraThemeTokens('emerald', true).ring,
-          const Color(0xFF34D399),
+          const Color(0xFF6EE7B7),
         );
         expect(
           deriveLyraThemeTokens('violet', true).ring,
-          const Color(0xFFA78BFA),
+          const Color(0xFFC4B5FD),
         );
         expect(
           deriveLyraThemeTokens('rose', true).ring,
-          const Color(0xFFFB7185),
+          const Color(0xFFFDA4AF),
         );
         expect(
           deriveLyraThemeTokens('amber', true).ring,
-          const Color(0xFFFBBF24),
+          const Color(0xFFFCD34D),
         );
         expect(
           deriveLyraThemeTokens('amber', true).primaryForeground,
