@@ -13,6 +13,7 @@ import '../models/playlist.dart';
 import '../models/source_data.dart';
 import '../models/tag.dart';
 import '../models/track.dart';
+import '../models/track_probe.dart';
 import '../models/work.dart';
 import '../player/models/lyrics.dart';
 import 'music_service.dart';
@@ -273,10 +274,32 @@ class CoreMusicService implements MusicService {
   }
 
   @override
+  Future<TrackProbeMetadata> probeTrackMetadata(
+    String sourcePath, {
+    bool includeCoverThumbnail = false,
+    int? coverThumbnailMaxDim,
+  }) async {
+    final trimmedPath = sourcePath.trim();
+    if (trimmedPath.isEmpty) {
+      throw ArgumentError('sourcePath is required for ProbeTrackMetadata.');
+    }
+    return trackRepository.probeTrackMetadata(
+      trimmedPath,
+      includeCoverThumbnail: includeCoverThumbnail,
+      coverThumbnailMaxDim: coverThumbnailMaxDim,
+    );
+  }
+
+  @override
   Future<Track> importTrack({
     String? sourcePath,
     String? sourceType,
     String? note,
+    bool? importEmbeddedTitle,
+    bool? importEmbeddedArtist,
+    bool? importEmbeddedAlbum,
+    bool? importEmbeddedDate,
+    bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
     String? title,
     String? artist,
@@ -296,6 +319,11 @@ class CoreMusicService implements MusicService {
         trimmedPath,
         sourceType: sourceType,
         note: note,
+        importEmbeddedTitle: importEmbeddedTitle,
+        importEmbeddedArtist: importEmbeddedArtist,
+        importEmbeddedAlbum: importEmbeddedAlbum,
+        importEmbeddedDate: importEmbeddedDate,
+        importEmbeddedCover: importEmbeddedCover,
         importEmbeddedLyrics: importEmbeddedLyrics,
       );
       clearCoverCache();
@@ -327,6 +355,11 @@ class CoreMusicService implements MusicService {
       effectivePath,
       sourceType: sourceType,
       note: note,
+      importEmbeddedTitle: importEmbeddedTitle,
+      importEmbeddedArtist: importEmbeddedArtist,
+      importEmbeddedAlbum: importEmbeddedAlbum,
+      importEmbeddedDate: importEmbeddedDate,
+      importEmbeddedCover: importEmbeddedCover,
       importEmbeddedLyrics: importEmbeddedLyrics,
       extraParams: extraParams,
     );

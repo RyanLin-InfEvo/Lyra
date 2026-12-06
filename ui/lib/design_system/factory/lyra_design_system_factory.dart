@@ -91,6 +91,7 @@ abstract class LyraDesignSystemFactory {
     Widget? child,
     List<Widget>? actions,
     VoidCallback? onClose,
+    BoxConstraints? constraints,
   });
 
   /// Creates a toggle switch.
@@ -107,6 +108,7 @@ abstract class LyraDesignSystemFactory {
   Widget createCheckbox({
     Key? key,
     required bool value,
+    bool indeterminate = false,
     ValueChanged<bool>? onChanged,
     bool enabled = true,
     FocusNode? focusNode,

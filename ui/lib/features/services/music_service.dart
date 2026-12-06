@@ -10,6 +10,7 @@ import '../models/playlist.dart';
 import '../models/source_data.dart';
 import '../models/tag.dart';
 import '../models/track.dart';
+import '../models/track_probe.dart';
 import '../models/work.dart';
 import '../player/models/lyrics.dart';
 import '../../core/models/waveform_data.dart';
@@ -53,16 +54,28 @@ abstract class MusicService {
   /// Fetch low-level CAS storage objects.
   Future<List<CasObject>> getCasObjects();
 
+  /// Read-only probe of embedded metadata, acoustic specs, and CAS dedup state for [sourcePath].
+  Future<TrackProbeMetadata> probeTrackMetadata(
+    String sourcePath, {
+    bool includeCoverThumbnail = false,
+    int? coverThumbnailMaxDim,
+  });
+
   /// Ingest and import a new track into CAS storage.
   ///
   /// In real Core desktop mode, pass [sourcePath] (with optional [sourceType],
-  /// [note], and [importEmbeddedLyrics]). In mock mode, simulated metadata
+  /// [note], and `importEmbedded*` flags). In mock mode, simulated metadata
   /// parameters ([title], [artist], [album], [format], [sampleRate],
   /// [bitDepth], [simulatedHash]) may be provided.
   Future<Track> importTrack({
     String? sourcePath,
     String? sourceType,
     String? note,
+    bool? importEmbeddedTitle,
+    bool? importEmbeddedArtist,
+    bool? importEmbeddedAlbum,
+    bool? importEmbeddedDate,
+    bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
     String? title,
     String? artist,

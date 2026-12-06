@@ -3,6 +3,7 @@
 
 import '../../features/models/image_asset.dart';
 import '../../features/models/track.dart';
+import '../../features/models/track_probe.dart';
 import '../bridge/lyra_bridge.dart';
 import 'base_repository.dart';
 
@@ -128,6 +129,23 @@ class TrackRepository extends BaseRepository {
     checkResponse(response);
   }
 
+  /// Read-only pre-import probe returning embedded tags, acoustic specs, CAS dedup status,
+  /// lyrics summaries, and optional JPEG cover thumbnail without mutating DB or CAS.
+  Future<TrackProbeMetadata> probeTrackMetadata(
+    String sourcePath, {
+    bool includeCoverThumbnail = false,
+    int? coverThumbnailMaxDim,
+  }) async {
+    final params = <String, dynamic>{
+      'source_path': sourcePath,
+      'include_cover_thumbnail': includeCoverThumbnail,
+      'cover_thumbnail_max_dim': ?coverThumbnailMaxDim,
+    };
+    final response = await bridge.executeCommand('ProbeTrackMetadata', params);
+    final data = unpackMap(response);
+    return TrackProbeMetadata.fromJson(data);
+  }
+
   /// Ingests and decodes an audio file from [sourcePath] into the Lyra CAS library.
   ///
   /// Optional [extraParams] (e.g., simulated metadata fields in mock mode) are
@@ -136,6 +154,11 @@ class TrackRepository extends BaseRepository {
     String sourcePath, {
     String? sourceType,
     String? note,
+    bool? importEmbeddedTitle,
+    bool? importEmbeddedArtist,
+    bool? importEmbeddedAlbum,
+    bool? importEmbeddedDate,
+    bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
     Map<String, dynamic>? extraParams,
   }) async {
@@ -144,6 +167,11 @@ class TrackRepository extends BaseRepository {
       if (sourceType != null && sourceType.isNotEmpty)
         'source_type': sourceType,
       if (note != null && note.isNotEmpty) 'note': note,
+      'import_embedded_title': ?importEmbeddedTitle,
+      'import_embedded_artist': ?importEmbeddedArtist,
+      'import_embedded_album': ?importEmbeddedAlbum,
+      'import_embedded_date': ?importEmbeddedDate,
+      'import_embedded_cover': ?importEmbeddedCover,
       'import_embedded_lyrics': ?importEmbeddedLyrics,
       ...?extraParams,
     };

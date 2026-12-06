@@ -113,6 +113,29 @@ enum NotificationPosition {
   }
 }
 
+/// Preview display mode for embedded cover art inside the pre-import modal.
+enum ImportCoverPreviewMode {
+  /// Lightweight metadata text summary (e.g. resolution or "Embedded").
+  text,
+
+  /// Decode and display embedded cover art thumbnails during probing.
+  thumbnail;
+
+  static ImportCoverPreviewMode fromString(String? value) {
+    if (value == null) return ImportCoverPreviewMode.text;
+    final normalized = value.trim().toLowerCase().replaceAll(
+      RegExp(r'[-_\s]'),
+      '',
+    );
+    if (normalized == 'thumbnail' ||
+        normalized == 'thumbnails' ||
+        normalized == 'image') {
+      return ImportCoverPreviewMode.thumbnail;
+    }
+    return ImportCoverPreviewMode.text;
+  }
+}
+
 /// Abstract service defining persistence operations for application preferences and table states.
 abstract class PreferencesService extends ChangeNotifier {
   // Theme mode & Accent
@@ -246,6 +269,10 @@ abstract class PreferencesService extends ChangeNotifier {
 
   int get toastDurationSeconds;
   Future<void> setToastDurationSeconds(int seconds);
+
+  // Import modal cover preview mode
+  ImportCoverPreviewMode get importCoverPreviewMode;
+  Future<void> setImportCoverPreviewMode(ImportCoverPreviewMode mode);
 }
 
 /// SharedPreferences implementation of [PreferencesService] for persistent desktop storage.
@@ -300,6 +327,8 @@ class SharedPreferencesService extends PreferencesService {
   static const String keyToastAutoDismiss = 'lyra_toast_auto_dismiss';
   static const String keyToastShowProgressBar = 'lyra_toast_show_progress_bar';
   static const String keyToastDurationSeconds = 'lyra_toast_duration_seconds';
+  static const String keyImportCoverPreviewMode =
+      'lyra_import_cover_preview_mode';
 
   final SharedPreferences _prefs;
 
@@ -1126,6 +1155,32 @@ class SharedPreferencesService extends PreferencesService {
     } catch (_) {}
     notifyListeners();
   }
+
+  @override
+  ImportCoverPreviewMode get importCoverPreviewMode {
+    try {
+      final val = _prefs.get(keyImportCoverPreviewMode);
+      if (val is String) {
+        return ImportCoverPreviewMode.fromString(val);
+      }
+      if (val is int &&
+          val >= 0 &&
+          val < ImportCoverPreviewMode.values.length) {
+        return ImportCoverPreviewMode.values[val];
+      }
+      return ImportCoverPreviewMode.text;
+    } catch (_) {
+      return ImportCoverPreviewMode.text;
+    }
+  }
+
+  @override
+  Future<void> setImportCoverPreviewMode(ImportCoverPreviewMode mode) async {
+    try {
+      await _prefs.setString(keyImportCoverPreviewMode, mode.name);
+    } catch (_) {}
+    notifyListeners();
+  }
 }
 
 /// In-memory implementation of [PreferencesService] for testing and transient state fallbacks.
@@ -1168,6 +1223,7 @@ class InMemoryPreferencesService extends PreferencesService {
   bool _toastAutoDismiss;
   bool _toastShowProgressBar;
   int _toastDurationSeconds;
+  ImportCoverPreviewMode _importCoverPreviewMode;
 
   InMemoryPreferencesService({
     ThemeMode themeMode = ThemeMode.dark,
@@ -1210,6 +1266,7 @@ class InMemoryPreferencesService extends PreferencesService {
     bool toastAutoDismiss = true,
     bool toastShowProgressBar = true,
     int toastDurationSeconds = 10,
+    ImportCoverPreviewMode importCoverPreviewMode = ImportCoverPreviewMode.text,
   }) : _themeMode = themeMode,
        _accentColor = accentColor,
        _isSidebarCollapsed = isSidebarCollapsed,
@@ -1269,7 +1326,8 @@ class InMemoryPreferencesService extends PreferencesService {
        _notificationPosition = notificationPosition,
        _toastAutoDismiss = toastAutoDismiss,
        _toastShowProgressBar = toastShowProgressBar,
-       _toastDurationSeconds = toastDurationSeconds;
+       _toastDurationSeconds = toastDurationSeconds,
+       _importCoverPreviewMode = importCoverPreviewMode;
 
   @override
   ThemeMode get themeMode => _themeMode;
@@ -1667,6 +1725,15 @@ class InMemoryPreferencesService extends PreferencesService {
   @override
   Future<void> setToastDurationSeconds(int seconds) async {
     _toastDurationSeconds = seconds.clamp(1, 60);
+    notifyListeners();
+  }
+
+  @override
+  ImportCoverPreviewMode get importCoverPreviewMode => _importCoverPreviewMode;
+
+  @override
+  Future<void> setImportCoverPreviewMode(ImportCoverPreviewMode mode) async {
+    _importCoverPreviewMode = mode;
     notifyListeners();
   }
 }

@@ -33,6 +33,7 @@ import '../models/cas_object.dart';
 import '../models/playlist.dart';
 import '../models/tag.dart';
 import '../models/track.dart';
+import '../models/track_probe.dart';
 import '../models/work.dart';
 import '../player/controllers/playback_queue_controller.dart';
 import '../player/views/now_playing_view.dart';
@@ -1481,6 +1482,38 @@ class AppShellState extends State<AppShell> {
         themeModeNotifier: scope.themeModeNotifier,
         child: LyraImportModal(
           isMockMode: isMock,
+          initialCoverPreviewMode:
+              widget.preferencesService?.importCoverPreviewMode ??
+              ImportCoverPreviewMode.text,
+          onCoverPreviewModeChanged: (mode) {
+            widget.preferencesService?.setImportCoverPreviewMode(mode);
+          },
+          onProbeTrack:
+              ({
+                required String sourcePath,
+                bool includeCoverThumbnail = false,
+              }) => widget.musicService.probeTrackMetadata(
+                sourcePath,
+                includeCoverThumbnail: includeCoverThumbnail,
+              ),
+          onImportTrackWithOptions:
+              ({
+                required String sourcePath,
+                required ImportEmbeddedFlags flags,
+              }) => widget.musicService.importTrack(
+                sourcePath: sourcePath,
+                importEmbeddedTitle: flags.importEmbeddedTitle,
+                importEmbeddedArtist: flags.importEmbeddedArtist,
+                importEmbeddedAlbum: flags.importEmbeddedAlbum,
+                importEmbeddedDate: flags.importEmbeddedDate,
+                importEmbeddedCover: flags.importEmbeddedCover,
+                importEmbeddedLyrics: flags.importEmbeddedLyrics,
+              ),
+          onBatchComplete: (importedCount) async {
+            if (importedCount > 0) {
+              await _loadCatalog();
+            }
+          },
           onImportFile:
               ({
                 required String sourcePath,

@@ -203,6 +203,7 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['GetTracksByTitle'] = (p) => _state.getTracksByTitle(p);
     _mockHandlers['CreateTrack'] = (p) => _state.createTrack(p);
     _mockHandlers['UpdateTrack'] = (p) => _state.updateTrack(p);
+    _mockHandlers['ProbeTrackMetadata'] = (p) => _state.probeTrackMetadata(p);
     _mockHandlers['ImportTrack'] = (p) => _state.importTrack(p);
 
     // --- Artists ---

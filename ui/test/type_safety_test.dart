@@ -28,6 +28,7 @@ import 'package:ui/features/models/cas_object.dart';
 import 'package:ui/features/models/image_asset.dart';
 import 'package:ui/features/models/playlist.dart';
 import 'package:ui/features/models/source_data.dart';
+import 'package:ui/features/models/track_probe.dart';
 import 'package:ui/features/models/tag.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/models/work.dart';
@@ -113,10 +114,28 @@ class EmptyMusicService implements MusicService {
   Future<List<CasObject>> getCasObjects() async => [];
 
   @override
+  Future<TrackProbeMetadata> probeTrackMetadata(
+    String sourcePath, {
+    bool includeCoverThumbnail = false,
+    int? coverThumbnailMaxDim,
+  }) async {
+    return TrackProbeMetadata(
+      sourcePath: sourcePath,
+      fileName: sourcePath.split('/').last,
+      fallbackTitle: sourcePath.split('/').last,
+    );
+  }
+
+  @override
   Future<Track> importTrack({
     String? sourcePath,
     String? sourceType,
     String? note,
+    bool? importEmbeddedTitle,
+    bool? importEmbeddedArtist,
+    bool? importEmbeddedAlbum,
+    bool? importEmbeddedDate,
+    bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
     String? title,
     String? artist,
@@ -400,6 +419,74 @@ void main() {
       final c5 = CasObject.fromJson({'hash': 'abcdef', 'verified': 1});
       expect(c5.verified, isTrue);
     });
+
+    test(
+      'TrackProbeMetadata.fromJson and ProbedLyricsSummary.fromJson handle stringified and malformed numbers safely',
+      () {
+        final empty = TrackProbeMetadata.fromJson({});
+        expect(empty.sourcePath, '');
+        expect(empty.fileSize, 0);
+        expect(empty.duration, 0.0);
+        expect(empty.sampleRate, 0);
+        expect(empty.channels, 0);
+        expect(empty.recordingYear, isNull);
+        expect(empty.embeddedLyrics, isEmpty);
+
+        final coerced = TrackProbeMetadata.fromJson({
+          'source_path': '/music/coerced.flac',
+          'file_size': '1048576',
+          'duration': '245.5',
+          'sample_rate': '96000',
+          'channels': '2',
+          'recording_year': '2024',
+          'recording_month': '6',
+          'recording_day': '15',
+          'parsed_track_position': '3',
+          'has_cover_art': true,
+          'cover_width': '800',
+          'cover_height': '600',
+          'embedded_lyrics': [
+            {
+              'language': 'jpn',
+              'format': 'lrc',
+              'line_count': '12',
+              'preview': '[00:01.00] Line',
+            },
+          ],
+        });
+        expect(coerced.fileSize, 1048576);
+        expect(coerced.duration, 245.5);
+        expect(coerced.sampleRate, 96000);
+        expect(coerced.channels, 2);
+        expect(coerced.recordingYear, 2024);
+        expect(coerced.recordingMonth, 6);
+        expect(coerced.recordingDay, 15);
+        expect(coerced.parsedTrackPosition, 3);
+        expect(coerced.coverWidth, 800);
+        expect(coerced.coverHeight, 600);
+        expect(coerced.embeddedLyrics.single.lineCount, 12);
+
+        final malformed = TrackProbeMetadata.fromJson({
+          'source_path': '/music/malformed.flac',
+          'file_size': 'not_a_number',
+          'duration': <String, dynamic>{},
+          'sample_rate': <int>[],
+          'channels': 'bad',
+          'recording_year': 'yyyy',
+          'cover_width': 'wide',
+          'embedded_lyrics': [
+            {'line_count': 'many'},
+          ],
+        });
+        expect(malformed.fileSize, 0);
+        expect(malformed.duration, 0.0);
+        expect(malformed.sampleRate, 0);
+        expect(malformed.channels, 0);
+        expect(malformed.recordingYear, isNull);
+        expect(malformed.coverWidth, isNull);
+        expect(malformed.embeddedLyrics.single.lineCount, 0);
+      },
+    );
 
     test('Tag.fromJson and SourceData.fromJson handle nulls and types', () {
       final tag1 = Tag.fromJson({});

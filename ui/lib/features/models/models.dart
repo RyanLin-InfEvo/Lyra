@@ -11,5 +11,6 @@ export 'playlist.dart';
 export 'source_data.dart';
 export 'tag.dart';
 export 'track.dart';
+export 'track_probe.dart';
 export 'work.dart';
 export '../../core/models/waveform_data.dart';

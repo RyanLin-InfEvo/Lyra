@@ -160,6 +160,7 @@ class _SettingsViewState extends State<SettingsView>
   late bool _toastAutoDismiss;
   late bool _toastShowProgressBar;
   late int _toastDurationSeconds;
+  late ImportCoverPreviewMode _importCoverPreviewMode;
   int _previewCount = 0;
   bool _isDragging = false;
   bool _showDebugDestructiveBanner = false;
@@ -227,6 +228,8 @@ class _SettingsViewState extends State<SettingsView>
     _toastAutoDismiss = prefs?.toastAutoDismiss ?? true;
     _toastShowProgressBar = prefs?.toastShowProgressBar ?? true;
     _toastDurationSeconds = prefs?.toastDurationSeconds ?? 10;
+    _importCoverPreviewMode =
+        prefs?.importCoverPreviewMode ?? ImportCoverPreviewMode.text;
 
     final colByName = {for (final col in TrackColumn.values) col.name: col};
     List<TrackColumn>? parseOrder(List<String>? names) =>
@@ -294,6 +297,7 @@ class _SettingsViewState extends State<SettingsView>
     final newToastAutoDismiss = prefs.toastAutoDismiss;
     final newToastShowProgressBar = prefs.toastShowProgressBar;
     final newToastDurationSeconds = prefs.toastDurationSeconds;
+    final newImportCoverPreviewMode = prefs.importCoverPreviewMode;
 
     final colByName = {for (final col in TrackColumn.values) col.name: col};
     List<TrackColumn>? parseOrder(List<String>? names) =>
@@ -344,6 +348,7 @@ class _SettingsViewState extends State<SettingsView>
         _toastAutoDismiss != newToastAutoDismiss ||
         _toastShowProgressBar != newToastShowProgressBar ||
         _toastDurationSeconds != newToastDurationSeconds ||
+        _importCoverPreviewMode != newImportCoverPreviewMode ||
         _trackViewMode != newTrackViewMode ||
         _playlistViewMode != newPlaylistViewMode ||
         _upNextViewMode != newUpNextViewMode ||
@@ -372,6 +377,7 @@ class _SettingsViewState extends State<SettingsView>
         _toastAutoDismiss = newToastAutoDismiss;
         _toastShowProgressBar = newToastShowProgressBar;
         _toastDurationSeconds = newToastDurationSeconds;
+        _importCoverPreviewMode = newImportCoverPreviewMode;
         _trackViewMode = newTrackViewMode;
         _playlistViewMode = newPlaylistViewMode;
         _upNextViewMode = newUpNextViewMode;
@@ -1576,6 +1582,60 @@ class _SettingsViewState extends State<SettingsView>
                     child: Flexible(
                       child: Text(
                         'Single-Click',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            tokens: tokens,
+          ),
+          const SizedBox(height: LyraSpacing.lg),
+          Container(height: 1.0, color: tokens.border),
+          const SizedBox(height: LyraSpacing.lg),
+
+          _SettingRow(
+            title: 'Import Cover Preview',
+            description: _importCoverPreviewMode == ImportCoverPreviewMode.text
+                ? 'Show cover art resolution or presence as text during pre-import scanning (faster for large folders).'
+                : 'Decode and display embedded cover art thumbnails during pre-import scanning.',
+            trailing: SizedBox(
+              width: 280.0,
+              child: ShadTabs<ImportCoverPreviewMode>(
+                key: const Key('import_cover_preview_mode_tabs'),
+                value: _importCoverPreviewMode,
+                onChanged: (mode) {
+                  setState(() => _importCoverPreviewMode = mode);
+                  widget.preferencesService?.setImportCoverPreviewMode(mode);
+                },
+                tabs: const [
+                  ShadTab(
+                    key: Key('import_cover_preview_text_tab'),
+                    value: ImportCoverPreviewMode.text,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 8.0,
+                      vertical: 4.0,
+                    ),
+                    child: Flexible(
+                      child: Text(
+                        'Metadata',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  ShadTab(
+                    key: Key('import_cover_preview_thumbnail_tab'),
+                    value: ImportCoverPreviewMode.thumbnail,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 8.0,
+                      vertical: 4.0,
+                    ),
+                    child: Flexible(
+                      child: Text(
+                        'Thumbnails',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),

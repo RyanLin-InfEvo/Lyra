@@ -10,6 +10,7 @@ import '../factory/shadcn_factory.dart';
 class LyraCheckbox extends StatelessWidget {
   final Key? _targetKey;
   final bool value;
+  final bool indeterminate;
   final ValueChanged<bool>? onChanged;
   final bool enabled;
   final FocusNode? focusNode;
@@ -20,6 +21,7 @@ class LyraCheckbox extends StatelessWidget {
   const LyraCheckbox({
     Key? key,
     required this.value,
+    this.indeterminate = false,
     this.onChanged,
     this.enabled = true,
     this.focusNode,
@@ -37,6 +39,7 @@ class LyraCheckbox extends StatelessWidget {
     return factory.createCheckbox(
       key: _targetKey,
       value: value,
+      indeterminate: indeterminate,
       onChanged: onChanged,
       enabled: enabled,
       focusNode: focusNode,

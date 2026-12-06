@@ -12,6 +12,7 @@ class LyraDialog extends StatelessWidget {
   final Widget? child;
   final List<Widget>? actions;
   final VoidCallback? onClose;
+  final BoxConstraints? constraints;
 
   const LyraDialog({
     super.key,
@@ -20,6 +21,7 @@ class LyraDialog extends StatelessWidget {
     this.child,
     this.actions,
     this.onClose,
+    this.constraints,
   });
 
   @override
@@ -32,6 +34,7 @@ class LyraDialog extends StatelessWidget {
       child: child,
       actions: actions,
       onClose: onClose,
+      constraints: constraints,
     );
   }
 }

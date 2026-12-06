@@ -368,11 +368,13 @@ class ShadcnFactory extends LyraDesignSystemFactory {
     Widget? child,
     List<Widget>? actions,
     VoidCallback? onClose,
+    BoxConstraints? constraints,
   }) {
     return ShadDialog(
       key: key,
       title: title,
       description: description,
+      constraints: constraints,
       actions: actions ?? const [],
       closeIcon: Builder(
         builder: (dialogContext) => ShadIconButton.ghost(
@@ -430,6 +432,7 @@ class ShadcnFactory extends LyraDesignSystemFactory {
   Widget createCheckbox({
     Key? key,
     required bool value,
+    bool indeterminate = false,
     ValueChanged<bool>? onChanged,
     bool enabled = true,
     FocusNode? focusNode,
@@ -442,17 +445,23 @@ class ShadcnFactory extends LyraDesignSystemFactory {
         final tokens =
             LyraDesignSystemScope.maybeOf(context)?.tokens ??
             LyraThemeTokens.dark();
+        final isVisualActive = value || indeterminate;
         final uncheckedBg = tokens.isDark
             ? LyraColors.charcoal700
             : LyraColors.zinc100;
-        final borderColor = value
+        final borderColor = isVisualActive
             ? tokens.primary
             : (tokens.isDark ? LyraColors.zinc600 : LyraColors.zinc300);
 
         return ShadCheckbox(
           key: key,
-          value: value,
-          onChanged: onChanged,
+          value: isVisualActive,
+          onChanged: onChanged == null
+              ? null
+              : (nextVal) {
+                  // Clicking an indeterminate checkbox transitions to checked (true).
+                  onChanged(indeterminate ? true : nextVal);
+                },
           enabled: enabled,
           focusNode: focusNode,
           label: label,
@@ -461,7 +470,7 @@ class ShadcnFactory extends LyraDesignSystemFactory {
           color: tokens.primary,
           uncheckedColor: uncheckedBg,
           icon: Icon(
-            LucideIcons.check,
+            indeterminate ? LucideIcons.minus : LucideIcons.check,
             size: 12.0,
             color: tokens.primaryForeground,
           ),

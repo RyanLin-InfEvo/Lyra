@@ -977,19 +977,130 @@ class MockLyraState {
     return ok(_hydrateTrack(track), message: 'Update Track success.');
   }
 
-  Map<String, dynamic> importTrack(Map<String, dynamic> params) {
-    final pathRes = _reqString(params, 'source_path');
-    if (pathRes.error != null) return pathRes.error!;
+  static const String _mockThumbnailBase64 =
+      '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRof'
+      'Hh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAAB'
+      'AAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
 
-    final importLyricsOpt = _optBool(params, 'import_embedded_lyrics');
-    if (importLyricsOpt.error != null) return importLyricsOpt.error!;
-    if (params.containsKey('import_embedded_lyrics') &&
-        params['import_embedded_lyrics'] == null) {
+  Map<String, dynamic> probeTrackMetadata(Map<String, dynamic> params) {
+    final rawPath = params['source_path'];
+    if (rawPath is String && _hasControlChars(rawPath)) {
       return err(
         400,
         'InvalidValue',
-        "Parameter 'import_embedded_lyrics' must be a boolean",
+        "Value of key 'source_path' must not contain control characters.",
       );
+    }
+    final pathRes = _reqString(params, 'source_path');
+    if (pathRes.error != null) return pathRes.error!;
+    final trimmedPath = pathRes.value!;
+
+    if (params.containsKey('include_cover_thumbnail') &&
+        params['include_cover_thumbnail'] == null) {
+      return err(
+        400,
+        'InvalidValue',
+        "Value of key 'include_cover_thumbnail' must be a boolean, not null.",
+      );
+    }
+    final includeThumbOpt = _optBool(params, 'include_cover_thumbnail');
+    if (includeThumbOpt.error != null) return includeThumbOpt.error!;
+
+    if (params.containsKey('cover_thumbnail_max_dim') &&
+        params['cover_thumbnail_max_dim'] == null) {
+      return err(
+        400,
+        'InvalidValue',
+        "Value of key 'cover_thumbnail_max_dim' must be an integer, not null.",
+      );
+    }
+    final maxDimOpt = _optInt(params, 'cover_thumbnail_max_dim');
+    if (maxDimOpt.error != null) return maxDimOpt.error!;
+    if (maxDimOpt.value != null &&
+        (maxDimOpt.value! < 32 || maxDimOpt.value! > 512)) {
+      return err(
+        400,
+        'OutOfRange',
+        "Value of key 'cover_thumbnail_max_dim' must be between 32 and 512.",
+      );
+    }
+
+    final includeThumb = includeThumbOpt.value ?? false;
+    final fileName = trimmedPath.split(RegExp(r'[/\\]')).last;
+    final extMatch = RegExp(r'\.([a-zA-Z0-9]+)$').firstMatch(fileName);
+    final ext = (extMatch?.group(1) ?? 'flac').toLowerCase();
+    final stem = fileName.replaceAll(RegExp(r'\.[a-zA-Z0-9]+$'), '');
+    final fileHash = MockLyraSeed.deterministicHex64('file:$trimmedPath');
+    final alreadyInCas =
+        _findAsset(fileHash) != null ||
+        _sourceData.any((s) => s['original_path'] == trimmedPath);
+    final year = DateTime.now().year;
+
+    return ok({
+      'source_path': trimmedPath,
+      'file_name': fileName,
+      'fallback_title': stem,
+      'file_size': 64250000,
+      'file_hash': fileHash,
+      'already_in_cas': alreadyInCas,
+      'duration': 258.0,
+      'sample_rate': 44100,
+      'channels': 2,
+      'format': ext.toUpperCase(),
+      'title': stem.isEmpty ? 'Untitled Track' : stem,
+      'artist': 'Imported Artist',
+      'album': 'Imported Releases',
+      'date': '$year-01-01',
+      'recording_year': year,
+      'recording_month': 1,
+      'recording_day': 1,
+      'track_number': '1/1',
+      'parsed_track_position': 1,
+      'has_cover_art': true,
+      'cover_width': 600,
+      'cover_height': 600,
+      'cover_codec': 'mjpeg',
+      'cover_thumbnail_base64': includeThumb ? _mockThumbnailBase64 : null,
+      'cover_thumbnail_mime': includeThumb ? 'image/jpeg' : null,
+      'embedded_lyrics': [
+        {
+          'language': 'en',
+          'format': 'lrc',
+          'line_count': 4,
+          'preview': '[00:00.00] $stem',
+        },
+      ],
+    });
+  }
+
+  Map<String, dynamic> importTrack(Map<String, dynamic> params) {
+    final rawPath = params['source_path'];
+    if (rawPath is String && _hasControlChars(rawPath)) {
+      return err(
+        400,
+        'InvalidValue',
+        "Value of key 'source_path' must not contain control characters.",
+      );
+    }
+    final pathRes = _reqString(params, 'source_path');
+    if (pathRes.error != null) return pathRes.error!;
+
+    const boolFlagKeys = <String>[
+      'import_embedded_title',
+      'import_embedded_artist',
+      'import_embedded_album',
+      'import_embedded_date',
+      'import_embedded_cover',
+      'import_embedded_lyrics',
+    ];
+    final flagValues = <String, bool>{};
+    for (final key in boolFlagKeys) {
+      if (params.containsKey(key) && params[key] == null) {
+        return err(400, 'InvalidValue', "Parameter '$key' must be a boolean");
+      }
+      final opt = _optBool(params, key);
+      if (opt.error != null) return opt.error!;
+      flagValues[key] = opt.value ?? true;
     }
 
     final titleOpt = _optString(params, 'title');
@@ -1011,22 +1122,48 @@ class MockLyraState {
     final bitDepthOpt = _optInt(params, 'bit_depth');
     if (bitDepthOpt.error != null) return bitDepthOpt.error!;
 
-    final importLyrics = importLyricsOpt.value ?? true;
+    final importTitle = flagValues['import_embedded_title']!;
+    final importArtist = flagValues['import_embedded_artist']!;
+    final importAlbum = flagValues['import_embedded_album']!;
+    final importDate = flagValues['import_embedded_date']!;
+    final importLyrics = flagValues['import_embedded_lyrics']!;
+
     final trimmedPath = pathRes.value!;
+    if (sourceTypeOpt.value != null && _hasControlChars(sourceTypeOpt.value!)) {
+      return err(
+        400,
+        'InvalidValue',
+        "Value of key 'source_type' must not contain control characters.",
+      );
+    }
+    if (noteOpt.value != null &&
+        _hasDisallowedMultilineControlChars(noteOpt.value!)) {
+      return err(
+        400,
+        'InvalidValue',
+        "Value of key 'note' must not contain disallowed control characters.",
+      );
+    }
     final fileName = trimmedPath.split(RegExp(r'[/\\]')).last;
     final extMatch = RegExp(r'\.([a-zA-Z0-9]+)$').firstMatch(fileName);
     final ext = (extMatch?.group(1) ?? 'flac').toLowerCase();
-    final title = (titleOpt.value != null && titleOpt.value!.trim().isNotEmpty)
+    final stem = fileName.replaceAll(RegExp(r'\.[a-zA-Z0-9]+$'), '');
+    final title =
+        (importTitle &&
+            titleOpt.value != null &&
+            titleOpt.value!.trim().isNotEmpty)
         ? titleOpt.value!.trim()
-        : fileName.replaceAll(RegExp(r'\.[a-zA-Z0-9]+$'), '');
-    final artistName =
-        (artistOpt.value != null && artistOpt.value!.trim().isNotEmpty)
-        ? artistOpt.value!.trim()
-        : 'Imported Artist';
-    final albumTitle =
-        (albumOpt.value != null && albumOpt.value!.trim().isNotEmpty)
-        ? albumOpt.value!.trim()
-        : 'Imported Releases';
+        : stem;
+    final artistName = importArtist
+        ? ((artistOpt.value != null && artistOpt.value!.trim().isNotEmpty)
+              ? artistOpt.value!.trim()
+              : 'Imported Artist')
+        : null;
+    final albumTitle = importAlbum
+        ? ((albumOpt.value != null && albumOpt.value!.trim().isNotEmpty)
+              ? albumOpt.value!.trim()
+              : 'Imported Releases')
+        : null;
     final sampleRate = sampleRateOpt.value ?? 44100;
     final bitDepth = bitDepthOpt.value ?? 16;
     final format =
@@ -1039,51 +1176,56 @@ class MockLyraState {
     final pcmHash = (pcmOpt.value != null && pcmOpt.value!.trim().isNotEmpty)
         ? pcmOpt.value!.trim()
         : MockLyraSeed.deterministicHex64('pcm:$trackId:$trimmedPath');
-    final fileHash = MockLyraSeed.deterministicHex64(
-      'file:$trackId:$trimmedPath',
-    );
+    final fileHash = MockLyraSeed.deterministicHex64('file:$trimmedPath');
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
-    var artist = _artists
-        .where(
-          (a) =>
-              (a['name'] as String).toLowerCase() == artistName.toLowerCase(),
-        )
-        .firstOrNull;
-    if (artist == null) {
-      artist = {
-        'id': _nextId('art'),
-        'name': artistName,
-        'role': 'main',
-        'musicbrainz_id': null,
-        'spotify_id': null,
-        'ytm_id': null,
-        'created_at': nowIso,
-      };
-      _artists.add(artist);
+    Map<String, dynamic>? artist;
+    if (artistName != null) {
+      artist = _artists
+          .where(
+            (a) =>
+                (a['name'] as String).toLowerCase() == artistName.toLowerCase(),
+          )
+          .firstOrNull;
+      if (artist == null) {
+        artist = {
+          'id': _nextId('art'),
+          'name': artistName,
+          'role': 'main',
+          'musicbrainz_id': null,
+          'spotify_id': null,
+          'ytm_id': null,
+          'created_at': nowIso,
+        };
+        _artists.add(artist);
+      }
     }
 
-    var album = _albums
-        .where(
-          (a) =>
-              (a['title'] as String).toLowerCase() == albumTitle.toLowerCase(),
-        )
-        .firstOrNull;
-    if (album == null) {
-      album = {
-        'id': _nextId('alb'),
-        'title': albumTitle,
-        'artist_name': artistName,
-        'release_year': DateTime.now().year,
-        'release_month': null,
-        'release_day': null,
-        'total_tracks': 1,
-        'cover_art_hash': null,
-        'cover_color': '#334155',
-        'format': format,
-        'created_at': nowIso,
-      };
-      _albums.add(album);
+    Map<String, dynamic>? album;
+    if (albumTitle != null) {
+      album = _albums
+          .where(
+            (a) =>
+                (a['title'] as String).toLowerCase() ==
+                albumTitle.toLowerCase(),
+          )
+          .firstOrNull;
+      if (album == null) {
+        album = {
+          'id': _nextId('alb'),
+          'title': albumTitle,
+          'artist_name': artistName ?? 'Unknown Artist',
+          'release_year': importDate ? DateTime.now().year : null,
+          'release_month': importDate ? 1 : null,
+          'release_day': importDate ? 1 : null,
+          'total_tracks': 1,
+          'cover_art_hash': null,
+          'cover_color': '#334155',
+          'format': format,
+          'created_at': nowIso,
+        };
+        _albums.add(album);
+      }
     }
 
     if (_findAsset(fileHash) == null) {
@@ -1128,9 +1270,9 @@ class MockLyraState {
       'pcm_hash': pcmHash,
       'work_id': null,
       'title': title,
-      'recording_year': DateTime.now().year,
-      'recording_month': null,
-      'recording_day': null,
+      'recording_year': importDate ? DateTime.now().year : null,
+      'recording_month': importDate ? 1 : null,
+      'recording_day': importDate ? 1 : null,
       'recording_location': null,
       'duration': 258000,
       'isrc': null,
@@ -1139,28 +1281,34 @@ class MockLyraState {
       'spotify_id': null,
       'artist_name': artistName,
       'album_title': albumTitle,
-      'track_number': 1,
+      'track_number': album != null ? 1 : null,
       'disc_number': 1,
       'verified': true,
     };
     _tracks.insert(0, trackRecord);
-    _trackArtists.add({
-      'track_id': trackId,
-      'artist_id': artist['id'],
-      'role': 'main',
-      'position': 0,
-    });
-    _trackAlbums.add({
-      'track_id': trackId,
-      'album_id': album['id'],
-      'position': 1,
-    });
+    if (artist != null) {
+      _trackArtists.add({
+        'track_id': trackId,
+        'artist_id': artist['id'],
+        'role': 'main',
+        'position': 0,
+      });
+    }
+    if (album != null) {
+      _trackAlbums.add({
+        'track_id': trackId,
+        'album_id': album['id'],
+        'position': 1,
+      });
+    }
 
+    // Mock state does not synthesize binary embedded cover image assets into CAS;
+    // `import_embedded_cover` is validated above for RPC parity.
     final importedTexts = <Map<String, dynamic>>[];
     if (importLyrics) {
       final lyricsContent = MockLyraSeed.sampleLyricsForTrack(
         title,
-        artistName,
+        artistName ?? 'Unknown Artist',
       );
       final saveRes = saveText({
         'entity_id': trackId,
@@ -1180,9 +1328,8 @@ class MockLyraState {
     return ok({
       ...hydrated,
       'track_id': trackId,
-      'artist_id': artist['id'],
-      'album_id': album['id'],
-      'cover_image_hash': null,
+      if (artist != null) 'artist_id': artist['id'],
+      if (album != null) 'album_id': album['id'],
       'imported_texts': importedTexts,
     });
   }
