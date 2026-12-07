@@ -24,6 +24,7 @@ class IWorkRepository {
     virtual tl::expected<std::vector<Work>, std::string> get_by_title(const std::string &title) = 0;
     virtual tl::expected<std::optional<Work>, std::string> get_by_iswc(const std::string &iswc) = 0;
     virtual tl::expected<std::vector<Work>, std::string> get_by_musicbrainz_id(const std::string &mbid) = 0;
+    virtual tl::expected<void, std::string> delete_work(const std::string &work_id) = 0;
 };
 
 } // namespace lyra

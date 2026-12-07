@@ -228,4 +228,47 @@ tl::expected<std::vector<Tag>, std::string> SqliteTagRepository::get_entity_tags
     }
 }
 
+tl::expected<std::vector<TaggedEntityRef>, std::string> SqliteTagRepository::get_tag_entities(
+    const std::string &tag_id,
+    const std::optional<std::string> &entity_type) {
+    try {
+        auto &db = m_context.get_db();
+
+        {
+            SQLite::Statement check_tag(db, "SELECT 1 FROM Tag WHERE id = ?");
+            check_tag.bind(1, tag_id);
+            const bool exists = check_tag.executeStep();
+            check_tag.reset();
+            if (!exists) {
+                return tl::unexpected("Tag not found.");
+            }
+        }
+
+        std::string sql =
+            "SELECT et.entity_id, e.entity_type "
+            "FROM Entity_Tag et "
+            "INNER JOIN Entity e ON e.id = et.entity_id "
+            "WHERE et.tag_id = ?";
+        if (entity_type.has_value()) {
+            sql += " AND e.entity_type = ?";
+        }
+        sql += " ORDER BY e.entity_type ASC, et.entity_id ASC";
+
+        SQLite::Statement query(db, sql);
+        query.bind(1, tag_id);
+        if (entity_type.has_value()) {
+            query.bind(2, *entity_type);
+        }
+
+        return SqliteHelper::fetch_all(query, [](SQLite::Statement &q) {
+            return TaggedEntityRef{
+                .entity_id = q.getColumn(0).getString(),
+                .entity_type = q.getColumn(1).getString(),
+            };
+        });
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
+}
+
 } // namespace lyra

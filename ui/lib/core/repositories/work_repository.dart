@@ -56,6 +56,24 @@ class WorkRepository extends BaseRepository {
   Future<Work> updateWork(Work work) async {
     final response = await bridge.executeCommand('UpdateWork', work.toJson());
     final data = unpackMap(response);
-    return Work.fromJson(data);
+    final hasHydratedFields = data.containsKey('title');
+    if (hasHydratedFields) {
+      return Work.fromJson(data);
+    }
+    final targetId = data['id']?.toString() ?? work.id;
+    if (targetId.isNotEmpty) {
+      try {
+        return await getWork(targetId);
+      } catch (_) {
+        return work.copyWith(id: targetId);
+      }
+    }
+    return work;
+  }
+
+  /// Deletes a musical work entity by its unique [workId].
+  Future<void> deleteWork(String workId) async {
+    final response = await bridge.executeCommand('DeleteWork', {'id': workId});
+    checkResponse(response);
   }
 }

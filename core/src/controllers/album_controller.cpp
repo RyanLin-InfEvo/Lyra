@@ -42,4 +42,8 @@ tl::expected<std::vector<Album>, std::string> AlbumController::get_by_artist(con
     return m_repo.get_by_artist(artist_id);
 }
 
+tl::expected<void, std::string> AlbumController::delete_album(const std::string &album_id) {
+    return m_repo.delete_album(album_id);
+}
+
 } // namespace lyra

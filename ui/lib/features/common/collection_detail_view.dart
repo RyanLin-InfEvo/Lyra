@@ -22,12 +22,14 @@ import '../../design_system/widgets/lyra_checkbox.dart';
 import '../../design_system/widgets/lyra_copy_button.dart';
 import '../../widgets/draggable_columns_overlay.dart';
 import '../../widgets/threshold_reorderable_drag_start_listener.dart';
+import '../models/tag.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart';
 import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 import '../tracks/tracks_view.dart';
 import 'context_menu_coordinator.dart';
+import 'entity_context_menu.dart';
 
 /// Formats a [DateTime] concisely in `YYYY-MM-DD` form for metadata summaries.
 String formatMetadataDate(DateTime date) {
@@ -69,6 +71,12 @@ String formatCollectionDuration(List<Track> tracks) {
 /// and a customizable, keyboard-navigable track table with context menus.
 class CollectionDetailView extends StatefulWidget {
   final String entityId;
+  final String? entityType;
+  final List<Tag>? entityTags;
+  final VoidCallback? onManageEntityTags;
+  final VoidCallback? onEditEntity;
+  final VoidCallback? onDeleteEntity;
+  final int entityTagsRevision;
   final String keyPrefix;
   final String backLabel;
   final String eyebrowLabel;
@@ -101,6 +109,8 @@ class CollectionDetailView extends StatefulWidget {
   final String removeTrackLabel;
   final void Function(int oldIndex, int newIndex)? onReorderTracks;
   final ValueChanged<Track>? onInspectAudio;
+  final ValueChanged<Track>? onManageTrackTags;
+  final ValueChanged<Track>? onAssignTrackWork;
   final ValueChanged<Track>? onTrackFocus;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
@@ -121,6 +131,12 @@ class CollectionDetailView extends StatefulWidget {
   const CollectionDetailView({
     super.key,
     required this.entityId,
+    this.entityType,
+    this.entityTags,
+    this.onManageEntityTags,
+    this.onEditEntity,
+    this.onDeleteEntity,
+    this.entityTagsRevision = 0,
     required this.keyPrefix,
     required this.backLabel,
     required this.eyebrowLabel,
@@ -152,6 +168,8 @@ class CollectionDetailView extends StatefulWidget {
     this.removeTrackLabel = 'Remove from Playlist',
     this.onReorderTracks,
     this.onInspectAudio,
+    this.onManageTrackTags,
+    this.onAssignTrackWork,
     this.onTrackFocus,
     this.onGoToAlbum,
     this.onGoToArtist,
@@ -183,6 +201,32 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
   late final ValueNotifier<Offset> _columnsPositionNotifier;
   String? _selectedTrackId;
   int? _selectedTrackIndex;
+  List<Tag> _loadedEntityTags = const [];
+  int _entityTagRequestSeq = 0;
+
+  List<Tag> get _effectiveEntityTags => widget.entityTags ?? _loadedEntityTags;
+
+  Future<void> _loadEntityTags() async {
+    if (widget.entityTags != null ||
+        widget.entityType == null ||
+        widget.musicService == null ||
+        widget.entityId.isEmpty) {
+      return;
+    }
+    final requestSeq = ++_entityTagRequestSeq;
+    try {
+      final tags = await widget.musicService!.getEntityTags(
+        widget.entityId,
+        entityType: widget.entityType,
+      );
+      if (!mounted || requestSeq != _entityTagRequestSeq) return;
+      setState(() {
+        _loadedEntityTags = tags;
+      });
+    } catch (_) {
+      // Ignore transient errors when loading optional header tags.
+    }
+  }
 
   TrackActivationMode get _effectiveActivationMode =>
       widget.trackActivationMode ??
@@ -240,6 +284,7 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
     _internalColumnOrder = _normalizeColumnOrder(widget.columnOrder);
     _internalVisibleColumns = _normalizeVisibleColumns(widget.visibleColumns);
     _syncColumnsFromPreferences();
+    _loadEntityTags();
   }
 
   void _onPreferencesChanged() {
@@ -292,6 +337,12 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
     if (oldWidget.entityId != widget.entityId) {
       _selectedTrackId = null;
       _selectedTrackIndex = null;
+      _loadedEntityTags = const [];
+      _loadEntityTags();
+    } else if (oldWidget.entityTagsRevision != widget.entityTagsRevision ||
+        oldWidget.musicService != widget.musicService ||
+        oldWidget.entityType != widget.entityType) {
+      _loadEntityTags();
     } else if (_selectedTrackId != null) {
       final idx = widget.tracks.indexWhere((t) => t.id == _selectedTrackId);
       if (idx == -1) {
@@ -789,6 +840,25 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
                         ],
                       ],
                     ),
+                    if (_effectiveEntityTags.isNotEmpty) ...[
+                      const SizedBox(height: LyraSpacing.sm),
+                      Wrap(
+                        key: Key('${prefix}_detail_tags_wrap'),
+                        spacing: LyraSpacing.xs,
+                        runSpacing: LyraSpacing.xs,
+                        children: [
+                          for (final tag in _effectiveEntityTags)
+                            LyraBadge.outline(
+                              child: Text(
+                                tag.displayName,
+                                style: LyraTypography.small(
+                                  tokens,
+                                ).copyWith(color: tokens.textMuted),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: LyraSpacing.md),
                     Wrap(
                       spacing: LyraSpacing.sm,
@@ -812,6 +882,37 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
                           leading: const Icon(LucideIcons.shuffle, size: 16.0),
                           child: const Text('Shuffle All'),
                         ),
+                        if (widget.onManageEntityTags != null)
+                          LyraButton.outline(
+                            key: Key('${prefix}_manage_tags_button'),
+                            size: LyraButtonSize.sm,
+                            onPressed: widget.onManageEntityTags,
+                            leading: const Icon(LucideIcons.tag, size: 14.0),
+                            child: const Text('Manage Tags'),
+                          ),
+                        if (widget.onEditEntity != null)
+                          LyraButton.outline(
+                            key: Key('${prefix}_edit_entity_button'),
+                            size: LyraButtonSize.sm,
+                            onPressed: widget.onEditEntity,
+                            leading: const Icon(LucideIcons.pencil, size: 14.0),
+                            child: const Text('Edit'),
+                          ),
+                        if (widget.onDeleteEntity != null)
+                          LyraButton.outline(
+                            key: Key('${prefix}_delete_entity_button'),
+                            size: LyraButtonSize.sm,
+                            onPressed: widget.onDeleteEntity,
+                            leading: Icon(
+                              LucideIcons.trash2,
+                              size: 14.0,
+                              color: tokens.destructive,
+                            ),
+                            child: Text(
+                              'Delete',
+                              style: TextStyle(color: tokens.destructive),
+                            ),
+                          ),
                         ...widget.extraHeaderActions,
                       ],
                     ),
@@ -1183,6 +1284,12 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
         onInspectAudio: widget.onInspectAudio != null
             ? () => widget.onInspectAudio!(track)
             : null,
+        onManageTags: widget.onManageTrackTags != null
+            ? () => widget.onManageTrackTags!(track)
+            : null,
+        onAssignWork: widget.onAssignTrackWork != null
+            ? () => widget.onAssignTrackWork!(track)
+            : null,
         onGoToAlbum: widget.onGoToAlbum,
         onGoToArtist: widget.onGoToArtist,
       );
@@ -1239,6 +1346,8 @@ class _CollectionTrackRow extends StatefulWidget {
   final VoidCallback onAddToQueue;
   final VoidCallback? onRemove;
   final VoidCallback? onInspectAudio;
+  final VoidCallback? onManageTags;
+  final VoidCallback? onAssignWork;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
 
@@ -1264,6 +1373,8 @@ class _CollectionTrackRow extends StatefulWidget {
     required this.onAddToQueue,
     this.onRemove,
     this.onInspectAudio,
+    this.onManageTags,
+    this.onAssignWork,
     this.onGoToAlbum,
     this.onGoToArtist,
   });
@@ -1767,6 +1878,38 @@ class _CollectionTrackRowState extends State<_CollectionTrackRow> {
             leading: const Icon(LucideIcons.mic2, size: 16.0),
             onPressed: () => widget.onGoToArtist!(track.artist),
             child: const Text('Go to Artist'),
+          ),
+        if (widget.onManageTags != null)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.tag, size: 16.0),
+            onPressed: widget.onManageTags,
+            child: const Text('Manage Tags...'),
+          ),
+        if (widget.onAssignWork != null)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.layers, size: 16.0),
+            onPressed: widget.onAssignWork,
+            child: const Text('Assign Work...'),
+          ),
+        if (track.id.isNotEmpty)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.copy, size: 16.0),
+            onPressed: () => copyEntityHashToClipboard(
+              context,
+              value: track.id,
+              label: 'Track ID',
+            ),
+            child: Text('Copy Track ID (${shortEntityHash(track.id)})'),
+          ),
+        if (track.pcmHash.trim().isNotEmpty)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.fingerprintPattern, size: 16.0),
+            onPressed: () => copyEntityHashToClipboard(
+              context,
+              value: track.pcmHash,
+              label: 'PCM Hash',
+            ),
+            child: Text('Copy PCM Hash (${shortEntityHash(track.pcmHash)})'),
           ),
         if (widget.onRemove != null)
           ShadContextMenuItem(

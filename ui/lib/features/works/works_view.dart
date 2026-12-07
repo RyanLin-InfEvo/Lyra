@@ -17,6 +17,8 @@ import '../../design_system/widgets/lyra_badge.dart';
 import '../../design_system/widgets/lyra_checkbox.dart';
 import '../../design_system/widgets/lyra_table.dart';
 import '../../widgets/draggable_columns_overlay.dart';
+import '../common/context_menu_coordinator.dart';
+import '../common/entity_context_menu.dart';
 import '../models/work.dart';
 
 /// Columns available in the Musical Works table.
@@ -136,6 +138,9 @@ class WorkColumn {
 class WorksView extends StatefulWidget {
   final List<Work> works;
   final ValueChanged<Work>? onWorkSelected;
+  final ValueChanged<Work>? onManageTags;
+  final ValueChanged<Work>? onRenameWork;
+  final ValueChanged<Work>? onDeleteWork;
   final Set<WorkColumn>? visibleColumns;
   final ValueChanged<Set<WorkColumn>>? onVisibleColumnsChanged;
   final List<WorkColumn>? columnOrder;
@@ -145,6 +150,9 @@ class WorksView extends StatefulWidget {
     super.key,
     required this.works,
     this.onWorkSelected,
+    this.onManageTags,
+    this.onRenameWork,
+    this.onDeleteWork,
     this.visibleColumns,
     this.onVisibleColumnsChanged,
     this.columnOrder,
@@ -465,6 +473,15 @@ class _WorksViewState extends State<WorksView> {
                 columnOrder: _effectiveColumnOrder,
                 visibleColumns: _effectiveVisibleColumns,
                 onTap: () => widget.onWorkSelected?.call(work),
+                onManageTags: widget.onManageTags != null
+                    ? () => widget.onManageTags!(work)
+                    : null,
+                onRename: widget.onRenameWork != null
+                    ? () => widget.onRenameWork!(work)
+                    : null,
+                onDelete: widget.onDeleteWork != null
+                    ? () => widget.onDeleteWork!(work)
+                    : null,
                 tokens: tokens,
               );
             },
@@ -610,6 +627,9 @@ class _WorkRow extends StatefulWidget {
   final int index;
   final Work work;
   final VoidCallback onTap;
+  final VoidCallback? onManageTags;
+  final VoidCallback? onRename;
+  final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
   final List<WorkColumn> columnOrder;
   final Set<WorkColumn> visibleColumns;
@@ -618,6 +638,9 @@ class _WorkRow extends StatefulWidget {
     required this.index,
     required this.work,
     required this.onTap,
+    this.onManageTags,
+    this.onRename,
+    this.onDelete,
     required this.tokens,
     required this.columnOrder,
     required this.visibleColumns,
@@ -775,34 +798,75 @@ class _WorkRowState extends State<_WorkRow> {
     final dateText = work.displayDate;
 
     return RepaintBoundary(
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: LyraSpacing.xl,
-              vertical: LyraSpacing.md,
+      child: LyraEntityContextMenu(
+        items: [
+          if (widget.onManageTags != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.tag, size: 16.0),
+              onPressed: widget.onManageTags,
+              child: const Text('Manage Tags...'),
             ),
-            decoration: BoxDecoration(
-              color: _isHovered
-                  ? tokens.secondary.withValues(alpha: 0.5)
-                  : null,
-              border: Border(
-                bottom: BorderSide(
-                  color: tokens.border.withValues(alpha: 0.4),
-                  width: 1.0,
-                ),
+          if (work.id.isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.copy, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: work.id,
+                label: 'Work Hash',
+              ),
+              child: Text('Copy Hash (${shortEntityHash(work.id)})'),
+            ),
+          if (widget.onRename != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.pencil, size: 16.0),
+              onPressed: widget.onRename,
+              child: const Text('Rename...'),
+            ),
+          if (widget.onDelete != null) ...[
+            buildContextMenuDivider(tokens),
+            ShadContextMenuItem(
+              leading: Icon(
+                LucideIcons.trash2,
+                size: 16.0,
+                color: tokens.destructive,
+              ),
+              onPressed: widget.onDelete,
+              child: Text(
+                'Delete...',
+                style: TextStyle(color: tokens.destructive),
               ),
             ),
-            child: Row(
-              children: [
-                for (final col in widget.columnOrder)
-                  if (widget.visibleColumns.contains(col))
-                    _buildCell(col, tokens, dateText),
-              ],
+          ],
+        ],
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _isHovered = true),
+          onExit: (_) => setState(() => _isHovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: LyraSpacing.xl,
+                vertical: LyraSpacing.md,
+              ),
+              decoration: BoxDecoration(
+                color: _isHovered
+                    ? tokens.secondary.withValues(alpha: 0.5)
+                    : null,
+                border: Border(
+                  bottom: BorderSide(
+                    color: tokens.border.withValues(alpha: 0.4),
+                    width: 1.0,
+                  ),
+                ),
+              ),
+              child: Row(
+                children: [
+                  for (final col in widget.columnOrder)
+                    if (widget.visibleColumns.contains(col))
+                      _buildCell(col, tokens, dateText),
+                ],
+              ),
             ),
           ),
         ),

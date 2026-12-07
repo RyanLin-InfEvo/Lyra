@@ -765,6 +765,30 @@ class MockLyraState {
     return ok(_cloneMap(work), message: 'Update Work success.');
   }
 
+  Map<String, dynamic> deleteWork(Map<String, dynamic> params) {
+    final targetRes = _extractEntityIdOrAlias(
+      params,
+      aliasKey: 'work_id',
+      entityLabel: 'work',
+    );
+    if (targetRes.error != null) return targetRes.error!;
+    final targetId = targetRes.id!;
+    final idx = _works.indexWhere((w) => w['id'] == targetId);
+    if (idx < 0) {
+      return err(404, 'WorkNotFound', 'Work not found: $targetId');
+    }
+    _works.removeAt(idx);
+    for (final track in _tracks) {
+      if (track['work_id'] == targetId) {
+        track['work_id'] = null;
+      }
+    }
+    _entityTags.removeWhere((e) => e['entity_id'] == targetId);
+    _entityImages.removeWhere((e) => e['entity_id'] == targetId);
+    _entityTexts.removeWhere((e) => e['entity_id'] == targetId);
+    return ok({'id': targetId}, message: 'Delete Work success.');
+  }
+
   // ---------------------------------------------------------------------------
   // Domain: Tracks
   // ---------------------------------------------------------------------------
@@ -866,12 +890,27 @@ class MockLyraState {
     final fieldErr = _validateTrackFields(params);
     if (fieldErr != null) return fieldErr;
 
+    final rawWorkId = params['work_id'];
+    if (rawWorkId != null) {
+      final workId = (rawWorkId as String).trim();
+      if (workId.isEmpty) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'work_id' must be a non-empty string",
+        );
+      }
+      if (_findById(_works, workId) == null) {
+        return err(404, 'WorkNotFound', 'Work not found: $workId');
+      }
+    }
+
     final idOpt = params['id'] as String?;
     final id = (idOpt != null && idOpt.isNotEmpty) ? idOpt : _nextId('trk');
     final record = <String, dynamic>{
       'id': id,
       'pcm_hash': pcmRes.value!,
-      'work_id': params['work_id'],
+      'work_id': rawWorkId is String ? rawWorkId.trim() : null,
       'title': params['title'] ?? 'Untitled Track',
       'recording_year': params['recording_year'],
       'recording_month': params['recording_month'],
@@ -911,6 +950,20 @@ class MockLyraState {
     final fieldErr = _validateTrackFields(params);
     if (fieldErr != null) return fieldErr;
 
+    if (params.containsKey('work_id') && params['work_id'] != null) {
+      final workId = (params['work_id'] as String).trim();
+      if (workId.isEmpty) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'work_id' must be a non-empty string or null",
+        );
+      }
+      if (_findById(_works, workId) == null) {
+        return err(404, 'WorkNotFound', 'Work not found: $workId');
+      }
+    }
+
     final track = _findById(_tracks, idRes.value!);
     if (track == null) {
       return err(404, 'TrackNotFound', 'Track not found: ${idRes.value}');
@@ -943,13 +996,13 @@ class MockLyraState {
     for (final k in editableKeys) {
       if (params.containsKey(k)) {
         if (params[k] != null) {
-          track[k] = params[k];
+          track[k] = k == 'work_id' ? (params[k] as String).trim() : params[k];
           updated = true;
           if (k == 'artist_name') track['_artist_overridden'] = true;
           if (k == 'album_title' || k == 'track_number') {
             track['_album_overridden'] = true;
           }
-        } else if (k == 'artist_name' || k == 'album_title') {
+        } else if (k == 'artist_name' || k == 'album_title' || k == 'work_id') {
           track[k] = null;
           updated = true;
           if (k == 'artist_name') track['_artist_overridden'] = true;
@@ -1446,6 +1499,26 @@ class MockLyraState {
     return ok(_cloneMap(artist), message: 'Update Artist success.');
   }
 
+  Map<String, dynamic> deleteArtist(Map<String, dynamic> params) {
+    final targetRes = _extractEntityIdOrAlias(
+      params,
+      aliasKey: 'artist_id',
+      entityLabel: 'artist',
+    );
+    if (targetRes.error != null) return targetRes.error!;
+    final targetId = targetRes.id!;
+    final idx = _artists.indexWhere((a) => a['id'] == targetId);
+    if (idx < 0) {
+      return err(404, 'ArtistNotFound', 'Artist not found: $targetId');
+    }
+    _artists.removeAt(idx);
+    _trackArtists.removeWhere((l) => l['artist_id'] == targetId);
+    _entityTags.removeWhere((e) => e['entity_id'] == targetId);
+    _entityImages.removeWhere((e) => e['entity_id'] == targetId);
+    _entityTexts.removeWhere((e) => e['entity_id'] == targetId);
+    return ok({'id': targetId}, message: 'Delete Artist success.');
+  }
+
   Map<String, dynamic> getArtistTracks(Map<String, dynamic> params) {
     final idRes = _reqString(params, 'artist_id');
     if (idRes.error != null) return idRes.error!;
@@ -1614,6 +1687,26 @@ class MockLyraState {
       return err(400, 'InvalidValue', 'No update fields provided');
     }
     return ok(_cloneMap(album), message: 'Update Album success.');
+  }
+
+  Map<String, dynamic> deleteAlbum(Map<String, dynamic> params) {
+    final targetRes = _extractEntityIdOrAlias(
+      params,
+      aliasKey: 'album_id',
+      entityLabel: 'album',
+    );
+    if (targetRes.error != null) return targetRes.error!;
+    final targetId = targetRes.id!;
+    final idx = _albums.indexWhere((a) => a['id'] == targetId);
+    if (idx < 0) {
+      return err(404, 'AlbumNotFound', 'Album not found: $targetId');
+    }
+    _albums.removeAt(idx);
+    _trackAlbums.removeWhere((l) => l['album_id'] == targetId);
+    _entityTags.removeWhere((e) => e['entity_id'] == targetId);
+    _entityImages.removeWhere((e) => e['entity_id'] == targetId);
+    _entityTexts.removeWhere((e) => e['entity_id'] == targetId);
+    return ok({'id': targetId}, message: 'Delete Album success.');
   }
 
   Map<String, dynamic> getAlbumTracks(Map<String, dynamic> params) {
@@ -1890,46 +1983,55 @@ class MockLyraState {
     return ok(_hydratePlaylist(pl), message: 'Update Playlist success.');
   }
 
-  ({String? id, Map<String, dynamic>? error}) _extractPlaylistIdOrAlias(
-    Map<String, dynamic> params,
-  ) {
+  ({String? id, Map<String, dynamic>? error}) _extractEntityIdOrAlias(
+    Map<String, dynamic> params, {
+    required String aliasKey,
+    required String entityLabel,
+  }) {
     final hasId = params.containsKey('id') && params['id'] != null;
-    final hasPlId =
-        params.containsKey('playlist_id') && params['playlist_id'] != null;
-    if (!hasId && !hasPlId) {
+    final hasAlias = params.containsKey(aliasKey) && params[aliasKey] != null;
+    if (!hasId && !hasAlias) {
       return (
         id: null,
         error: err(
           400,
           'MissingParameter',
-          "Missing required parameter 'playlist_id' or 'id'",
+          "Missing required parameter '$aliasKey' or 'id'",
         ),
       );
     }
     final idVal = params['id'];
-    final plIdVal = params['playlist_id'];
+    final aliasVal = params[aliasKey];
     if ((hasId && (idVal is! String || idVal.trim().isEmpty)) ||
-        (hasPlId && (plIdVal is! String || plIdVal.trim().isEmpty))) {
+        (hasAlias && (aliasVal is! String || aliasVal.trim().isEmpty))) {
       return (
         id: null,
-        error: err(400, 'InvalidValue', 'Invalid playlist identifier'),
+        error: err(400, 'InvalidValue', 'Invalid $entityLabel identifier'),
       );
     }
     if (hasId &&
-        hasPlId &&
-        (idVal as String).trim() != (plIdVal as String).trim()) {
+        hasAlias &&
+        (idVal as String).trim() != (aliasVal as String).trim()) {
       return (
         id: null,
         error: err(
           400,
           'InvalidValue',
-          "Conflicting 'id' and 'playlist_id' parameters",
+          "Conflicting 'id' and '$aliasKey' parameters",
         ),
       );
     }
-    final target = ((hasPlId ? plIdVal : idVal) as String).trim();
+    final target = ((hasAlias ? aliasVal : idVal) as String).trim();
     return (id: target, error: null);
   }
+
+  ({String? id, Map<String, dynamic>? error}) _extractPlaylistIdOrAlias(
+    Map<String, dynamic> params,
+  ) => _extractEntityIdOrAlias(
+    params,
+    aliasKey: 'playlist_id',
+    entityLabel: 'playlist',
+  );
 
   Map<String, dynamic> deletePlaylist(Map<String, dynamic> params) {
     final targetRes = _extractPlaylistIdOrAlias(params);
@@ -2779,6 +2881,74 @@ class MockLyraState {
     return ok(_cloneMap(record), code: 201, message: 'Create Tag success.');
   }
 
+  Map<String, dynamic> updateTag(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final id = idRes.value!;
+
+    final hasName = params.containsKey('name');
+    final hasCategory = params.containsKey('category');
+    if (!hasName && !hasCategory) {
+      return err(
+        400,
+        'InvalidValue',
+        'At least one of name or category must be provided',
+      );
+    }
+
+    String? newName;
+    if (hasName) {
+      final rawName = params['name'];
+      if (rawName is! String ||
+          rawName.trim().isEmpty ||
+          _hasControlChars(rawName)) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'name' must be a non-empty single-line string",
+        );
+      }
+      newName = rawName.trim();
+    }
+
+    String? newCategory;
+    if (hasCategory) {
+      final rawCat = params['category'];
+      if (rawCat is! String ||
+          rawCat.trim().isEmpty ||
+          _hasControlChars(rawCat)) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'category' must be a non-empty single-line string",
+        );
+      }
+      newCategory = rawCat.trim();
+    }
+
+    final tag = _findById(_tags, id);
+    if (tag == null) {
+      return err(404, 'TagNotFound', 'Tag not found: $id');
+    }
+
+    if (newName != null) {
+      final duplicate = _tags.any(
+        (t) =>
+            t['id'] != id &&
+            (t['name'] as String).toLowerCase() == newName!.toLowerCase(),
+      );
+      if (duplicate) {
+        return err(409, 'Conflict', 'Tag already exists: $newName');
+      }
+      tag['name'] = newName;
+    }
+    if (newCategory != null) {
+      tag['category'] = newCategory;
+    }
+
+    return ok(_cloneMap(tag), message: 'Update Tag success.');
+  }
+
   Map<String, dynamic> deleteTag(Map<String, dynamic> params) {
     final idRes = _reqString(params, 'id');
     if (idRes.error != null) return idRes.error!;
@@ -2880,6 +3050,35 @@ class MockLyraState {
         .map(_cloneMap)
         .toList();
     return ok(tags);
+  }
+
+  Map<String, dynamic> getTagEntities(Map<String, dynamic> params) {
+    final tagRes = _reqString(params, 'tag_id');
+    if (tagRes.error != null) return tagRes.error!;
+    final entityTypeErr = _validateOptionalTagEntityType(params['entity_type']);
+    if (entityTypeErr != null) return entityTypeErr;
+
+    final tagId = tagRes.value!;
+    final filterType = params['entity_type'] as String?;
+    if (_findById(_tags, tagId) == null) {
+      return err(404, 'TagNotFound', 'Tag not found: $tagId');
+    }
+
+    final results = <Map<String, String>>[];
+    for (final link in _entityTags) {
+      if (link['tag_id'] != tagId) continue;
+      final entityId = link['entity_id']!;
+      final actualType = _contentEntityTypeOf(entityId);
+      if (actualType == null) continue;
+      if (filterType != null && actualType != filterType) continue;
+      results.add({'entity_id': entityId, 'entity_type': actualType});
+    }
+    results.sort((a, b) {
+      final typeCmp = a['entity_type']!.compareTo(b['entity_type']!);
+      if (typeCmp != 0) return typeCmp;
+      return a['entity_id']!.compareTo(b['entity_id']!);
+    });
+    return ok(results);
   }
 
   Map<String, dynamic>? _validateOptionalTagEntityType(dynamic raw) {

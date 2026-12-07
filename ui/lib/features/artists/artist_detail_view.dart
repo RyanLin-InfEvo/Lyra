@@ -10,6 +10,8 @@ import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
 import '../../widgets/lyra_local_image.dart';
 import '../common/collection_detail_view.dart';
+import '../common/context_menu_coordinator.dart';
+import '../common/entity_context_menu.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
 import '../models/track.dart';
@@ -27,6 +29,11 @@ class ArtistDetailView extends StatelessWidget {
   final MusicService? musicService;
   final VoidCallback onBack;
   final ValueChanged<Album>? onAlbumSelected;
+  final ValueChanged<Album>? onPlayNextAlbum;
+  final ValueChanged<Album>? onAddToQueueAlbum;
+  final ValueChanged<Album>? onManageAlbumTags;
+  final ValueChanged<Album>? onEditAlbum;
+  final ValueChanged<Album>? onDeleteAlbum;
   final PlaybackQueueController? playbackController;
   final VoidCallback? onPlayAll;
   final VoidCallback? onShuffleAll;
@@ -34,6 +41,12 @@ class ArtistDetailView extends StatelessWidget {
   final ValueChanged<Track>? onPlayNext;
   final ValueChanged<Track>? onAddToQueue;
   final ValueChanged<Track>? onInspectAudio;
+  final ValueChanged<Track>? onManageTrackTags;
+  final ValueChanged<Track>? onAssignTrackWork;
+  final VoidCallback? onManageEntityTags;
+  final VoidCallback? onEditEntity;
+  final VoidCallback? onDeleteEntity;
+  final int entityTagsRevision;
   final ValueChanged<Track>? onTrackFocus;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
@@ -66,6 +79,11 @@ class ArtistDetailView extends StatelessWidget {
     this.musicService,
     required this.onBack,
     this.onAlbumSelected,
+    this.onPlayNextAlbum,
+    this.onAddToQueueAlbum,
+    this.onManageAlbumTags,
+    this.onEditAlbum,
+    this.onDeleteAlbum,
     this.playbackController,
     this.onPlayAll,
     this.onShuffleAll,
@@ -73,6 +91,12 @@ class ArtistDetailView extends StatelessWidget {
     this.onPlayNext,
     this.onAddToQueue,
     this.onInspectAudio,
+    this.onManageTrackTags,
+    this.onAssignTrackWork,
+    this.onManageEntityTags,
+    this.onEditEntity,
+    this.onDeleteEntity,
+    this.entityTagsRevision = 0,
     this.onTrackFocus,
     this.onGoToAlbum,
     this.onGoToArtist,
@@ -104,6 +128,11 @@ class ArtistDetailView extends StatelessWidget {
 
     return CollectionDetailView(
       entityId: artist.id,
+      entityType: 'artist',
+      onManageEntityTags: onManageEntityTags,
+      onEditEntity: onEditEntity,
+      onDeleteEntity: onDeleteEntity,
+      entityTagsRevision: entityTagsRevision,
       keyPrefix: 'artist',
       musicService: musicService,
       backLabel: 'Artists',
@@ -133,6 +162,11 @@ class ArtistDetailView extends StatelessWidget {
               albums: albums,
               musicService: musicService,
               onAlbumSelected: onAlbumSelected,
+              onPlayNextAlbum: onPlayNextAlbum,
+              onAddToQueueAlbum: onAddToQueueAlbum,
+              onManageAlbumTags: onManageAlbumTags,
+              onEditAlbum: onEditAlbum,
+              onDeleteAlbum: onDeleteAlbum,
             ),
       emptyIcon: LucideIcons.mic2,
       emptyTitle: 'No tracks for this artist',
@@ -148,6 +182,8 @@ class ArtistDetailView extends StatelessWidget {
       onPlayNext: onPlayNext,
       onAddToQueue: onAddToQueue,
       onInspectAudio: onInspectAudio,
+      onManageTrackTags: onManageTrackTags,
+      onAssignTrackWork: onAssignTrackWork,
       onTrackFocus: onTrackFocus,
       onGoToAlbum: onGoToAlbum,
       onGoToArtist: onGoToArtist,
@@ -171,11 +207,21 @@ class _ArtistAlbumsShelf extends StatefulWidget {
   final List<Album> albums;
   final MusicService? musicService;
   final ValueChanged<Album>? onAlbumSelected;
+  final ValueChanged<Album>? onPlayNextAlbum;
+  final ValueChanged<Album>? onAddToQueueAlbum;
+  final ValueChanged<Album>? onManageAlbumTags;
+  final ValueChanged<Album>? onEditAlbum;
+  final ValueChanged<Album>? onDeleteAlbum;
 
   const _ArtistAlbumsShelf({
     required this.albums,
     this.musicService,
     this.onAlbumSelected,
+    this.onPlayNextAlbum,
+    this.onAddToQueueAlbum,
+    this.onManageAlbumTags,
+    this.onEditAlbum,
+    this.onDeleteAlbum,
   });
 
   @override
@@ -238,6 +284,21 @@ class _ArtistAlbumsShelfState extends State<_ArtistAlbumsShelf> {
                       onTap: widget.onAlbumSelected != null
                           ? () => widget.onAlbumSelected!(widget.albums[i])
                           : null,
+                      onPlayNext: widget.onPlayNextAlbum != null
+                          ? () => widget.onPlayNextAlbum!(widget.albums[i])
+                          : null,
+                      onAddToQueue: widget.onAddToQueueAlbum != null
+                          ? () => widget.onAddToQueueAlbum!(widget.albums[i])
+                          : null,
+                      onManageTags: widget.onManageAlbumTags != null
+                          ? () => widget.onManageAlbumTags!(widget.albums[i])
+                          : null,
+                      onEdit: widget.onEditAlbum != null
+                          ? () => widget.onEditAlbum!(widget.albums[i])
+                          : null,
+                      onDelete: widget.onDeleteAlbum != null
+                          ? () => widget.onDeleteAlbum!(widget.albums[i])
+                          : null,
                     ),
                   ],
                 ],
@@ -254,8 +315,22 @@ class _ArtistAlbumCard extends StatefulWidget {
   final Album album;
   final MusicService? musicService;
   final VoidCallback? onTap;
+  final VoidCallback? onPlayNext;
+  final VoidCallback? onAddToQueue;
+  final VoidCallback? onManageTags;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
 
-  const _ArtistAlbumCard({required this.album, this.musicService, this.onTap});
+  const _ArtistAlbumCard({
+    required this.album,
+    this.musicService,
+    this.onTap,
+    this.onPlayNext,
+    this.onAddToQueue,
+    this.onManageTags,
+    this.onEdit,
+    this.onDelete,
+  });
 
   @override
   State<_ArtistAlbumCard> createState() => _ArtistAlbumCardState();
@@ -282,116 +357,170 @@ class _ArtistAlbumCardState extends State<_ArtistAlbumCard> {
         : (album.format ?? '');
     final isHighlighted = _isHovered || _isFocused;
 
-    return Semantics(
-      button: widget.onTap != null,
-      label: album.displayTitle,
-      child: Focus(
-        focusNode: _focusNode,
-        canRequestFocus: widget.onTap != null,
-        onFocusChange: (focused) {
-          if (mounted) setState(() => _isFocused = focused);
-        },
-        onKeyEvent: (_, event) {
-          if (widget.onTap != null &&
-              event is KeyDownEvent &&
-              (event.logicalKey == LogicalKeyboardKey.enter ||
-                  event.logicalKey == LogicalKeyboardKey.space)) {
-            widget.onTap!();
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: MouseRegion(
-          cursor: widget.onTap != null
-              ? SystemMouseCursors.click
-              : SystemMouseCursors.basic,
-          onEnter: (_) => setState(() => _isHovered = true),
-          onExit: (_) => setState(() => _isHovered = false),
-          child: GestureDetector(
-            key: Key('artist_album_card_${album.id}'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              if (widget.onTap != null) {
-                _focusNode.requestFocus();
-                widget.onTap!();
-              }
-            },
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(
-                minWidth: 164.0,
-                maxWidth: 220.0,
-              ),
-              child: Container(
-                padding: const EdgeInsets.all(LyraSpacing.sm),
-                decoration: BoxDecoration(
-                  color: isHighlighted ? tokens.surfaceElevated : tokens.card,
-                  borderRadius: LyraRadius.mdRadius,
-                  border: Border.all(
-                    color: isHighlighted
-                        ? tokens.primary.withValues(alpha: 0.6)
-                        : tokens.border,
-                    width: 1.0,
-                  ),
+    return LyraEntityContextMenu(
+      items: [
+        if (widget.onPlayNext != null)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.listStart, size: 16.0),
+            onPressed: widget.onPlayNext,
+            child: const Text('Play Next'),
+          ),
+        if (widget.onAddToQueue != null)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.listEnd, size: 16.0),
+            onPressed: widget.onAddToQueue,
+            child: const Text('Add to Queue'),
+          ),
+        if (widget.onManageTags != null)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.tag, size: 16.0),
+            onPressed: widget.onManageTags,
+            child: const Text('Manage Tags...'),
+          ),
+        if (album.id.isNotEmpty)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.copy, size: 16.0),
+            onPressed: () => copyEntityHashToClipboard(
+              context,
+              value: album.id,
+              label: 'Album Hash',
+            ),
+            child: Text('Copy Hash (${shortEntityHash(album.id)})'),
+          ),
+        if (widget.onEdit != null)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.pencil, size: 16.0),
+            onPressed: widget.onEdit,
+            child: const Text('Edit...'),
+          ),
+        if (widget.onDelete != null) ...[
+          buildContextMenuDivider(tokens),
+          ShadContextMenuItem(
+            leading: Icon(
+              LucideIcons.trash2,
+              size: 16.0,
+              color: tokens.destructive,
+            ),
+            onPressed: widget.onDelete,
+            child: Text(
+              'Delete...',
+              style: TextStyle(color: tokens.destructive),
+            ),
+          ),
+        ],
+      ],
+      child: Semantics(
+        button: widget.onTap != null,
+        label: album.displayTitle,
+        child: Focus(
+          focusNode: _focusNode,
+          canRequestFocus: widget.onTap != null,
+          onFocusChange: (focused) {
+            if (mounted) setState(() => _isFocused = focused);
+          },
+          onKeyEvent: (_, event) {
+            if (widget.onTap != null &&
+                event is KeyDownEvent &&
+                (event.logicalKey == LogicalKeyboardKey.enter ||
+                    event.logicalKey == LogicalKeyboardKey.space)) {
+              widget.onTap!();
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: MouseRegion(
+            cursor: widget.onTap != null
+                ? SystemMouseCursors.click
+                : SystemMouseCursors.basic,
+            onEnter: (_) => setState(() => _isHovered = true),
+            onExit: (_) => setState(() => _isHovered = false),
+            child: GestureDetector(
+              key: Key('artist_album_card_${album.id}'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (widget.onTap != null) {
+                  _focusNode.requestFocus();
+                  widget.onTap!();
+                }
+              },
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  minWidth: 164.0,
+                  maxWidth: 220.0,
                 ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 44.0,
-                      height: 44.0,
-                      decoration: BoxDecoration(
-                        color: album.coverColor.withValues(alpha: 0.2),
-                        borderRadius: LyraRadius.smRadius,
-                        border: Border.all(color: tokens.borderSubtle),
-                      ),
-                      child: LyraCoverImage(
-                        entityKey: album.id.isNotEmpty
-                            ? 'album:${album.id}'
-                            : null,
-                        loader:
-                            widget.musicService != null && album.id.isNotEmpty
-                            ? () => widget.musicService!.getAlbumCover(album.id)
-                            : null,
+                child: Container(
+                  padding: const EdgeInsets.all(LyraSpacing.sm),
+                  decoration: BoxDecoration(
+                    color: isHighlighted ? tokens.surfaceElevated : tokens.card,
+                    borderRadius: LyraRadius.mdRadius,
+                    border: Border.all(
+                      color: isHighlighted
+                          ? tokens.primary.withValues(alpha: 0.6)
+                          : tokens.border,
+                      width: 1.0,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
                         width: 44.0,
                         height: 44.0,
-                        borderRadius: LyraRadius.smRadius,
-                        fallback: Icon(
-                          LucideIcons.disc,
-                          size: 20.0,
-                          color: tokens.primary,
+                        decoration: BoxDecoration(
+                          color: album.coverColor.withValues(alpha: 0.2),
+                          borderRadius: LyraRadius.smRadius,
+                          border: Border.all(color: tokens.borderSubtle),
+                        ),
+                        child: LyraCoverImage(
+                          entityKey: album.id.isNotEmpty
+                              ? 'album:${album.id}'
+                              : null,
+                          loader:
+                              widget.musicService != null && album.id.isNotEmpty
+                              ? () =>
+                                    widget.musicService!.getAlbumCover(album.id)
+                              : null,
+                          width: 44.0,
+                          height: 44.0,
+                          borderRadius: LyraRadius.smRadius,
+                          fallback: Icon(
+                            LucideIcons.disc,
+                            size: 20.0,
+                            color: tokens.primary,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: LyraSpacing.sm),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            album.displayTitle,
-                            style: LyraTypography.small(tokens).copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: tokens.text,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          if (subtitleText.isNotEmpty) ...[
-                            const SizedBox(height: 2.0),
+                      const SizedBox(width: LyraSpacing.sm),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
                             Text(
-                              subtitleText,
+                              album.displayTitle,
                               style: LyraTypography.small(tokens).copyWith(
-                                fontSize: 11.0,
-                                color: tokens.textMuted,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.text,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
+                            if (subtitleText.isNotEmpty) ...[
+                              const SizedBox(height: 2.0),
+                              Text(
+                                subtitleText,
+                                style: LyraTypography.small(tokens).copyWith(
+                                  fontSize: 11.0,
+                                  color: tokens.textMuted,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

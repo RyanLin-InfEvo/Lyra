@@ -17,6 +17,7 @@ import '../../../../design_system/widgets/lyra_checkbox.dart';
 import '../../../../widgets/draggable_columns_overlay.dart';
 import '../../../../widgets/threshold_reorderable_drag_start_listener.dart';
 import '../../../common/context_menu_coordinator.dart';
+import '../../../common/entity_context_menu.dart';
 import '../../../models/track.dart';
 import '../../../services/music_service.dart';
 import '../../../settings/services/preferences_service.dart';
@@ -42,6 +43,8 @@ class UpNextTab extends StatefulWidget {
   final String? queueSource;
   final void Function(Track track)? onAddToPlaylist;
   final void Function(Track track)? onInspectAudio;
+  final void Function(Track track)? onManageTrackTags;
+  final void Function(Track track)? onAssignTrackWork;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
   final TrackListViewMode? viewMode;
@@ -67,6 +70,8 @@ class UpNextTab extends StatefulWidget {
     this.queueSource,
     this.onAddToPlaylist,
     this.onInspectAudio,
+    this.onManageTrackTags,
+    this.onAssignTrackWork,
     this.onGoToAlbum,
     this.onGoToArtist,
     this.viewMode,
@@ -775,6 +780,10 @@ class _UpNextTabState extends State<UpNextTab> {
                                                 widget.onAddToPlaylist,
                                             onInspectAudio:
                                                 widget.onInspectAudio,
+                                            onManageTrackTags:
+                                                widget.onManageTrackTags,
+                                            onAssignTrackWork:
+                                                widget.onAssignTrackWork,
                                             onGoToAlbum: widget.onGoToAlbum,
                                             onGoToArtist: widget.onGoToArtist,
                                           );
@@ -858,6 +867,8 @@ class _QueueItemRow extends StatefulWidget {
   final PlaybackQueueController playbackController;
   final void Function(Track track)? onAddToPlaylist;
   final void Function(Track track)? onInspectAudio;
+  final void Function(Track track)? onManageTrackTags;
+  final void Function(Track track)? onAssignTrackWork;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
 
@@ -875,6 +886,8 @@ class _QueueItemRow extends StatefulWidget {
     required this.playbackController,
     this.onAddToPlaylist,
     this.onInspectAudio,
+    this.onManageTrackTags,
+    this.onAssignTrackWork,
     this.onGoToAlbum,
     this.onGoToArtist,
   });
@@ -1309,6 +1322,40 @@ class _QueueItemRowState extends State<_QueueItemRow> {
                   widget.onGoToArtist!(track.artist);
                 },
                 child: const Text('Go to Artist'),
+              ),
+            if (widget.onManageTrackTags != null)
+              ShadContextMenuItem(
+                leading: const Icon(LucideIcons.tag, size: 16.0),
+                onPressed: () => widget.onManageTrackTags!(track),
+                child: const Text('Manage Tags...'),
+              ),
+            if (widget.onAssignTrackWork != null)
+              ShadContextMenuItem(
+                leading: const Icon(LucideIcons.layers, size: 16.0),
+                onPressed: () => widget.onAssignTrackWork!(track),
+                child: const Text('Assign Work...'),
+              ),
+            if (track.id.isNotEmpty)
+              ShadContextMenuItem(
+                leading: const Icon(LucideIcons.copy, size: 16.0),
+                onPressed: () => copyEntityHashToClipboard(
+                  context,
+                  value: track.id,
+                  label: 'Track ID',
+                ),
+                child: Text('Copy Track ID (${shortEntityHash(track.id)})'),
+              ),
+            if (track.pcmHash.trim().isNotEmpty)
+              ShadContextMenuItem(
+                leading: const Icon(LucideIcons.fingerprintPattern, size: 16.0),
+                onPressed: () => copyEntityHashToClipboard(
+                  context,
+                  value: track.pcmHash,
+                  label: 'PCM Hash',
+                ),
+                child: Text(
+                  'Copy PCM Hash (${shortEntityHash(track.pcmHash)})',
+                ),
               ),
             ShadContextMenuItem(
               leading: const Icon(LucideIcons.trash2, size: 16.0),

@@ -25,6 +25,7 @@ import '../artists/artist_detail_view.dart';
 import '../artists/artists_view.dart';
 import '../audio/controllers/audio_device_controller.dart';
 import '../cas_pool/cas_view.dart';
+import '../common/dialogs/dialogs.dart';
 import '../import/import_modal.dart';
 import '../inspector/audio_inspector_drawer.dart';
 import '../models/album.dart';
@@ -162,6 +163,7 @@ class AppShellState extends State<AppShell> {
   bool _isTracksFilterBuilderExpanded = false;
   bool _isLoading = true;
   int _loadCatalogCallId = 0;
+  int _entityTagsRevision = 0;
   Map<String, List<Track>> _albumTracksById = {};
   Map<String, List<Track>> _artistTracksById = {};
 
@@ -1613,8 +1615,20 @@ class AppShellState extends State<AppShell> {
     _showBatchAddToPlaylistDialog([effectiveTrack]);
   }
 
-  void _showBatchTagDialog(List<Track> tracks) {
-    if (tracks.isEmpty) return;
+  void _showMutationError(String actionLabel, Object error) {
+    if (!mounted) return;
+    _toastController.showMessage(
+      title: 'Failed to $actionLabel',
+      message: '$error',
+      variant: LyraToastVariant.destructive,
+    );
+  }
+
+  void _showBatchTagDialog(
+    List<Track> tracks, {
+    List<({String id, String entityType})> extraEntities = const [],
+  }) {
+    if (tracks.isEmpty && extraEntities.isEmpty) return;
     final scope = LyraDesignSystemScope.of(context);
     showDialog<void>(
       context: context,
@@ -1628,28 +1642,483 @@ class AppShellState extends State<AppShell> {
           tags: _tags,
           musicService: widget.musicService,
           onTagApplied: (tag) async {
-            setState(() {
-              if (!_tags.any((t) => t.id == tag.id)) {
-                _tags = [..._tags, tag];
-              }
-              final set = _taggedTrackIdsByTag.putIfAbsent(
-                tag.id,
-                () => <String>{},
+            final succeededTrackIds = <String>[];
+            int extraSucceeded = 0;
+            int failedCount = 0;
+            Object? lastError;
+
+            await Future.wait([
+              for (final track in tracks)
+                widget.musicService
+                    .assignTag(
+                      entityId: track.id,
+                      tagId: tag.id,
+                      entityType: 'track',
+                    )
+                    .then((_) {
+                      succeededTrackIds.add(track.id);
+                    })
+                    .catchError((Object e) {
+                      failedCount++;
+                      lastError = e;
+                    }),
+              for (final entity in extraEntities)
+                widget.musicService
+                    .assignTag(
+                      entityId: entity.id,
+                      tagId: tag.id,
+                      entityType: entity.entityType,
+                    )
+                    .then((_) {
+                      extraSucceeded++;
+                    })
+                    .catchError((Object e) {
+                      failedCount++;
+                      lastError = e;
+                    }),
+            ]);
+            if (!mounted) return;
+            if (succeededTrackIds.isNotEmpty || extraSucceeded > 0) {
+              setState(() {
+                if (!_tags.any((t) => t.id == tag.id)) {
+                  _tags = [..._tags, tag];
+                }
+                if (succeededTrackIds.isNotEmpty) {
+                  final set = _taggedTrackIdsByTag.putIfAbsent(
+                    tag.id,
+                    () => <String>{},
+                  );
+                  set.addAll(succeededTrackIds);
+                }
+                final effectiveCatalogTracks = _catalogTracks.isNotEmpty
+                    ? _catalogTracks
+                    : _tracks;
+                _tagTrackCounts = _computeTagTrackCounts(
+                  _tags,
+                  effectiveCatalogTracks,
+                  _taggedTrackIdsByTag,
+                );
+                _entityTagsRevision += 1;
+              });
+            }
+            if (failedCount > 0) {
+              _showMutationError(
+                'assign tag',
+                '$failedCount item(s) failed${lastError != null ? ': $lastError' : ''}',
               );
-              set.addAll(tracks.map((t) => t.id));
-              final effectiveCatalogTracks = _catalogTracks.isNotEmpty
-                  ? _catalogTracks
-                  : _tracks;
-              _tagTrackCounts = _computeTagTrackCounts(
-                _tags,
-                effectiveCatalogTracks,
-                _taggedTrackIdsByTag,
-              );
-            });
+            }
           },
         ),
       ),
     );
+  }
+
+  Future<void> _showManageEntityTagsDialog({
+    required String entityId,
+    required String entityType,
+    required String entityName,
+  }) async {
+    if (entityId.isEmpty) return;
+    final scope = LyraDesignSystemScope.of(context);
+    bool changed = false;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: ManageEntityTagsDialog(
+          musicService: widget.musicService,
+          entityId: entityId,
+          entityType: entityType,
+          entityName: entityName,
+          onChanged: () {
+            changed = true;
+          },
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (changed) {
+      setState(() {
+        _entityTagsRevision += 1;
+      });
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    }
+  }
+
+  Future<void> _showAssignWorkDialog(Track track) async {
+    if (track.id.isEmpty) return;
+    final scope = LyraDesignSystemScope.of(context);
+    await showDialog<Track>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: AssignWorkDialog(
+          musicService: widget.musicService,
+          track: track,
+          onWorkChanged: _handleTrackUpdated,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showEditPlaylistDialog(Playlist playlist) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final result = await showDialog<EntityEditResult>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityEditDialog(
+          kind: EntityEditKind.playlist,
+          initialName: playlist.title,
+          initialDescription: playlist.description,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      await widget.musicService.updatePlaylist(
+        playlist.copyWith(
+          title: result.name,
+          description: result.description ?? '',
+        ),
+      );
+      if (!mounted) return;
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    } catch (e) {
+      _showMutationError('update playlist', e);
+    }
+  }
+
+  Future<void> _showDeletePlaylistDialog(Playlist playlist) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityDeleteConfirmDialog(
+          kind: EntityDeleteKind.playlist,
+          entityName: playlist.displayTitle,
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.musicService.deletePlaylist(playlist.id);
+      if (!mounted) return;
+      setState(() {
+        _playlists = _playlists.where((p) => p.id != playlist.id).toList();
+        _sidebarPlaylists = _sidebarPlaylists
+            .where((p) => p.id != playlist.id)
+            .toList();
+        if (_selectedPlaylistId == playlist.id) {
+          _selectedPlaylistId = null;
+        }
+      });
+    } catch (e) {
+      _showMutationError('delete playlist', e);
+    }
+  }
+
+  Future<void> _showEditAlbumDialog(Album album) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final result = await showDialog<EntityEditResult>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityEditDialog(
+          kind: EntityEditKind.album,
+          initialName: album.title,
+          initialReleaseYear: album.releaseYear,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      await widget.musicService.updateAlbum(
+        album.copyWith(
+          title: result.name,
+          releaseYear: result.releaseYear,
+          clearReleaseYear: result.releaseYear == null,
+        ),
+      );
+      if (!mounted) return;
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    } catch (e) {
+      _showMutationError('update album', e);
+    }
+  }
+
+  Future<void> _showDeleteAlbumDialog(Album album) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityDeleteConfirmDialog(
+          kind: EntityDeleteKind.album,
+          entityName: album.displayTitle,
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.musicService.deleteAlbum(album.id);
+      if (!mounted) return;
+      setState(() {
+        if (_selectedAlbumId == album.id) {
+          _selectedAlbumId = null;
+          _transientAlbum = null;
+        }
+      });
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    } catch (e) {
+      _showMutationError('delete album', e);
+    }
+  }
+
+  Future<void> _showRenameArtistDialog(Artist artist) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final result = await showDialog<EntityEditResult>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityEditDialog(
+          kind: EntityEditKind.artist,
+          initialName: artist.name,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      await widget.musicService.updateArtist(
+        artist.copyWith(name: result.name),
+      );
+      if (!mounted) return;
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    } catch (e) {
+      _showMutationError('update artist', e);
+    }
+  }
+
+  Future<void> _showDeleteArtistDialog(Artist artist) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityDeleteConfirmDialog(
+          kind: EntityDeleteKind.artist,
+          entityName: artist.displayName,
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.musicService.deleteArtist(artist.id);
+      if (!mounted) return;
+      setState(() {
+        if (_selectedArtistId == artist.id) {
+          _selectedArtistId = null;
+          _transientArtist = null;
+        }
+      });
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    } catch (e) {
+      _showMutationError('delete artist', e);
+    }
+  }
+
+  Future<void> _showEditTagDialog(Tag tag) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final result = await showDialog<EntityEditResult>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityEditDialog(
+          kind: EntityEditKind.tag,
+          initialName: tag.name,
+          initialCategory: tag.category,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      await widget.musicService.updateTag(
+        id: tag.id,
+        name: result.name,
+        category: result.category,
+      );
+      if (!mounted) return;
+      setState(() {
+        _entityTagsRevision += 1;
+      });
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    } catch (e) {
+      _showMutationError('update tag', e);
+    }
+  }
+
+  Future<void> _deleteTagAndCleanState(Tag tag) async {
+    try {
+      await widget.musicService.deleteTag(tag.id);
+      if (!mounted) return;
+      setState(() {
+        _taggedTrackIdsByTag.remove(tag.id);
+        final wasSelectedTag = _selectedTagIds.remove(tag.id);
+        if (_selectedTagId == tag.id) {
+          _selectedTagId = _selectedTagIds.isEmpty
+              ? null
+              : _selectedTagIds.last;
+        }
+        if (_selectedTagDetailId == tag.id) {
+          _selectedTagDetailId = null;
+        }
+        _trackFilterQuery = _trackFilterQuery.withoutTagId(tag.id);
+        if (wasSelectedTag && _activeTrackFilter != null) {
+          _rebuildTagTrackFilterFromSelection();
+        }
+        _entityTagsRevision += 1;
+      });
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    } catch (e) {
+      _showMutationError('delete tag', e);
+    }
+  }
+
+  Future<void> _showDeleteTagDialog(Tag tag) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityDeleteConfirmDialog(
+          kind: EntityDeleteKind.tag,
+          entityName: tag.displayName,
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _deleteTagAndCleanState(tag);
+  }
+
+  Future<void> _showRenameWorkDialog(Work work) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final result = await showDialog<EntityEditResult>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityEditDialog(
+          kind: EntityEditKind.work,
+          initialName: work.title,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      await widget.musicService.updateWork(work.copyWith(title: result.name));
+      if (!mounted) return;
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    } catch (e) {
+      _showMutationError('update work', e);
+    }
+  }
+
+  Future<void> _showDeleteWorkDialog(Work work) async {
+    final scope = LyraDesignSystemScope.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityDeleteConfirmDialog(
+          kind: EntityDeleteKind.work,
+          entityName: work.title,
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.musicService.deleteWork(work.id);
+      if (!mounted) return;
+      await _loadCatalog(
+        query: _searchController.text.isNotEmpty
+            ? _searchController.text
+            : null,
+      );
+    } catch (e) {
+      _showMutationError('delete work', e);
+    }
   }
 
   void _onVolumeChanged(double volume) {
@@ -1731,23 +2200,63 @@ class AppShellState extends State<AppShell> {
   }
 
   Future<void> _handleBatchDeletePlaylists(List<Playlist> playlists) async {
+    if (playlists.isEmpty) return;
+    final scope = LyraDesignSystemScope.of(context);
+    final label = playlists.length == 1
+        ? playlists.first.displayTitle
+        : '${playlists.length} playlists';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: EntityDeleteConfirmDialog(
+          kind: EntityDeleteKind.playlist,
+          entityName: label,
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     final idsToRemove = playlists.map((p) => p.id).toSet();
+    final deletedIds = <String>{};
+    Object? lastError;
+    int failedCount = 0;
     await Future.wait(
-      idsToRemove.map((id) => widget.musicService.deletePlaylist(id)),
+      idsToRemove.map(
+        (id) => widget.musicService
+            .deletePlaylist(id)
+            .then((_) {
+              deletedIds.add(id);
+            })
+            .catchError((Object e) {
+              failedCount++;
+              lastError = e;
+            }),
+      ),
     );
     if (!mounted) return;
-    setState(() {
-      _playlists = _playlists
-          .where((p) => !idsToRemove.contains(p.id))
-          .toList();
-      _sidebarPlaylists = _sidebarPlaylists
-          .where((p) => !idsToRemove.contains(p.id))
-          .toList();
-      if (_selectedPlaylistId != null &&
-          idsToRemove.contains(_selectedPlaylistId)) {
-        _selectedPlaylistId = null;
-      }
-    });
+    if (deletedIds.isNotEmpty) {
+      setState(() {
+        _playlists = _playlists
+            .where((p) => !deletedIds.contains(p.id))
+            .toList();
+        _sidebarPlaylists = _sidebarPlaylists
+            .where((p) => !deletedIds.contains(p.id))
+            .toList();
+        if (_selectedPlaylistId != null &&
+            deletedIds.contains(_selectedPlaylistId)) {
+          _selectedPlaylistId = null;
+        }
+      });
+    }
+    if (failedCount > 0) {
+      _showMutationError(
+        'delete playlist',
+        '$failedCount playlist(s) failed${lastError != null ? ': $lastError' : ''}',
+      );
+    }
   }
 
   Future<void> _handleRemoveTrackFromPlaylist(
@@ -2073,6 +2582,12 @@ class AppShellState extends State<AppShell> {
                 _playbackController.playAllNext(tracks),
             onInspectTrack: _openInspectorForTrack,
             onInspectAudio: _openInspectorForAudio,
+            onManageTrackTags: (track) => _showManageEntityTagsDialog(
+              entityId: track.id,
+              entityType: 'track',
+              entityName: track.displayTitle,
+            ),
+            onAssignTrackWork: _showAssignWorkDialog,
             onTrackFocus: _handleInspectorTrackFocus,
             onGoToAlbum: _navigateToAlbum,
             onGoToArtist: _navigateToArtist,
@@ -2084,6 +2599,13 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: WorksView(
             works: _works,
+            onManageTags: (work) => _showManageEntityTagsDialog(
+              entityId: work.id,
+              entityType: 'work',
+              entityName: work.title,
+            ),
+            onRenameWork: _showRenameWorkDialog,
+            onDeleteWork: _showDeleteWorkDialog,
             visibleColumns: _workVisibleColumns,
             columnOrder: _workColumnOrder,
             onVisibleColumnsChanged: (columns) {
@@ -2187,6 +2709,20 @@ class AppShellState extends State<AppShell> {
                 onPlayNext: (track) => _playbackController.playNext(track),
                 onAddToQueue: (track) => _playbackController.addToQueue(track),
                 onInspectAudio: _openInspectorForAudio,
+                onManageTrackTags: (track) => _showManageEntityTagsDialog(
+                  entityId: track.id,
+                  entityType: 'track',
+                  entityName: track.displayTitle,
+                ),
+                onAssignTrackWork: _showAssignWorkDialog,
+                onManageEntityTags: () => _showManageEntityTagsDialog(
+                  entityId: album.id,
+                  entityType: 'album',
+                  entityName: album.displayTitle,
+                ),
+                onEditEntity: () => _showEditAlbumDialog(album),
+                onDeleteEntity: () => _showDeleteAlbumDialog(album),
+                entityTagsRevision: _entityTagsRevision,
                 onTrackFocus: _handleInspectorTrackFocus,
                 onTogglePlay: _togglePlay,
                 isNowPlayingExpanded: _isNowPlayingExpanded,
@@ -2199,6 +2735,25 @@ class AppShellState extends State<AppShell> {
             albums: _albums,
             musicService: widget.musicService,
             onAlbumSelected: (album) => _openAlbumDetail(album),
+            onPlayNextAlbum: (album) {
+              final tracks = _tracksForAlbums([album]);
+              if (tracks.isNotEmpty) {
+                _playbackController.playAllNext(tracks);
+              }
+            },
+            onAddToQueueAlbum: (album) {
+              final tracks = _tracksForAlbums([album]);
+              if (tracks.isNotEmpty) {
+                _playbackController.addAllToQueue(tracks);
+              }
+            },
+            onManageTags: (album) => _showManageEntityTagsDialog(
+              entityId: album.id,
+              entityType: 'album',
+              entityName: album.displayTitle,
+            ),
+            onEditAlbum: _showEditAlbumDialog,
+            onDeleteAlbum: _showDeleteAlbumDialog,
             onBatchPlayNext: (albums) {
               final tracks = _tracksForAlbums(albums);
               if (tracks.isNotEmpty) {
@@ -2219,9 +2774,13 @@ class AppShellState extends State<AppShell> {
             },
             onBatchAddTag: (albums) {
               final tracks = _tracksForAlbums(albums);
-              if (tracks.isNotEmpty) {
-                _showBatchTagDialog(tracks);
-              }
+              _showBatchTagDialog(
+                tracks,
+                extraEntities: [
+                  for (final album in albums)
+                    (id: album.id, entityType: 'album'),
+                ],
+              );
             },
           ),
         );
@@ -2247,6 +2806,25 @@ class AppShellState extends State<AppShell> {
                 },
                 onAlbumSelected: (album) =>
                     _openAlbumDetail(album, returnArtistId: artist.id),
+                onPlayNextAlbum: (album) {
+                  final tracks = _tracksForAlbums([album]);
+                  if (tracks.isNotEmpty) {
+                    _playbackController.playAllNext(tracks);
+                  }
+                },
+                onAddToQueueAlbum: (album) {
+                  final tracks = _tracksForAlbums([album]);
+                  if (tracks.isNotEmpty) {
+                    _playbackController.addAllToQueue(tracks);
+                  }
+                },
+                onManageAlbumTags: (album) => _showManageEntityTagsDialog(
+                  entityId: album.id,
+                  entityType: 'album',
+                  entityName: album.displayTitle,
+                ),
+                onEditAlbum: _showEditAlbumDialog,
+                onDeleteAlbum: _showDeleteAlbumDialog,
                 playbackController: _playbackController,
                 currentTrack: _currentTrack,
                 isPlaying: _isPlaying,
@@ -2265,6 +2843,20 @@ class AppShellState extends State<AppShell> {
                 onPlayNext: (track) => _playbackController.playNext(track),
                 onAddToQueue: (track) => _playbackController.addToQueue(track),
                 onInspectAudio: _openInspectorForAudio,
+                onManageTrackTags: (track) => _showManageEntityTagsDialog(
+                  entityId: track.id,
+                  entityType: 'track',
+                  entityName: track.displayTitle,
+                ),
+                onAssignTrackWork: _showAssignWorkDialog,
+                onManageEntityTags: () => _showManageEntityTagsDialog(
+                  entityId: artist.id,
+                  entityType: 'artist',
+                  entityName: artist.displayName,
+                ),
+                onEditEntity: () => _showRenameArtistDialog(artist),
+                onDeleteEntity: () => _showDeleteArtistDialog(artist),
+                entityTagsRevision: _entityTagsRevision,
                 onTrackFocus: _handleInspectorTrackFocus,
                 onTogglePlay: _togglePlay,
                 isNowPlayingExpanded: _isNowPlayingExpanded,
@@ -2276,6 +2868,25 @@ class AppShellState extends State<AppShell> {
           child: ArtistsView(
             artists: _artists,
             onArtistSelected: (artist) => _openArtistDetail(artist),
+            onPlayNextArtist: (artist) {
+              final tracks = _tracksForArtists([artist]);
+              if (tracks.isNotEmpty) {
+                _playbackController.playAllNext(tracks);
+              }
+            },
+            onAddToQueueArtist: (artist) {
+              final tracks = _tracksForArtists([artist]);
+              if (tracks.isNotEmpty) {
+                _playbackController.addAllToQueue(tracks);
+              }
+            },
+            onManageTags: (artist) => _showManageEntityTagsDialog(
+              entityId: artist.id,
+              entityType: 'artist',
+              entityName: artist.displayName,
+            ),
+            onRenameArtist: _showRenameArtistDialog,
+            onDeleteArtist: _showDeleteArtistDialog,
             onBatchPlayNext: (artists) {
               final tracks = _tracksForArtists(artists);
               if (tracks.isNotEmpty) {
@@ -2296,9 +2907,13 @@ class AppShellState extends State<AppShell> {
             },
             onBatchAddTag: (artists) {
               final tracks = _tracksForArtists(artists);
-              if (tracks.isNotEmpty) {
-                _showBatchTagDialog(tracks);
-              }
+              _showBatchTagDialog(
+                tracks,
+                extraEntities: [
+                  for (final artist in artists)
+                    (id: artist.id, entityType: 'artist'),
+                ],
+              );
             },
           ),
         );
@@ -2351,6 +2966,20 @@ class AppShellState extends State<AppShell> {
                       newIndex,
                     ),
                 onInspectAudio: _openInspectorForAudio,
+                onManageTrackTags: (track) => _showManageEntityTagsDialog(
+                  entityId: track.id,
+                  entityType: 'track',
+                  entityName: track.displayTitle,
+                ),
+                onAssignTrackWork: _showAssignWorkDialog,
+                onManageEntityTags: () => _showManageEntityTagsDialog(
+                  entityId: playlist.id,
+                  entityType: 'playlist',
+                  entityName: playlist.displayTitle,
+                ),
+                onEditEntity: () => _showEditPlaylistDialog(playlist),
+                onDeleteEntity: () => _showDeletePlaylistDialog(playlist),
+                entityTagsRevision: _entityTagsRevision,
                 onTrackFocus: _handleInspectorTrackFocus,
                 onTogglePlay: _togglePlay,
                 isNowPlayingExpanded: _isNowPlayingExpanded,
@@ -2367,6 +2996,25 @@ class AppShellState extends State<AppShell> {
                 _selectedPlaylistId = playlist.id;
               });
             },
+            onPlayNextPlaylist: (playlist) {
+              final tracks = _resolveTracksFromPlaylists([playlist]);
+              if (tracks.isNotEmpty) {
+                _playbackController.playAllNext(tracks);
+              }
+            },
+            onAddToQueuePlaylist: (playlist) {
+              final tracks = _resolveTracksFromPlaylists([playlist]);
+              if (tracks.isNotEmpty) {
+                _playbackController.addAllToQueue(tracks);
+              }
+            },
+            onManageTags: (playlist) => _showManageEntityTagsDialog(
+              entityId: playlist.id,
+              entityType: 'playlist',
+              entityName: playlist.displayTitle,
+            ),
+            onEditPlaylist: _showEditPlaylistDialog,
+            onDeletePlaylist: _showDeletePlaylistDialog,
             onBatchPlayNext: (playlists) {
               final tracks = _resolveTracksFromPlaylists(playlists);
               if (tracks.isNotEmpty) {
@@ -2382,9 +3030,13 @@ class AppShellState extends State<AppShell> {
             onBatchDelete: _handleBatchDeletePlaylists,
             onBatchAddTag: (playlists) {
               final tracks = _resolveTracksFromPlaylists(playlists);
-              if (tracks.isNotEmpty) {
-                _showBatchTagDialog(tracks);
-              }
+              _showBatchTagDialog(
+                tracks,
+                extraEntities: [
+                  for (final playlist in playlists)
+                    (id: playlist.id, entityType: 'playlist'),
+                ],
+              );
             },
           ),
         );
@@ -2400,6 +3052,31 @@ class AppShellState extends State<AppShell> {
                 trackActivationMode: _trackActivationMode,
                 tag: tag,
                 tracks: tagTracks,
+                allAlbums: _albumCatalogSource,
+                allArtists: _artistCatalogSource,
+                allPlaylists: _sidebarPlaylists.isNotEmpty
+                    ? _sidebarPlaylists
+                    : _playlists,
+                allWorks: _works,
+                allTracks: _trackCatalogSource,
+                onAlbumSelected: (album) => _openAlbumDetail(album),
+                onArtistSelected: (artist) => _openArtistDetail(artist),
+                onPlaylistSelected: (playlist) {
+                  setState(() {
+                    _clearDetailSelections();
+                    _selectedPlaylistId = playlist.id;
+                    _currentTab = AppTab.playlists;
+                  });
+                },
+                onWorkSelected: (_) {
+                  setState(() {
+                    _clearDetailSelections();
+                    _currentTab = AppTab.works;
+                  });
+                },
+                onEditTag: () => _showEditTagDialog(tag),
+                onDeleteTag: () => _showDeleteTagDialog(tag),
+                entityTagsRevision: _entityTagsRevision,
                 onBack: () => setState(() => _selectedTagDetailId = null),
                 onFilterInTracks: () => _filterInTracksForSingleTag(tag),
                 playbackController: _playbackController,
@@ -2420,6 +3097,12 @@ class AppShellState extends State<AppShell> {
                 onPlayNext: (track) => _playbackController.playNext(track),
                 onAddToQueue: (track) => _playbackController.addToQueue(track),
                 onInspectAudio: _openInspectorForAudio,
+                onManageTrackTags: (track) => _showManageEntityTagsDialog(
+                  entityId: track.id,
+                  entityType: 'track',
+                  entityName: track.displayTitle,
+                ),
+                onAssignTrackWork: _showAssignWorkDialog,
                 onTrackFocus: _handleInspectorTrackFocus,
                 onTogglePlay: _togglePlay,
                 isNowPlayingExpanded: _isNowPlayingExpanded,
@@ -2440,28 +3123,8 @@ class AppShellState extends State<AppShell> {
                   );
                   await _loadCatalog();
                 },
-            onDeleteTag: (tag) async {
-              await widget.musicService.deleteTag(tag.id);
-              if (mounted) {
-                setState(() {
-                  _taggedTrackIdsByTag.remove(tag.id);
-                  final wasSelectedTag = _selectedTagIds.remove(tag.id);
-                  if (_selectedTagId == tag.id) {
-                    _selectedTagId = _selectedTagIds.isEmpty
-                        ? null
-                        : _selectedTagIds.last;
-                  }
-                  if (_selectedTagDetailId == tag.id) {
-                    _selectedTagDetailId = null;
-                  }
-                  _trackFilterQuery = _trackFilterQuery.withoutTagId(tag.id);
-                  if (wasSelectedTag && _activeTrackFilter != null) {
-                    _rebuildTagTrackFilterFromSelection();
-                  }
-                });
-              }
-              await _loadCatalog();
-            },
+            onEditTag: _showEditTagDialog,
+            onDeleteTag: _deleteTagAndCleanState,
           ),
         );
       case AppTab.casStorage:
@@ -2616,6 +3279,37 @@ class AppShellState extends State<AppShell> {
                                           _currentTab = AppTab.playlists;
                                         });
                                       },
+                                      onPlayNextPlaylist: (playlist) {
+                                        final tracks =
+                                            _resolveTracksFromPlaylists([
+                                              playlist,
+                                            ]);
+                                        if (tracks.isNotEmpty) {
+                                          _playbackController.playAllNext(
+                                            tracks,
+                                          );
+                                        }
+                                      },
+                                      onAddToQueuePlaylist: (playlist) {
+                                        final tracks =
+                                            _resolveTracksFromPlaylists([
+                                              playlist,
+                                            ]);
+                                        if (tracks.isNotEmpty) {
+                                          _playbackController.addAllToQueue(
+                                            tracks,
+                                          );
+                                        }
+                                      },
+                                      onManagePlaylistTags: (playlist) =>
+                                          _showManageEntityTagsDialog(
+                                            entityId: playlist.id,
+                                            entityType: 'playlist',
+                                            entityName: playlist.displayTitle,
+                                          ),
+                                      onEditPlaylist: _showEditPlaylistDialog,
+                                      onDeletePlaylist:
+                                          _showDeletePlaylistDialog,
                                       tags: _tags,
                                       selectedTagId:
                                           _currentTab == AppTab.tracks
@@ -2637,6 +3331,8 @@ class AppShellState extends State<AppShell> {
                                           _currentTab = AppTab.tags;
                                         });
                                       },
+                                      onEditTag: _showEditTagDialog,
+                                      onDeleteTag: _showDeleteTagDialog,
                                       selectedCasTab: _selectedCasTab,
                                       onCasSubTabSelected: (subTab) {
                                         _isNowPlayingExpanded = false;
@@ -2840,6 +3536,16 @@ class AppShellState extends State<AppShell> {
                                                                               },
                                                                           onTrackUpdated:
                                                                               _handleTrackUpdated,
+                                                                          onTagsChanged: () {
+                                                                            setState(() {
+                                                                              _entityTagsRevision += 1;
+                                                                            });
+                                                                            _loadCatalog(
+                                                                              query: _searchController.text.isNotEmpty
+                                                                                  ? _searchController.text
+                                                                                  : null,
+                                                                            );
+                                                                          },
                                                                           onResizeStart: () {
                                                                             setState(() {
                                                                               _isInspectorResizing = true;
@@ -2952,6 +3658,19 @@ class AppShellState extends State<AppShell> {
                                                                 _openInspectorForAudio,
                                                             onTrackUpdated:
                                                                 _handleTrackUpdated,
+                                                            onManageTrackTags:
+                                                                (
+                                                                  track,
+                                                                ) => _showManageEntityTagsDialog(
+                                                                  entityId:
+                                                                      track.id,
+                                                                  entityType:
+                                                                      'track',
+                                                                  entityName: track
+                                                                      .displayTitle,
+                                                                ),
+                                                            onAssignTrackWork:
+                                                                _showAssignWorkDialog,
                                                             onActiveAudioChanged: (newPcmHash) {
                                                               final activeTrack =
                                                                   _currentTrack;

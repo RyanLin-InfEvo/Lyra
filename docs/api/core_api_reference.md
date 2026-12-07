@@ -312,7 +312,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 }
 ```
 
-**常見 Error Types**：`MissingParameter`, `InvalidValue`, `DatabaseError`
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `WorkNotFound`, `DatabaseError`
 
 ---
 
@@ -324,6 +324,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 欄位 | 型別 | 必填 | 邊界與說明 |
 | :--- | :--- | :---: | :--- |
 | `id` | `string` | 是 | 曲目 UUID。 |
+| `work_id` | `string \| null` | 否 | 關聯之 Work UUID；顯式傳入 `null` 可解除曲目與 Work 之關聯（空字串 `""` 將回傳 `InvalidValue`）。 |
 | 其餘欄位 | - | 否 | 同 `CreateTrack`（至少需提供一項欲更新欄位）。 |
 
 **Response 範例 (`code: 200`)**
@@ -337,7 +338,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 }
 ```
 
-**常見 Error Types**：`TrackNotFound`, `InvalidValue`, `DatabaseError`
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `WorkNotFound`, `DatabaseError`
 
 ---
 
@@ -728,6 +729,30 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 
 ---
 
+#### `DeleteArtist`
+刪除指定演出者實體及其關聯（保留曲目與音訊 CAS 檔案）。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `id` 或 `artist_id` | `string` | 是 | 演出者 UUID（支援 `id` 或 `artist_id`；若兩者同時提供但值不一致將回傳 `InvalidValue`）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e"
+  },
+  "message": "Delete Artist success."
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `ArtistNotFound`, `DatabaseError`
+
+---
+
 #### `CreateAlbum`
 建立專輯實體。
 
@@ -880,6 +905,30 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 
 ---
 
+#### `DeleteAlbum`
+刪除指定專輯實體及其曲目關聯（保留曲目與音訊 CAS 檔案）。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `id` 或 `album_id` | `string` | 是 | 專輯 UUID（支援 `id` 或 `album_id`；若兩者同時提供但值不一致將回傳 `InvalidValue`）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "id": "f1e2d3c4-b5a6-9870-1234-56789abcdef0"
+  },
+  "message": "Delete Album success."
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `AlbumNotFound`, `DatabaseError`
+
+---
+
 ### 3.3 Work 音樂作品領域
 
 Work 代表樂理層面的音樂創作（如《第五號交響曲》），可被多個錄音版本 Track 引用。
@@ -1015,6 +1064,30 @@ Work 代表樂理層面的音樂創作（如《第五號交響曲》），可被
 ```
 
 **常見 Error Types**：`MissingParameter`, `DatabaseError`
+
+---
+
+#### `DeleteWork`
+刪除指定音樂作品實體及其標籤關聯（保留曲目與音訊 CAS 檔案，並將關聯曲目之 `work_id` 設為 `NULL`）。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `id` 或 `work_id` | `string` | 是 | 作品 UUID（支援 `id` 或 `work_id`；若兩者同時提供但值不一致將回傳 `InvalidValue`）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "id": "9b1c2d3e-4f5a-6b7c-8d9e-0f1a2b3c4d5e"
+  },
+  "message": "Delete Work success."
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `WorkNotFound`, `DatabaseError`
 
 ---
 
@@ -2186,6 +2259,35 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 
 ---
 
+#### `tag.update`
+更新指定標籤的名稱或分類（至少需提供 `name` 或 `category` 之一）。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `id` | `string` | 是 | 標籤 UUID。 |
+| `name` | `string` | 否 | 標籤名稱（單行非空白字串；不可為 `null` 或空字串）。 |
+| `category` | `string` | 否 | 標籤分類（單行非空白字串；不可為 `null` 或空字串）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "id": "a1b2c3d4-1111-4222-8333-444455556666",
+    "name": "Romantic Era",
+    "category": "era",
+    "created_at": "2026-03-19 12:00:00"
+  },
+  "message": "Update Tag success."
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `TagNotFound`, `DatabaseError`
+
+---
+
 #### `tag.delete`
 刪除指定標籤實體及其所有實體關聯。
 
@@ -2289,6 +2391,33 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ```
 
 **常見 Error Types**：`MissingParameter`, `InvalidValue`, `NotFound`（實體不存在）, `DatabaseError`
+
+---
+
+#### `tag.get_entities`
+反查指定標籤所關聯的所有實體（可選依 `entity_type` 過濾），結果依 `entity_type ASC, entity_id ASC` 排序。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `tag_id` | `string` | 是 | 標籤 UUID。 |
+| `entity_type` | `string` | 否 | 選填實體型別過濾：`track`, `album`, `artist`, `work`, `playlist`。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": [
+    {
+      "entity_id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
+      "entity_type": "track"
+    }
+  ]
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `TagNotFound`, `DatabaseError`
 
 ---
 

@@ -19,6 +19,7 @@ class TagController {
 
     tl::expected<void, std::string> create(Tag &tag);
     tl::expected<Tag, std::string> get(const std::string &id);
+    tl::expected<Tag, std::string> update(const TagUpdate &update_data);
     tl::expected<void, std::string> delete_tag(const std::string &id);
     tl::expected<PaginatedResult<Tag>, std::string> list(
         int offset,
@@ -36,6 +37,9 @@ class TagController {
         const std::optional<std::string> &entity_type = std::nullopt);
     tl::expected<std::vector<Tag>, std::string> get_entity_tags(
         const std::string &entity_id,
+        const std::optional<std::string> &entity_type = std::nullopt);
+    tl::expected<std::vector<TaggedEntityRef>, std::string> get_tag_entities(
+        const std::string &tag_id,
         const std::optional<std::string> &entity_type = std::nullopt);
 
   private:

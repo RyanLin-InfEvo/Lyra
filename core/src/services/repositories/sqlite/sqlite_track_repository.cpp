@@ -155,7 +155,22 @@ tl::expected<void, std::string> SqliteTrackRepository::insert(const Track &track
 }
 
 tl::expected<void, std::string> SqliteTrackRepository::update(const TrackUpdate &update_data) {
-    return SqliteEntityRepository::update(update_data);
+    try {
+        return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
+            auto &db = m_context.get_db();
+            if (!record_exists(db, "SELECT 1 FROM Track WHERE id = ?", update_data.id)) {
+                return tl::unexpected("Track ID not found.");
+            }
+            if (!update_data.clear_work_id && update_data.work_id.has_value()) {
+                if (!record_exists(db, "SELECT 1 FROM Work WHERE id = ?", *update_data.work_id)) {
+                    return tl::unexpected("Work not found.");
+                }
+            }
+            return SqliteEntityRepository::update(update_data);
+        });
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
 }
 
 tl::expected<Track, std::string> SqliteTrackRepository::get(const std::string &track_id) {
@@ -305,6 +320,9 @@ tl::expected<std::vector<Track>, std::string> SqliteTrackRepository::get_by_arti
 }
 
 tl::expected<void, std::string> SqliteTrackRepository::do_insert(SQLite::Database &db, const Track &track) {
+    if (track.work_id.has_value() && !record_exists(db, "SELECT 1 FROM Work WHERE id = ?", *track.work_id)) {
+        return tl::unexpected("Work not found.");
+    }
     SQLite::Statement query(db,
                             "INSERT INTO Track (id, work_id, pcm_hash, title, recording_year, "
                             "recording_month, recording_day, recording_location, duration, "
@@ -328,8 +346,12 @@ tl::expected<void, std::string> SqliteTrackRepository::do_insert(SQLite::Databas
 }
 
 void SqliteTrackRepository::build_update(SqliteUpdateBuilder &builder, const TrackUpdate &data) const {
-    builder.set("work_id", data.work_id)
-        .set("pcm_hash", data.pcm_hash)
+    if (data.clear_work_id) {
+        builder.set_null("work_id");
+    } else {
+        builder.set("work_id", data.work_id);
+    }
+    builder.set("pcm_hash", data.pcm_hash)
         .set("title", data.title)
         .set("recording_year", data.recording_year)
         .set("recording_month", data.recording_month)

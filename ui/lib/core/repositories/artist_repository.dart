@@ -66,7 +66,27 @@ class ArtistRepository extends BaseRepository {
       artist.toJson(),
     );
     final data = unpackMap(response);
-    return Artist.fromJson(data);
+    final hasHydratedFields = data.containsKey('name');
+    if (hasHydratedFields) {
+      return Artist.fromJson(data);
+    }
+    final targetId = data['id']?.toString() ?? artist.id;
+    if (targetId.isNotEmpty) {
+      try {
+        return await getArtist(targetId);
+      } catch (_) {
+        return artist.copyWith(id: targetId);
+      }
+    }
+    return artist;
+  }
+
+  /// Deletes an artist entity by its unique [artistId].
+  Future<void> deleteArtist(String artistId) async {
+    final response = await bridge.executeCommand('DeleteArtist', {
+      'id': artistId,
+    });
+    checkResponse(response);
   }
 
   /// Retrieves all tracks associated with the specified [artistId].

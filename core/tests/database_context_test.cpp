@@ -392,6 +392,17 @@ bool test_schema_indexes(const std::string &db_path) {
             std::cerr << "test_schema_indexes FAILED: idx_TrackArtist_artist_id index missing\n";
             return false;
         }
+
+        SQLite::Statement query_track_work(db, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_Track_work_id' AND tbl_name = 'Track';");
+        if (!query_track_work.executeStep() || query_track_work.getColumn(0).getInt() != 1) {
+            std::cerr << "test_schema_indexes FAILED: idx_Track_work_id index missing\n";
+            return false;
+        }
+        SQLite::Statement query_track_work_col(db, "PRAGMA index_info('idx_Track_work_id');");
+        if (!query_track_work_col.executeStep() || query_track_work_col.getColumn(2).getString() != "work_id") {
+            std::cerr << "test_schema_indexes FAILED: idx_Track_work_id does not index column work_id\n";
+            return false;
+        }
         return true;
     } catch (const std::exception &e) {
         std::cerr << "test_schema_indexes failed with unexpected exception: " << e.what() << "\n";

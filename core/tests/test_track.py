@@ -4,6 +4,7 @@
 
 import math
 import os
+import sqlite3
 import struct
 import subprocess
 import uuid
@@ -411,3 +412,92 @@ class TesttrackController(BaseLyraTestCase):
         self.assertEqual(tdata["sample_rate"], 48000)
         self.assertEqual(tdata["bit_depth"], 16)
         self.assertEqual(tdata["track_number"], 4)
+
+    def test_track_work_id_unlink_and_work_not_found(self):
+        """Test UpdateTrack explicit work_id=null unlink and WorkNotFound (404) symmetry on CreateTrack/UpdateTrack."""
+        missing_work_id = str(uuid.uuid4())
+
+        # CreateTrack with non-existent work_id -> 404 WorkNotFound (not 500 DatabaseError)
+        res_create_missing = self.dispatch("CreateTrack", {
+            "pcm_hash": "pcm-work-missing",
+            "title": "Missing Work Track",
+            "work_id": missing_work_id,
+        })
+        self.assertResponseCode(res_create_missing, 404)
+        self.assertEqual(res_create_missing["error"]["type"], "WorkNotFound")
+
+        # Wrong-entity-type UUID (Artist UUID) as work_id -> 404 WorkNotFound
+        artist_id = self.dispatch("CreateArtist", {"name": "Not A Work"})["data"]["id"]
+        res_create_wrong = self.dispatch("CreateTrack", {
+            "pcm_hash": "pcm-work-wrong-type",
+            "title": "Wrong Work Type Track",
+            "work_id": artist_id,
+        })
+        self.assertResponseCode(res_create_wrong, 404)
+        self.assertEqual(res_create_wrong["error"]["type"], "WorkNotFound")
+
+        # Create valid Work and Track linked to it
+        work_id = self.dispatch("CreateWork", {"title": "Goldberg Variations"})["data"]["id"]
+        res_create = self.dispatch("CreateTrack", {
+            "pcm_hash": "pcm-work-linked",
+            "title": "Aria",
+            "work_id": work_id,
+        })
+        self.assertResponseCode(res_create, 201)
+        track_id = res_create["data"]["id"]
+
+        res_get = self.dispatch("GetTrack", {"id": track_id})
+        self.assertResponseCode(res_get, 200)
+        self.assertEqual(res_get["data"]["work_id"], work_id)
+        self.assertEqual(res_get["data"]["work_title"], "Goldberg Variations")
+
+        # UpdateTrack with non-existent work_id -> 404 WorkNotFound and original link preserved
+        res_upd_missing = self.dispatch("UpdateTrack", {"id": track_id, "work_id": missing_work_id})
+        self.assertResponseCode(res_upd_missing, 404)
+        self.assertEqual(res_upd_missing["error"]["type"], "WorkNotFound")
+        self.assertEqual(self.dispatch("GetTrack", {"id": track_id})["data"]["work_id"], work_id)
+
+        # UpdateTrack with empty string work_id still rejected with 400 InvalidValue
+        self.assertValidationError(
+            self.dispatch("UpdateTrack", {"id": track_id, "work_id": ""}),
+            expected_type="InvalidValue",
+        )
+
+        # UpdateTrack with explicit work_id: None clears work_id to SQL NULL
+        res_unlink = self.dispatch("UpdateTrack", {"id": track_id, "work_id": None})
+        self.assertResponseCode(res_unlink, 200)
+        res_after = self.dispatch("GetTrack", {"id": track_id})
+        self.assertResponseCode(res_after, 200)
+        self.assertIsNone(res_after["data"]["work_id"])
+        self.assertIsNone(res_after["data"]["work_title"])
+
+        # Verify SQL NULL in SQLite
+        db_path = os.path.join(self.test_db_dir, "lyra.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+        cur = conn.cursor()
+        self.assertIsNone(cur.execute("SELECT work_id FROM Track WHERE id = ?", (track_id,)).fetchone()[0])
+        conn.close()
+
+        # Idempotent unlink when already NULL -> 200
+        res_unlink_again = self.dispatch("UpdateTrack", {"id": track_id, "work_id": None})
+        self.assertResponseCode(res_unlink_again, 200)
+
+        # Updating a non-existent track with a non-existent work_id must fail on missing Track first (not 404 WorkNotFound)
+        missing_track_id = str(uuid.uuid4())
+        res_missing_track_and_work = self.dispatch("UpdateTrack", {
+            "id": missing_track_id,
+            "work_id": missing_work_id,
+        })
+        self.assertResponseCode(res_missing_track_and_work, 500)
+        self.assertEqual(res_missing_track_and_work["error"]["type"], "DatabaseError")
+        self.assertIn("Track ID not found", res_missing_track_and_work["error"]["message"])
+
+        # Updating a non-existent track with explicit work_id=null must also fail on missing Track
+        res_missing_track_null_work = self.dispatch("UpdateTrack", {
+            "id": missing_track_id,
+            "work_id": None,
+        })
+        self.assertResponseCode(res_missing_track_null_work, 500)
+        self.assertEqual(res_missing_track_null_work["error"]["type"], "DatabaseError")
+        self.assertIn("Track ID not found", res_missing_track_null_work["error"]["message"])

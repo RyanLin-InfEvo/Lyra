@@ -14,6 +14,8 @@ import '../../design_system/widgets/lyra_card.dart';
 import '../../design_system/widgets/lyra_dialog.dart';
 import '../../design_system/widgets/lyra_input.dart';
 import '../../design_system/widgets/lyra_spinner.dart';
+import '../common/context_menu_coordinator.dart';
+import '../common/entity_context_menu.dart';
 import '../models/tag.dart';
 
 /// Callback type for creating a new tag entity.
@@ -26,6 +28,7 @@ class TagsView extends StatefulWidget {
   final Map<String, int> tagTrackCounts;
   final ValueChanged<Tag>? onTagSelected;
   final CreateTagCallback? onCreateTag;
+  final ValueChanged<Tag>? onEditTag;
   final ValueChanged<Tag>? onDeleteTag;
 
   const TagsView({
@@ -34,6 +37,7 @@ class TagsView extends StatefulWidget {
     this.tagTrackCounts = const {},
     this.onTagSelected,
     this.onCreateTag,
+    this.onEditTag,
     this.onDeleteTag,
   });
 
@@ -266,6 +270,9 @@ class _TagsViewState extends State<TagsView> {
                               trackCount: count,
                               tokens: tokens,
                               onTap: () => widget.onTagSelected?.call(tag),
+                              onEdit: widget.onEditTag != null
+                                  ? () => widget.onEditTag!(tag)
+                                  : null,
                               onDelete: widget.onDeleteTag != null
                                   ? () => setState(() => _tagToDelete = tag)
                                   : null,
@@ -375,6 +382,7 @@ class _TagCard extends StatefulWidget {
   final int trackCount;
   final LyraThemeTokens tokens;
   final VoidCallback onTap;
+  final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
   const _TagCard({
@@ -382,6 +390,7 @@ class _TagCard extends StatefulWidget {
     required this.trackCount,
     required this.tokens,
     required this.onTap,
+    this.onEdit,
     this.onDelete,
   });
 
@@ -398,81 +407,116 @@ class _TagCardState extends State<_TagCard> {
     final tag = widget.tag;
 
     return RepaintBoundary(
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: AnimatedScale(
-            scale: _isHovered ? 1.02 : 1.0,
-            duration: const Duration(milliseconds: 150),
-            child: LyraCard(
-              padding: const EdgeInsets.all(LyraSpacing.lg),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 36.0,
-                        height: 36.0,
-                        decoration: BoxDecoration(
-                          color: tokens.secondary,
-                          borderRadius: LyraRadius.mdRadius,
-                        ),
-                        child: Center(
-                          child: Icon(
-                            LucideIcons.tag,
-                            size: 18.0,
-                            color: tokens.primary,
+      child: LyraEntityContextMenu(
+        items: [
+          if (tag.id.isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.copy, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: tag.id,
+                label: 'Tag Hash',
+              ),
+              child: Text('Copy Hash (${shortEntityHash(tag.id)})'),
+            ),
+          if (widget.onEdit != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.pencil, size: 16.0),
+              onPressed: widget.onEdit,
+              child: const Text('Edit...'),
+            ),
+          if (widget.onDelete != null) ...[
+            buildContextMenuDivider(tokens),
+            ShadContextMenuItem(
+              leading: Icon(
+                LucideIcons.trash2,
+                size: 16.0,
+                color: tokens.destructive,
+              ),
+              onPressed: widget.onDelete,
+              child: Text(
+                'Delete...',
+                style: TextStyle(color: tokens.destructive),
+              ),
+            ),
+          ],
+        ],
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _isHovered = true),
+          onExit: (_) => setState(() => _isHovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: AnimatedScale(
+              scale: _isHovered ? 1.02 : 1.0,
+              duration: const Duration(milliseconds: 150),
+              child: LyraCard(
+                padding: const EdgeInsets.all(LyraSpacing.lg),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 36.0,
+                          height: 36.0,
+                          decoration: BoxDecoration(
+                            color: tokens.secondary,
+                            borderRadius: LyraRadius.mdRadius,
                           ),
-                        ),
-                      ),
-                      const Spacer(),
-                      LyraBadge.secondary(
-                        child: Text(tag.displayCategory.toUpperCase()),
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  Text(
-                    tag.displayName,
-                    style: LyraTypography.h4(tokens),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: LyraSpacing.xs),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        '${widget.trackCount} ${widget.trackCount == 1 ? 'track' : 'tracks'}',
-                        style: LyraTypography.small(
-                          tokens,
-                        ).copyWith(color: tokens.textMuted),
-                      ),
-                      if (widget.onDelete != null)
-                        MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: widget.onDelete,
-                            child: Padding(
-                              padding: const EdgeInsets.all(4.0),
-                              child: Icon(
-                                LucideIcons.trash2,
-                                size: 14.0,
-                                color: _isHovered
-                                    ? tokens.destructive
-                                    : tokens.textMuted.withValues(alpha: 0.5),
-                              ),
+                          child: Center(
+                            child: Icon(
+                              LucideIcons.tag,
+                              size: 18.0,
+                              color: tokens.primary,
                             ),
                           ),
                         ),
-                    ],
-                  ),
-                ],
+                        const Spacer(),
+                        LyraBadge.secondary(
+                          child: Text(tag.displayCategory.toUpperCase()),
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    Text(
+                      tag.displayName,
+                      style: LyraTypography.h4(tokens),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: LyraSpacing.xs),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '${widget.trackCount} ${widget.trackCount == 1 ? 'track' : 'tracks'}',
+                          style: LyraTypography.small(
+                            tokens,
+                          ).copyWith(color: tokens.textMuted),
+                        ),
+                        if (widget.onDelete != null)
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: widget.onDelete,
+                              child: Padding(
+                                padding: const EdgeInsets.all(4.0),
+                                child: Icon(
+                                  LucideIcons.trash2,
+                                  size: 14.0,
+                                  color: _isHovered
+                                      ? tokens.destructive
+                                      : tokens.textMuted.withValues(alpha: 0.5),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

@@ -36,10 +36,13 @@ import '../../design_system/widgets/lyra_spinner.dart';
 import '../../design_system/widgets/lyra_toast.dart';
 import '../../design_system/widgets/lyra_tooltip.dart';
 import '../../widgets/lyra_local_image.dart';
+import '../common/dialogs/dialogs.dart';
 import '../models/asset.dart';
+import '../models/work.dart';
 import '../models/audio.dart';
 import '../models/image_asset.dart';
 import '../models/source_data.dart';
+import '../models/tag.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart';
 import '../player/views/components/waveform_scrubber.dart';
@@ -60,6 +63,7 @@ class AudioInspectorDrawer extends StatelessWidget {
   final VoidCallback onClose;
   final void Function(String newPcmHash)? onActiveAudioChanged;
   final void Function(Track updatedTrack)? onTrackUpdated;
+  final VoidCallback? onTagsChanged;
   final double? width;
   final bool showLeftBorder;
   final ValueChanged<double>? onResizeDelta;
@@ -79,6 +83,7 @@ class AudioInspectorDrawer extends StatelessWidget {
     required this.onClose,
     this.onActiveAudioChanged,
     this.onTrackUpdated,
+    this.onTagsChanged,
     this.width,
     this.showLeftBorder = true,
     this.onResizeDelta,
@@ -119,6 +124,7 @@ class AudioInspectorDrawer extends StatelessWidget {
                   preferencesService: preferencesService,
                   onActiveAudioChanged: onActiveAudioChanged,
                   onTrackUpdated: onTrackUpdated,
+                  onTagsChanged: onTagsChanged,
                 ),
               ),
             ],
@@ -203,6 +209,7 @@ class AudioInspectorContent extends StatefulWidget {
   final PreferencesService? preferencesService;
   final void Function(String newPcmHash)? onActiveAudioChanged;
   final void Function(Track updatedTrack)? onTrackUpdated;
+  final VoidCallback? onTagsChanged;
   final EdgeInsetsGeometry padding;
 
   const AudioInspectorContent({
@@ -216,6 +223,7 @@ class AudioInspectorContent extends StatefulWidget {
     this.preferencesService,
     this.onActiveAudioChanged,
     this.onTrackUpdated,
+    this.onTagsChanged,
     this.padding = const EdgeInsets.all(LyraSpacing.lg),
   });
 
@@ -243,6 +251,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
   late final TextEditingController _titleController;
   late final TextEditingController _artistController;
   late final TextEditingController _albumController;
+  late final TextEditingController _workController;
   late final TextEditingController _yearController;
   late final TextEditingController _trackNumberController;
   late final TextEditingController _genreController;
@@ -255,6 +264,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final title = _titleController.text.trim();
     final artist = _artistController.text.trim();
     final album = _albumController.text.trim();
+    final work = _workController.text.trim();
     final year = _yearController.text.trim();
     final trackNum = _trackNumberController.text.trim();
     final genre = _genreController.text.trim();
@@ -264,6 +274,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final origTitle = (track.title ?? '').trim();
     final origArtist = (track.artistName ?? '').trim();
     final origAlbum = (track.albumTitle ?? '').trim();
+    final origWork = (track.workTitle ?? '').trim();
     final origYear = (track.recordingYear?.toString() ?? '').trim();
     final origTrackNum = (track.trackNumber?.toString() ?? '').trim();
     final origGenre = (track.genre ?? '').trim();
@@ -273,6 +284,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     return title != origTitle ||
         artist != origArtist ||
         album != origAlbum ||
+        work != origWork ||
         year != origYear ||
         trackNum != origTrackNum ||
         genre != origGenre ||
@@ -286,9 +298,14 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
   late final FocusNode _artistFocusNode;
   late final FocusNode _albumFocusNode;
+  late final FocusNode _workFocusNode;
 
   List<String> _availableArtists = [];
   List<String> _availableAlbums = [];
+  List<Work> _availableWorks = [];
+  List<String> _availableWorkTitles = [];
+  List<Tag> _trackTags = const [];
+  int _trackTagsCallId = 0;
   Map<String, String> _validationErrors = {};
   int _fetchDetailsCallId = 0;
   WaveformData? _waveform;
@@ -322,6 +339,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       ..addListener(_onFormFieldChanged);
     _albumController = TextEditingController()
       ..addListener(_onFormFieldChanged);
+    _workController = TextEditingController()..addListener(_onFormFieldChanged);
     _yearController = TextEditingController()..addListener(_onFormFieldChanged);
     _trackNumberController = TextEditingController()
       ..addListener(_onFormFieldChanged);
@@ -332,6 +350,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
     _artistFocusNode = FocusNode();
     _albumFocusNode = FocusNode();
+    _workFocusNode = FocusNode();
 
     final activePcmHash =
         widget.track?.pcmHash ?? widget.initialAudio?.pcmHash ?? '';
@@ -346,6 +365,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     _fetchDetails();
     _fetchAutocompleteSuggestions();
     _loadWaveform();
+    _loadTrackTags();
   }
 
   void _onPlaybackStateChanged() {
@@ -365,6 +385,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     _titleController.text = track?.title ?? '';
     _artistController.text = track?.artistName ?? '';
     _albumController.text = track?.albumTitle ?? '';
+    _workController.text = track?.workTitle ?? '';
     _yearController.text = track?.recordingYear?.toString() ?? '';
     _trackNumberController.text = track?.trackNumber?.toString() ?? '';
     _genreController.text = track?.genre ?? '';
@@ -403,6 +424,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       if (trackChanged) {
         if (_artistFocusNode.hasFocus) _artistFocusNode.unfocus();
         if (_albumFocusNode.hasFocus) _albumFocusNode.unfocus();
+        if (_workFocusNode.hasFocus) _workFocusNode.unfocus();
         _isEditing = false;
         _isSaving = false;
         _isSwitchingActive = false;
@@ -410,6 +432,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         _saveErrorMessage = null;
         _switchAudioErrorMessage = null;
         _validationErrors.clear();
+        _trackTags = const [];
       }
       // State Caching / Continuity:
       // Avoid needlessly clearing _audioVersions if the inspected audio entity hasn't changed.
@@ -426,6 +449,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       }
       _fetchDetails();
       _loadWaveform();
+      _loadTrackTags();
     } else if (trackDataChanged) {
       _track = widget.track;
       if (!_isEditing) {
@@ -441,6 +465,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     _titleController.removeListener(_onFormFieldChanged);
     _artistController.removeListener(_onFormFieldChanged);
     _albumController.removeListener(_onFormFieldChanged);
+    _workController.removeListener(_onFormFieldChanged);
     _yearController.removeListener(_onFormFieldChanged);
     _trackNumberController.removeListener(_onFormFieldChanged);
     _genreController.removeListener(_onFormFieldChanged);
@@ -449,6 +474,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     _titleController.dispose();
     _artistController.dispose();
     _albumController.dispose();
+    _workController.dispose();
     _yearController.dispose();
     _trackNumberController.dispose();
     _genreController.dispose();
@@ -457,6 +483,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
     _artistFocusNode.dispose();
     _albumFocusNode.dispose();
+    _workFocusNode.dispose();
     super.dispose();
   }
 
@@ -519,12 +546,96 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     }
   }
 
+  Future<void> _loadTrackTags() async {
+    final service = widget.musicService;
+    final track = _track;
+    if (service == null || track == null || track.id.isEmpty) {
+      if (_trackTags.isNotEmpty) {
+        setState(() => _trackTags = const []);
+      }
+      return;
+    }
+    final callId = ++_trackTagsCallId;
+    try {
+      final tags = await service.getEntityTags(track.id, entityType: 'track');
+      if (!mounted || callId != _trackTagsCallId) return;
+      setState(() {
+        _trackTags = tags;
+      });
+    } catch (_) {
+      // Gracefully keep current tags on transient error.
+    }
+  }
+
+  Future<void> _openManageTagsDialog() async {
+    final service = widget.musicService;
+    final track = _track;
+    if (service == null || track == null || track.id.isEmpty) return;
+    final scope = LyraDesignSystemScope.of(context);
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: ManageEntityTagsDialog(
+          musicService: service,
+          entityId: track.id,
+          entityType: 'track',
+          entityName: track.displayTitle,
+          onChanged: () {
+            _loadTrackTags();
+            widget.onTagsChanged?.call();
+          },
+        ),
+      ),
+    );
+    if (mounted) {
+      await _loadTrackTags();
+    }
+  }
+
+  Future<void> _openAssignWorkDialog() async {
+    final service = widget.musicService;
+    final track = _track;
+    if (service == null || track == null || track.id.isEmpty) return;
+    final scope = LyraDesignSystemScope.of(context);
+    await showDialog<Track>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => LyraDesignSystemScope(
+        factory: scope.factory,
+        tokens: scope.tokens,
+        themeModeNotifier: scope.themeModeNotifier,
+        child: AssignWorkDialog(
+          musicService: service,
+          track: track,
+          onWorkChanged: (updatedTrack) {
+            if (!mounted) return;
+            setState(() {
+              _track = updatedTrack;
+              if (_isEditing && !_isDirty) {
+                _isEditing = false;
+              }
+            });
+            widget.onTrackUpdated?.call(updatedTrack);
+          },
+        ),
+      ),
+    );
+  }
+
   Future<void> _fetchAutocompleteSuggestions() async {
     final service = widget.musicService;
     if (service == null) return;
     try {
       final artists = await service.getArtists();
       final albums = await service.getAlbums();
+      List<Work> works = const [];
+      try {
+        works = await service.getWorks();
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _availableArtists =
@@ -537,6 +648,14 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         _availableAlbums =
             albums
                 .map((a) => a.title)
+                .where((s) => s.trim().isNotEmpty)
+                .toSet()
+                .toList()
+              ..sort();
+        _availableWorks = works;
+        _availableWorkTitles =
+            works
+                .map((w) => w.title)
                 .where((s) => s.trim().isNotEmpty)
                 .toSet()
                 .toList()
@@ -559,6 +678,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     FocusScope.of(context).unfocus();
     if (_artistFocusNode.hasFocus) _artistFocusNode.unfocus();
     if (_albumFocusNode.hasFocus) _albumFocusNode.unfocus();
+    if (_workFocusNode.hasFocus) _workFocusNode.unfocus();
     setState(() {
       _validationErrors.clear();
       _saveErrorMessage = null;
@@ -637,6 +757,11 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         newValue: _albumController.text.trim(),
       ),
       _FieldDiff(
+        label: 'Work',
+        oldValue: _track!.workTitle,
+        newValue: _workController.text.trim(),
+      ),
+      _FieldDiff(
         label: 'Year',
         oldValue: _track!.recordingYear?.toString(),
         newValue: _yearController.text.trim(),
@@ -681,6 +806,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     FocusScope.of(context).unfocus();
     if (_artistFocusNode.hasFocus) _artistFocusNode.unfocus();
     if (_albumFocusNode.hasFocus) _albumFocusNode.unfocus();
+    if (_workFocusNode.hasFocus) _workFocusNode.unfocus();
 
     setState(() {
       _isConfirming = true;
@@ -745,32 +871,9 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
     String? normalize(String s) => s.trim().isEmpty ? null : s.trim();
 
-    final updatedTrack = Track(
-      id: liveTrack.id,
-      pcmHash: liveTrack.pcmHash,
-      workId: liveTrack.workId,
-      workTitle: liveTrack.workTitle,
-      title: _titleController.text.trim(),
-      recordingYear: parsedYear,
-      recordingMonth: liveTrack.recordingMonth,
-      recordingDay: liveTrack.recordingDay,
-      recordingLocation: liveTrack.recordingLocation,
-      durationMs: liveTrack.durationMs,
-      isrc: normalize(_isrcController.text),
-      iswc: normalize(_iswcController.text),
-      musicbrainzId: liveTrack.musicbrainzId,
-      spotifyId: liveTrack.spotifyId,
-      ytmId: liveTrack.ytmId,
-      artistName: normalize(_artistController.text),
-      albumTitle: normalize(_albumController.text),
-      format: liveTrack.format,
-      sampleRate: liveTrack.sampleRate,
-      bitDepth: liveTrack.bitDepth,
-      verified: liveTrack.verified,
-      genre: normalize(_genreController.text),
-      trackNumber: parsedTrackNumber,
-      discNumber: liveTrack.discNumber,
-    );
+    final newWorkTitle = _workController.text.trim();
+    final origWorkTitle = (liveTrack.workTitle ?? '').trim();
+    final workChanged = newWorkTitle != origWorkTitle;
 
     setState(() {
       _isSaving = true;
@@ -780,13 +883,77 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     FocusScope.of(context).unfocus();
     if (_artistFocusNode.hasFocus) _artistFocusNode.unfocus();
     if (_albumFocusNode.hasFocus) _albumFocusNode.unfocus();
+    if (_workFocusNode.hasFocus) _workFocusNode.unfocus();
 
     try {
+      String? resolvedWorkId = liveTrack.workId;
+      String? resolvedWorkTitle = liveTrack.workTitle;
+      bool clearWork = false;
+
+      if (workChanged) {
+        if (newWorkTitle.isEmpty) {
+          resolvedWorkId = null;
+          resolvedWorkTitle = null;
+          clearWork = liveTrack.workId != null && liveTrack.workId!.isNotEmpty;
+        } else if (widget.musicService != null) {
+          Work? matched;
+          for (final w in _availableWorks) {
+            if (w.title.trim().toLowerCase() == newWorkTitle.toLowerCase()) {
+              matched = w;
+              break;
+            }
+          }
+          if (matched == null) {
+            final latestWorks = await widget.musicService!.getWorks();
+            for (final w in latestWorks) {
+              if (w.title.trim().toLowerCase() == newWorkTitle.toLowerCase()) {
+                matched = w;
+                break;
+              }
+            }
+          }
+          matched ??= await widget.musicService!.createWork(
+            title: newWorkTitle,
+          );
+          resolvedWorkId = matched.id;
+          resolvedWorkTitle = matched.title;
+        } else {
+          resolvedWorkTitle = newWorkTitle;
+        }
+      }
+
+      final updatedTrack = Track(
+        id: liveTrack.id,
+        pcmHash: liveTrack.pcmHash,
+        workId: resolvedWorkId,
+        workTitle: resolvedWorkTitle,
+        title: _titleController.text.trim(),
+        recordingYear: parsedYear,
+        recordingMonth: liveTrack.recordingMonth,
+        recordingDay: liveTrack.recordingDay,
+        recordingLocation: liveTrack.recordingLocation,
+        durationMs: liveTrack.durationMs,
+        isrc: normalize(_isrcController.text),
+        iswc: normalize(_iswcController.text),
+        musicbrainzId: liveTrack.musicbrainzId,
+        spotifyId: liveTrack.spotifyId,
+        ytmId: liveTrack.ytmId,
+        artistName: normalize(_artistController.text),
+        albumTitle: normalize(_albumController.text),
+        format: liveTrack.format,
+        sampleRate: liveTrack.sampleRate,
+        bitDepth: liveTrack.bitDepth,
+        verified: liveTrack.verified,
+        genre: normalize(_genreController.text),
+        trackNumber: parsedTrackNumber,
+        discNumber: liveTrack.discNumber,
+      );
+
       Track savedTrack = updatedTrack;
       const minFeedbackDuration = Duration(milliseconds: 350);
       if (widget.musicService != null) {
         final results = await Future.wait([
-          widget.musicService!.updateTrack(updatedTrack),
+          widget.musicService!.updateTrack(updatedTrack, clearWork: clearWork),
           Future.delayed(minFeedbackDuration),
         ]);
         savedTrack = results.first as Track;
@@ -803,6 +970,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       FocusScope.of(context).unfocus();
       if (_artistFocusNode.hasFocus) _artistFocusNode.unfocus();
       if (_albumFocusNode.hasFocus) _albumFocusNode.unfocus();
+      if (_workFocusNode.hasFocus) _workFocusNode.unfocus();
 
       setState(() {
         _track = savedTrack;
@@ -1415,6 +1583,11 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             _buildSectionDivider(tokens),
           ],
 
+          if (_track != null && widget.musicService != null) ...[
+            _buildTrackTagsSection(tokens),
+            _buildSectionDivider(tokens),
+          ],
+
           // Audio Version Selector (Star Topology) with loading stability & smooth geometric transition
           AnimatedSize(
             key: const Key('audio_versions_animated_size'),
@@ -1466,6 +1639,51 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       height: 1.0,
       margin: const EdgeInsets.symmetric(vertical: LyraSpacing.lg),
       color: tokens.border,
+    );
+  }
+
+  Widget _buildTrackTagsSection(LyraThemeTokens tokens) {
+    return Column(
+      key: const Key('inspector_tags_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _buildSectionHeader(
+                icon: LucideIcons.tag,
+                title: 'Tags',
+                tokens: tokens,
+              ),
+            ),
+            LyraButton.outline(
+              key: const Key('inspector_manage_tags_button'),
+              size: LyraButtonSize.sm,
+              onPressed: _openManageTagsDialog,
+              child: const Text('Manage Tags'),
+            ),
+          ],
+        ),
+        const SizedBox(height: LyraSpacing.sm),
+        if (_trackTags.isEmpty)
+          Text('No tags assigned', style: LyraTypography.muted(tokens))
+        else
+          Wrap(
+            spacing: LyraSpacing.xs,
+            runSpacing: LyraSpacing.xs,
+            children: [
+              for (final tag in _trackTags)
+                LyraBadge.outline(
+                  child: Text(
+                    tag.displayName,
+                    style: LyraTypography.small(
+                      tokens,
+                    ).copyWith(color: tokens.text),
+                  ),
+                ),
+            ],
+          ),
+      ],
     );
   }
 
@@ -1619,6 +1837,27 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           itemIcon: LucideIcons.disc,
           tokens: tokens,
         ),
+        if (_track != null) ...[
+          const SizedBox(height: LyraSpacing.sm),
+          Text(
+            'WORK',
+            style: LyraTypography.small(tokens).copyWith(
+              fontWeight: FontWeight.bold,
+              color: tokens.textMuted,
+              fontSize: 11.0,
+            ),
+          ),
+          const SizedBox(height: 4.0),
+          _MetadataAutocompleteField(
+            inputKey: const Key('inspector_edit_work_input'),
+            controller: _workController,
+            focusNode: _workFocusNode,
+            placeholder: 'Work',
+            suggestions: _availableWorkTitles,
+            itemIcon: LucideIcons.bookOpen,
+            tokens: tokens,
+          ),
+        ],
         const SizedBox(height: LyraSpacing.sm),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1897,6 +2136,16 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final asset = _resolvedAsset ?? widget.asset;
 
     if (track != null) {
+      final hasWork = track.workId != null && track.workId!.isNotEmpty;
+      final workLabel = hasWork
+          ? (track.workTitle?.trim().isNotEmpty == true
+                ? track.workTitle!.trim()
+                : track.workId!)
+          : '';
+      final workMatchesTitle =
+          hasWork &&
+          workLabel.toLowerCase() == track.displayTitle.trim().toLowerCase();
+
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1980,6 +2229,50 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                     style: LyraTypography.small(
                       tokens,
                     ).copyWith(fontSize: 11.0),
+                  ),
+                ),
+              if (hasWork)
+                LyraTooltip(
+                  message: workLabel,
+                  child: MouseRegion(
+                    cursor: widget.musicService != null
+                        ? SystemMouseCursors.click
+                        : SystemMouseCursors.basic,
+                    child: GestureDetector(
+                      key: const Key('inspector_work_badge'),
+                      onTap: widget.musicService != null
+                          ? _openAssignWorkDialog
+                          : null,
+                      child: LyraBadge.outline(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6.0,
+                          vertical: 2.0,
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 160.0),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                LucideIcons.bookOpen,
+                                size: 11.0,
+                                color: tokens.textMuted,
+                              ),
+                              const SizedBox(width: 4.0),
+                              Flexible(
+                                child: Text(
+                                  workMatchesTitle ? 'Work' : workLabel,
+                                  style: LyraTypography.small(
+                                    tokens,
+                                  ).copyWith(fontSize: 11.0),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
             ],
@@ -3415,6 +3708,7 @@ class _MetadataAutocompleteFieldState
                   controller: widget.controller,
                   focusNode: widget.focusNode,
                   placeholder: widget.placeholder,
+                  groupId: _tapRegionGroupId,
                   onSubmitted: (_) {
                     if (_options.isNotEmpty) {
                       _onSelectOption(

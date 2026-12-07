@@ -4,6 +4,7 @@
 
 import math
 import os
+import sqlite3
 import struct
 import subprocess
 import uuid
@@ -212,3 +213,76 @@ class TestAlbumController(BaseLyraTestCase):
         # Validation errors
         self.assertValidationError(self.dispatch("GetAlbumTracks", {}), expected_type="MissingParameter")
         self.assertValidationError(self.dispatch("GetAlbumTracks", {"album_id": "bad-uuid"}), expected_type="InvalidValue")
+
+    def test_delete_album_transactional(self):
+        """Test DeleteAlbum atomically removes Album/Track_Album/Entity/Entity_Tag while preserving Tracks and Audio."""
+        res_alb = self.dispatch("CreateAlbum", {"title": "Album To Delete"})
+        self.assertResponseCode(res_alb, 201)
+        alb_id = res_alb["data"]["id"]
+
+        pcm_hash = "pcm-del-alb-1"
+        self.assertResponseCode(self.dispatch("CreateAudio", {"pcm_hash": pcm_hash, "sample_rate": 44100}), 201)
+        res_t = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "Album Survivor Track"})
+        self.assertResponseCode(res_t, 201)
+        track_id = res_t["data"]["id"]
+        self.assertResponseCode(
+            self.dispatch("AddTrackAlbum", {"track_id": track_id, "album_id": alb_id, "position": 1}),
+            201,
+        )
+
+        res_tag = self.dispatch("tag.create", {"name": "AlbumDeleteTag"})
+        self.assertResponseCode(res_tag, 201)
+        tag_id = res_tag["data"]["id"]
+        self.assertResponseCode(
+            self.dispatch("tag.assign", {"entity_id": alb_id, "tag_id": tag_id, "entity_type": "album"}),
+            201,
+        )
+
+        # Wrong-entity-type UUID (Track UUID) -> 404 AlbumNotFound, Track intact
+        res_wrong = self.dispatch("DeleteAlbum", {"id": track_id})
+        self.assertResponseCode(res_wrong, 404)
+        self.assertEqual(res_wrong["error"]["type"], "AlbumNotFound")
+        self.assertResponseCode(self.dispatch("GetTrack", {"id": track_id}), 200)
+
+        # Validation errors
+        self.assertValidationError(
+            self.dispatch("DeleteAlbum", {"id": alb_id, "album_id": str(uuid.uuid4())}),
+            expected_type="InvalidValue",
+        )
+        self.assertValidationError(self.dispatch("DeleteAlbum", {}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeleteAlbum", {"id": None, "album_id": None}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeleteAlbum", {"id": "not-a-uuid"}), expected_type="InvalidValue")
+
+        # Valid deletion via album_id alias
+        res_del = self.dispatch("DeleteAlbum", {"album_id": alb_id})
+        self.assertResponseCode(res_del, 200)
+        self.assertEqual(res_del["data"]["id"], alb_id)
+
+        # Album gone; Track and Audio strictly preserved
+        res_get_alb = self.dispatch("GetAlbum", {"id": alb_id})
+        self.assertResponseCode(res_get_alb, 404)
+        self.assertEqual(res_get_alb["error"]["type"], "AlbumNotFound")
+        self.assertResponseCode(self.dispatch("GetTrack", {"id": track_id}), 200)
+        self.assertResponseCode(self.dispatch("GetAudio", {"pcm_hash": pcm_hash}), 200)
+
+        # Verify SQLite rows cleaned up
+        db_path = os.path.join(self.test_db_dir, "lyra.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+        cur = conn.cursor()
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Album WHERE id = ?", (alb_id,)).fetchone()[0], 0)
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Track_Album WHERE album_id = ?", (alb_id,)).fetchone()[0], 0)
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Entity WHERE id = ?", (alb_id,)).fetchone()[0], 0)
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Entity_Tag WHERE entity_id = ?", (alb_id,)).fetchone()[0], 0)
+        conn.close()
+
+        # Matching pair {"id": a2, "album_id": a2} -> 200
+        a2_id = self.dispatch("CreateAlbum", {"title": "Pair Delete Album"})["data"]["id"]
+        res_del2 = self.dispatch("DeleteAlbum", {"id": a2_id, "album_id": a2_id})
+        self.assertResponseCode(res_del2, 200)
+        self.assertEqual(res_del2["data"]["id"], a2_id)
+
+        # Idempotent re-delete -> 404 AlbumNotFound
+        res_again = self.dispatch("DeleteAlbum", {"id": alb_id})
+        self.assertResponseCode(res_again, 404)
+        self.assertEqual(res_again["error"]["type"], "AlbumNotFound")

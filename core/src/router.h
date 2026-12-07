@@ -70,6 +70,7 @@ class Router {
     json handleUpdateArtist(const json &p);
     json handleGetArtist(const json &p);
     json handleListArtists(const json &p);
+    json handleDeleteArtist(const json &p);
     json handleGetArtistTracks(const json &p);
     json handleGetArtistAlbums(const json &p);
 
@@ -84,6 +85,7 @@ class Router {
     json handleUpdateAlbum(const json &p);
     json handleGetAlbum(const json &p);
     json handleListAlbums(const json &p);
+    json handleDeleteAlbum(const json &p);
     json handleGetAlbumTracks(const json &p);
 
     json handleCreateAsset(const json &p);
@@ -103,6 +105,7 @@ class Router {
     json handleUpdateWork(const json &p);
     json handleGetWork(const json &p);
     json handleListWorks(const json &p);
+    json handleDeleteWork(const json &p);
 
     json handleAddTrackArtist(const json &p);
     json handleRemoveTrackArtist(const json &p);
@@ -156,10 +159,12 @@ class Router {
     // Tag Handlers
     json handleTagList(const json &p);
     json handleTagCreate(const json &p);
+    json handleTagUpdate(const json &p);
     json handleTagDelete(const json &p);
     json handleTagAssign(const json &p);
     json handleTagRemove(const json &p);
     json handleTagGetEntityTags(const json &p);
+    json handleTagGetEntities(const json &p);
 
     // SourceData Handlers
     json handleSourceDataGetByAsset(const json &p);

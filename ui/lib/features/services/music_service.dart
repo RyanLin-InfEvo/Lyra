@@ -38,8 +38,31 @@ abstract class MusicService {
   /// Create a new tag entity.
   Future<Tag> createTag({required String name, String category = 'general'});
 
+  /// Update an existing tag entity's [name] and/or [category].
+  Future<Tag> updateTag({required String id, String? name, String? category});
+
   /// Delete a tag entity by ID.
   Future<void> deleteTag(String tagId);
+
+  /// Assign a tag to an entity (`track`, `album`, `artist`, `playlist`, `work`).
+  Future<void> assignTag({
+    required String entityId,
+    required String tagId,
+    String? entityType,
+  });
+
+  /// Remove a tag association from an entity.
+  Future<void> removeTag({
+    required String entityId,
+    required String tagId,
+    String? entityType,
+  });
+
+  /// Fetch all tags assigned to [entityId].
+  Future<List<Tag>> getEntityTags(String entityId, {String? entityType});
+
+  /// Fetch all entities tagged with [tagId], optionally filtered by [entityType].
+  Future<List<TagEntityRef>> getTagEntities(String tagId, {String? entityType});
 
   /// Create a new user or smart playlist.
   Future<Playlist> createPlaylist({
@@ -48,8 +71,50 @@ abstract class MusicService {
     List<String> trackIds = const [],
   });
 
+  /// Update an existing playlist's metadata.
+  Future<Playlist> updatePlaylist(Playlist playlist);
+
   /// Delete a playlist by ID.
   Future<void> deletePlaylist(String playlistId);
+
+  /// Create a new album entity.
+  Future<Album> createAlbum({
+    required String title,
+    int? releaseYear,
+    int? releaseMonth,
+    int? releaseDay,
+  });
+
+  /// Update an existing album entity.
+  Future<Album> updateAlbum(Album album);
+
+  /// Delete an album by ID (preserves underlying tracks and audio).
+  Future<void> deleteAlbum(String albumId);
+
+  /// Create a new artist entity.
+  Future<Artist> createArtist({required String name});
+
+  /// Update an existing artist entity.
+  Future<Artist> updateArtist(Artist artist);
+
+  /// Delete an artist by ID (preserves underlying tracks and audio).
+  Future<void> deleteArtist(String artistId);
+
+  /// Create a new musical composition work entity.
+  Future<Work> createWork({
+    required String title,
+    int? compositionStartYear,
+    int? compositionEndYear,
+    String? compositionDateText,
+    String? iswc,
+    String? composer,
+  });
+
+  /// Update an existing musical composition work entity.
+  Future<Work> updateWork(Work work);
+
+  /// Delete a musical composition work by ID (unlinks tracks, preserves audio).
+  Future<void> deleteWork(String workId);
 
   /// Fetch low-level CAS storage objects.
   Future<List<CasObject>> getCasObjects();
@@ -133,7 +198,12 @@ abstract class MusicService {
   );
 
   /// Update metadata for an existing track recording in the catalog.
-  Future<Track> updateTrack(Track track);
+  ///
+  /// When [clearWork] is `true`, explicitly unlinks the track's Work (`work_id: null`).
+  Future<Track> updateTrack(Track track, {bool clearWork = false});
+
+  /// Link [trackId] to [workId], or unlink its Work when [workId] is `null`.
+  Future<Track> updateTrackWork(String trackId, String? workId);
 
   /// Fetch precomputed or dynamic waveform visualization points for a track or PCM stream.
   Future<WaveformData> getWaveform(String trackIdOrPcmHash, {int points = 120});

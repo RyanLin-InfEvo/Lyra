@@ -23,6 +23,7 @@ class WorkController {
     tl::expected<PaginatedResult<Work>, std::string> list(
         int offset, int limit, const std::optional<std::string> &search);
     tl::expected<std::vector<Work>, std::string> get_by_title(const std::string &title);
+    tl::expected<void, std::string> delete_work(const std::string &work_id);
 
   private:
     IWorkRepository &m_repo;

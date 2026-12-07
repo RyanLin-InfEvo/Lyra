@@ -33,6 +33,12 @@ class PlaylistDetailView extends StatelessWidget {
   final void Function(int index, Track track)? onRemoveTrack;
   final void Function(int oldIndex, int newIndex)? onReorderTracks;
   final ValueChanged<Track>? onInspectAudio;
+  final ValueChanged<Track>? onManageTrackTags;
+  final ValueChanged<Track>? onAssignTrackWork;
+  final VoidCallback? onManageEntityTags;
+  final VoidCallback? onEditEntity;
+  final VoidCallback? onDeleteEntity;
+  final int entityTagsRevision;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
   final Track? currentTrack;
@@ -72,6 +78,12 @@ class PlaylistDetailView extends StatelessWidget {
     this.onRemoveTrack,
     this.onReorderTracks,
     this.onInspectAudio,
+    this.onManageTrackTags,
+    this.onAssignTrackWork,
+    this.onManageEntityTags,
+    this.onEditEntity,
+    this.onDeleteEntity,
+    this.entityTagsRevision = 0,
     this.onTrackFocus,
     this.onGoToAlbum,
     this.onGoToArtist,
@@ -100,6 +112,11 @@ class PlaylistDetailView extends StatelessWidget {
 
     return CollectionDetailView(
       entityId: playlist.id,
+      entityType: 'playlist',
+      onManageEntityTags: onManageEntityTags,
+      onEditEntity: onEditEntity,
+      onDeleteEntity: onDeleteEntity,
+      entityTagsRevision: entityTagsRevision,
       keyPrefix: 'playlist',
       musicService: musicService,
       backLabel: 'Playlists',
@@ -142,6 +159,8 @@ class PlaylistDetailView extends StatelessWidget {
       removeTrackLabel: 'Remove from Playlist',
       onReorderTracks: onReorderTracks,
       onInspectAudio: onInspectAudio,
+      onManageTrackTags: onManageTrackTags,
+      onAssignTrackWork: onAssignTrackWork,
       onTrackFocus: onTrackFocus,
       onGoToAlbum: onGoToAlbum,
       onGoToArtist: onGoToArtist,

@@ -196,6 +196,7 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['GetWorksByTitle'] = (p) => _state.getWorksByTitle(p);
     _mockHandlers['CreateWork'] = (p) => _state.createWork(p);
     _mockHandlers['UpdateWork'] = (p) => _state.updateWork(p);
+    _mockHandlers['DeleteWork'] = (p) => _state.deleteWork(p);
 
     // --- Tracks ---
     _mockHandlers['ListTracks'] = (p) => _state.listTracks(p);
@@ -212,6 +213,7 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['GetArtistsByName'] = (p) => _state.getArtistsByName(p);
     _mockHandlers['CreateArtist'] = (p) => _state.createArtist(p);
     _mockHandlers['UpdateArtist'] = (p) => _state.updateArtist(p);
+    _mockHandlers['DeleteArtist'] = (p) => _state.deleteArtist(p);
     _mockHandlers['GetArtistTracks'] = (p) => _state.getArtistTracks(p);
     _mockHandlers['GetArtistAlbums'] = (p) => _state.getArtistAlbums(p);
 
@@ -221,6 +223,7 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['GetAlbumsByTitle'] = (p) => _state.getAlbumsByTitle(p);
     _mockHandlers['CreateAlbum'] = (p) => _state.createAlbum(p);
     _mockHandlers['UpdateAlbum'] = (p) => _state.updateAlbum(p);
+    _mockHandlers['DeleteAlbum'] = (p) => _state.deleteAlbum(p);
     _mockHandlers['GetAlbumTracks'] = (p) => _state.getAlbumTracks(p);
 
     // --- Track-Artist ---
@@ -268,6 +271,8 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['ListTags'] = (p) => _state.listTags(p);
     _mockHandlers['tag.create'] = (p) => _state.createTag(p);
     _mockHandlers['CreateTag'] = (p) => _state.createTag(p);
+    _mockHandlers['tag.update'] = (p) => _state.updateTag(p);
+    _mockHandlers['UpdateTag'] = (p) => _state.updateTag(p);
     _mockHandlers['tag.delete'] = (p) => _state.deleteTag(p);
     _mockHandlers['DeleteTag'] = (p) => _state.deleteTag(p);
     _mockHandlers['tag.assign'] = (p) => _state.assignTag(p);
@@ -276,6 +281,8 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['RemoveTag'] = (p) => _state.removeTag(p);
     _mockHandlers['tag.get_entity_tags'] = (p) => _state.getEntityTags(p);
     _mockHandlers['GetEntityTags'] = (p) => _state.getEntityTags(p);
+    _mockHandlers['tag.get_entities'] = (p) => _state.getTagEntities(p);
+    _mockHandlers['GetTagEntities'] = (p) => _state.getTagEntities(p);
 
     // --- Source Data (Core dot-names + legacy aliases) ---
     _mockHandlers['source_data.get_by_asset'] = (p) =>

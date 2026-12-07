@@ -916,7 +916,15 @@ void main() {
         await tester.pumpAndSettle();
 
         // Step 4: Verify Track B is displayed and not hanging
-        expect(find.text(trackB.displayTitle), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('inspector_entity_summary_section'),
+            ),
+            matching: find.text(trackB.displayTitle),
+          ),
+          findsOneWidget,
+        );
         expect(find.text('Edit Metadata'), findsNothing);
       },
     );
@@ -3654,7 +3662,7 @@ class _ControllableInspectorLoadingMusicService extends CoreMusicService {
   }
 
   @override
-  Future<Track> updateTrack(Track track) async {
+  Future<Track> updateTrack(Track track, {bool clearWork = false}) async {
     if (failUpdateTrack) {
       throw Exception('Database update failed');
     }
@@ -3664,7 +3672,7 @@ class _ControllableInspectorLoadingMusicService extends CoreMusicService {
     if (updateTrackCompleter != null) {
       return updateTrackCompleter!.future;
     }
-    return super.updateTrack(track);
+    return super.updateTrack(track, clearWork: clearWork);
   }
 
   @override

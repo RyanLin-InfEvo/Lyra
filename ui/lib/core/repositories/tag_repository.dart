@@ -35,6 +35,21 @@ class TagRepository extends BaseRepository {
     return Tag.fromJson(data);
   }
 
+  /// Updates an existing tag entity's [name] and/or [category].
+  Future<Tag> updateTag({
+    required String id,
+    String? name,
+    String? category,
+  }) async {
+    final response = await bridge.executeCommand('tag.update', {
+      'id': id,
+      'name': ?name,
+      'category': ?category,
+    });
+    final data = unpackMap(response);
+    return Tag.fromJson(data);
+  }
+
   /// Deletes a tag entity by its unique [tagId].
   Future<void> deleteTag(String tagId) async {
     final response = await bridge.executeCommand('tag.delete', {'id': tagId});
@@ -82,6 +97,23 @@ class TagRepository extends BaseRepository {
     return items
         .whereType<Map>()
         .map((item) => Tag.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
+  /// Retrieves all entities tagged with [tagId], optionally filtered by [entityType].
+  Future<List<TagEntityRef>> getTagEntities(
+    String tagId, {
+    String? entityType,
+  }) async {
+    final response = await bridge.executeCommand('tag.get_entities', {
+      'tag_id': tagId,
+      if (entityType != null && entityType.isNotEmpty)
+        'entity_type': entityType,
+    });
+    final items = unpackList(response);
+    return items
+        .whereType<Map>()
+        .map((item) => TagEntityRef.fromJson(Map<String, dynamic>.from(item)))
         .toList();
   }
 }

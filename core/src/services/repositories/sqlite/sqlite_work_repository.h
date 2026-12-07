@@ -23,6 +23,7 @@ class SqliteWorkRepository : public IWorkRepository, public SqliteEntityReposito
 
     tl::expected<std::optional<Work>, std::string> get_by_iswc(const std::string &iswc) override;
     tl::expected<std::vector<Work>, std::string> get_by_musicbrainz_id(const std::string &musicbrainz_id) override;
+    tl::expected<void, std::string> delete_work(const std::string &work_id) override;
 
   protected:
     tl::expected<void, std::string> do_insert(SQLite::Database &db, const Work &work) override;

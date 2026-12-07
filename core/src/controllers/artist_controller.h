@@ -32,6 +32,7 @@ class ArtistController {
     tl::expected<PaginatedResult<Artist>, std::string> list(
         int offset, int limit, const std::optional<std::string> &search);
     tl::expected<std::vector<Artist>, std::string> get_by_name(const std::string &name);
+    tl::expected<void, std::string> delete_artist(const std::string &artist_id);
 
   private:
     IArtistRepository &m_repo;

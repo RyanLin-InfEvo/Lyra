@@ -3583,6 +3583,16 @@ void main() {
         await tester.tap(find.byKey(const Key('batch_delete_button')));
         await tester.pumpAndSettle();
 
+        // Confirm destructive deletion in EntityDeleteConfirmDialog
+        expect(
+          find.byKey(const Key('entity_delete_confirm_dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('entity_delete_confirm_button')).first,
+        );
+        await tester.pumpAndSettle();
+
         // Verify musicService no longer contains the deleted playlists
         final remaining = await service.getPlaylists();
         expect(remaining, isEmpty);

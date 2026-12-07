@@ -248,6 +248,7 @@ class ShadcnFactory extends LyraDesignSystemFactory {
     EdgeInsetsGeometry? padding,
     List<TextInputFormatter>? inputFormatters,
     TextInputType? keyboardType,
+    Object? groupId,
   }) {
     return ShadInput(
       key: key,
@@ -266,6 +267,7 @@ class ShadcnFactory extends LyraDesignSystemFactory {
       padding: padding,
       inputFormatters: inputFormatters,
       keyboardType: keyboardType,
+      groupId: groupId,
     );
   }
 

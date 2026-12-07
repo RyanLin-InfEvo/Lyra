@@ -35,6 +35,9 @@ class SqliteTagRepository : public ITagRepository, public SqliteEntityRepository
     tl::expected<std::vector<Tag>, std::string> get_entity_tags(
         const std::string &entity_id,
         const std::optional<std::string> &entity_type = std::nullopt) override;
+    tl::expected<std::vector<TaggedEntityRef>, std::string> get_tag_entities(
+        const std::string &tag_id,
+        const std::optional<std::string> &entity_type = std::nullopt) override;
 
   protected:
     tl::expected<void, std::string> do_insert(SQLite::Database &db, const Tag &tag) override;

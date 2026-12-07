@@ -218,8 +218,52 @@ class CoreMusicService implements MusicService {
   }
 
   @override
+  Future<Tag> updateTag({required String id, String? name, String? category}) {
+    return tagRepository.updateTag(id: id, name: name, category: category);
+  }
+
+  @override
   Future<void> deleteTag(String tagId) {
     return tagRepository.deleteTag(tagId);
+  }
+
+  @override
+  Future<void> assignTag({
+    required String entityId,
+    required String tagId,
+    String? entityType,
+  }) {
+    return tagRepository.assignTag(
+      entityId: entityId,
+      tagId: tagId,
+      entityType: entityType,
+    );
+  }
+
+  @override
+  Future<void> removeTag({
+    required String entityId,
+    required String tagId,
+    String? entityType,
+  }) {
+    return tagRepository.removeTag(
+      entityId: entityId,
+      tagId: tagId,
+      entityType: entityType,
+    );
+  }
+
+  @override
+  Future<List<Tag>> getEntityTags(String entityId, {String? entityType}) {
+    return tagRepository.getEntityTags(entityId, entityType: entityType);
+  }
+
+  @override
+  Future<List<TagEntityRef>> getTagEntities(
+    String tagId, {
+    String? entityType,
+  }) {
+    return tagRepository.getTagEntities(tagId, entityType: entityType);
   }
 
   @override
@@ -259,9 +303,91 @@ class CoreMusicService implements MusicService {
   }
 
   @override
+  Future<Playlist> updatePlaylist(Playlist playlist) {
+    return playlistRepository.updatePlaylist(playlist);
+  }
+
+  @override
   Future<void> deletePlaylist(String playlistId) async {
     await playlistRepository.deletePlaylist(playlistId);
     _coverCache.remove('playlist:$playlistId');
+  }
+
+  @override
+  Future<Album> createAlbum({
+    required String title,
+    int? releaseYear,
+    int? releaseMonth,
+    int? releaseDay,
+  }) {
+    return albumRepository.createAlbum(
+      Album(
+        id: '',
+        title: title,
+        releaseYear: releaseYear,
+        releaseMonth: releaseMonth,
+        releaseDay: releaseDay,
+      ),
+    );
+  }
+
+  @override
+  Future<Album> updateAlbum(Album album) {
+    return albumRepository.updateAlbum(album);
+  }
+
+  @override
+  Future<void> deleteAlbum(String albumId) async {
+    await albumRepository.deleteAlbum(albumId);
+    _coverCache.remove('album:$albumId');
+  }
+
+  @override
+  Future<Artist> createArtist({required String name}) {
+    return artistRepository.createArtist(Artist(id: '', name: name));
+  }
+
+  @override
+  Future<Artist> updateArtist(Artist artist) {
+    return artistRepository.updateArtist(artist);
+  }
+
+  @override
+  Future<void> deleteArtist(String artistId) async {
+    await artistRepository.deleteArtist(artistId);
+    _coverCache.remove('artist:$artistId');
+  }
+
+  @override
+  Future<Work> createWork({
+    required String title,
+    int? compositionStartYear,
+    int? compositionEndYear,
+    String? compositionDateText,
+    String? iswc,
+    String? composer,
+  }) {
+    return workRepository.createWork(
+      Work(
+        id: '',
+        title: title,
+        compositionStartYear: compositionStartYear,
+        compositionEndYear: compositionEndYear,
+        compositionDateText: compositionDateText,
+        iswc: iswc,
+        composer: composer,
+      ),
+    );
+  }
+
+  @override
+  Future<Work> updateWork(Work work) {
+    return workRepository.updateWork(work);
+  }
+
+  @override
+  Future<void> deleteWork(String workId) {
+    return workRepository.deleteWork(workId);
   }
 
   @override
@@ -523,14 +649,19 @@ class CoreMusicService implements MusicService {
   }
 
   @override
-  Future<Track> updateTrack(Track track) async {
+  Future<Track> updateTrack(Track track, {bool clearWork = false}) async {
     if (_bridge.isMockMode) {
-      return trackRepository.updateTrack(track, includeExplicitNulls: true);
+      return trackRepository.updateTrack(
+        track,
+        includeExplicitNulls: true,
+        clearWork: clearWork,
+      );
     }
 
     final saved = await trackRepository.updateTrack(
       track,
       includeExplicitNulls: false,
+      clearWork: clearWork,
     );
 
     final desiredAlbum = track.albumTitle?.trim() ?? '';
@@ -567,6 +698,11 @@ class CoreMusicService implements MusicService {
     }
 
     return saved;
+  }
+
+  @override
+  Future<Track> updateTrackWork(String trackId, String? workId) {
+    return trackRepository.updateTrackWork(trackId, workId);
   }
 
   @override

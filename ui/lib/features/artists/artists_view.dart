@@ -12,6 +12,8 @@ import '../../design_system/tokens/lyra_tokens.dart';
 import '../../design_system/widgets/lyra_badge.dart';
 import '../../design_system/widgets/lyra_card.dart';
 import '../common/batch_action_toolbar.dart';
+import '../common/context_menu_coordinator.dart';
+import '../common/entity_context_menu.dart';
 import '../models/artist.dart';
 
 /// Responsive grid view of musical artists and ensembles with desktop multi-selection.
@@ -22,6 +24,11 @@ class ArtistsView extends StatefulWidget {
   final ValueChanged<List<Artist>>? onBatchAddToQueue;
   final ValueChanged<List<Artist>>? onBatchAddToPlaylist;
   final ValueChanged<List<Artist>>? onBatchAddTag;
+  final ValueChanged<Artist>? onPlayNextArtist;
+  final ValueChanged<Artist>? onAddToQueueArtist;
+  final ValueChanged<Artist>? onManageTags;
+  final ValueChanged<Artist>? onRenameArtist;
+  final ValueChanged<Artist>? onDeleteArtist;
 
   const ArtistsView({
     super.key,
@@ -31,6 +38,11 @@ class ArtistsView extends StatefulWidget {
     this.onBatchAddToQueue,
     this.onBatchAddToPlaylist,
     this.onBatchAddTag,
+    this.onPlayNextArtist,
+    this.onAddToQueueArtist,
+    this.onManageTags,
+    this.onRenameArtist,
+    this.onDeleteArtist,
   });
 
   @override
@@ -360,6 +372,21 @@ class _ArtistsViewState extends State<ArtistsView> {
                           artist: artist,
                           isSelected: isSelected,
                           onTap: () => _handleArtistTap(artist),
+                          onPlayNext: widget.onPlayNextArtist != null
+                              ? () => widget.onPlayNextArtist!(artist)
+                              : null,
+                          onAddToQueue: widget.onAddToQueueArtist != null
+                              ? () => widget.onAddToQueueArtist!(artist)
+                              : null,
+                          onManageTags: widget.onManageTags != null
+                              ? () => widget.onManageTags!(artist)
+                              : null,
+                          onRename: widget.onRenameArtist != null
+                              ? () => widget.onRenameArtist!(artist)
+                              : null,
+                          onDelete: widget.onDeleteArtist != null
+                              ? () => widget.onDeleteArtist!(artist)
+                              : null,
                           tokens: tokens,
                         );
                       },
@@ -404,12 +431,22 @@ class _ArtistsViewState extends State<ArtistsView> {
 class _ArtistCard extends StatefulWidget {
   final Artist artist;
   final VoidCallback onTap;
+  final VoidCallback? onPlayNext;
+  final VoidCallback? onAddToQueue;
+  final VoidCallback? onManageTags;
+  final VoidCallback? onRename;
+  final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
   final bool isSelected;
 
   const _ArtistCard({
     required this.artist,
     required this.onTap,
+    this.onPlayNext,
+    this.onAddToQueue,
+    this.onManageTags,
+    this.onRename,
+    this.onDelete,
     required this.tokens,
     this.isSelected = false,
   });
@@ -428,99 +465,152 @@ class _ArtistCardState extends State<_ArtistCard> {
     final isSelected = widget.isSelected;
 
     return RepaintBoundary(
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: AnimatedScale(
-            scale: _isHovered ? 1.02 : 1.0,
-            duration: const Duration(milliseconds: 150),
-            child: LyraCard(
-              padding: const EdgeInsets.all(LyraSpacing.md),
-              border: isSelected
-                  ? Border.all(color: tokens.primary, width: 2.0)
-                  : null,
-              backgroundColor: isSelected
-                  ? tokens.primary.withValues(alpha: 0.12)
-                  : null,
-              child: Stack(
-                children: [
-                  if (isSelected)
-                    Positioned(
-                      top: 0,
-                      right: 0,
-                      child: Container(
-                        padding: const EdgeInsets.all(3.0),
-                        decoration: BoxDecoration(
-                          color: tokens.primary,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          LucideIcons.check,
-                          size: 12.0,
-                          color: Color(0xFFFFFFFF),
+      child: LyraEntityContextMenu(
+        items: [
+          if (widget.onPlayNext != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.listStart, size: 16.0),
+              onPressed: widget.onPlayNext,
+              child: const Text('Play Next'),
+            ),
+          if (widget.onAddToQueue != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.listEnd, size: 16.0),
+              onPressed: widget.onAddToQueue,
+              child: const Text('Add to Queue'),
+            ),
+          if (widget.onManageTags != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.tag, size: 16.0),
+              onPressed: widget.onManageTags,
+              child: const Text('Manage Tags...'),
+            ),
+          if (artist.id.isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.copy, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: artist.id,
+                label: 'Artist Hash',
+              ),
+              child: Text('Copy Hash (${shortEntityHash(artist.id)})'),
+            ),
+          if (widget.onRename != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.pencil, size: 16.0),
+              onPressed: widget.onRename,
+              child: const Text('Rename...'),
+            ),
+          if (widget.onDelete != null) ...[
+            buildContextMenuDivider(tokens),
+            ShadContextMenuItem(
+              leading: Icon(
+                LucideIcons.trash2,
+                size: 16.0,
+                color: tokens.destructive,
+              ),
+              onPressed: widget.onDelete,
+              child: Text(
+                'Delete...',
+                style: TextStyle(color: tokens.destructive),
+              ),
+            ),
+          ],
+        ],
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _isHovered = true),
+          onExit: (_) => setState(() => _isHovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: AnimatedScale(
+              scale: _isHovered ? 1.02 : 1.0,
+              duration: const Duration(milliseconds: 150),
+              child: LyraCard(
+                padding: const EdgeInsets.all(LyraSpacing.md),
+                border: isSelected
+                    ? Border.all(color: tokens.primary, width: 2.0)
+                    : null,
+                backgroundColor: isSelected
+                    ? tokens.primary.withValues(alpha: 0.12)
+                    : null,
+                child: Stack(
+                  children: [
+                    if (isSelected)
+                      Positioned(
+                        top: 0,
+                        right: 0,
+                        child: Container(
+                          padding: const EdgeInsets.all(3.0),
+                          decoration: BoxDecoration(
+                            color: tokens.primary,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            LucideIcons.check,
+                            size: 12.0,
+                            color: Color(0xFFFFFFFF),
+                          ),
                         ),
                       ),
-                    ),
-                  Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          width: 72.0,
-                          height: 72.0,
-                          decoration: BoxDecoration(
-                            color: tokens.secondary,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: tokens.border,
-                              width: 1.0,
-                            ),
-                          ),
-                          child: Center(
-                            child: Icon(
-                              LucideIcons.mic,
-                              size: 32.0,
-                              color: tokens.primary,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: LyraSpacing.md),
-                        Text(
-                          artist.displayName,
-                          style: LyraTypography.h4(tokens),
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: LyraSpacing.xs),
-                        if (artist.role != null)
-                          LyraBadge.secondary(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6.0,
-                              vertical: 2.0,
-                            ),
-                            child: Text(
-                              artist.role!,
-                              style: LyraTypography.small(tokens).copyWith(
-                                fontSize: 10.0,
-                                fontWeight: FontWeight.w500,
+                    Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Container(
+                            width: 72.0,
+                            height: 72.0,
+                            decoration: BoxDecoration(
+                              color: tokens.secondary,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: tokens.border,
+                                width: 1.0,
                               ),
                             ),
-                          )
-                        else
-                          Text(
-                            'Artist',
-                            style: LyraTypography.small(
-                              tokens,
-                            ).copyWith(color: tokens.textMuted),
+                            child: Center(
+                              child: Icon(
+                                LucideIcons.mic,
+                                size: 32.0,
+                                color: tokens.primary,
+                              ),
+                            ),
                           ),
-                      ],
+                          const SizedBox(height: LyraSpacing.md),
+                          Text(
+                            artist.displayName,
+                            style: LyraTypography.h4(tokens),
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: LyraSpacing.xs),
+                          if (artist.role != null)
+                            LyraBadge.secondary(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6.0,
+                                vertical: 2.0,
+                              ),
+                              child: Text(
+                                artist.role!,
+                                style: LyraTypography.small(tokens).copyWith(
+                                  fontSize: 10.0,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            )
+                          else
+                            Text(
+                              'Artist',
+                              style: LyraTypography.small(
+                                tokens,
+                              ).copyWith(color: tokens.textMuted),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

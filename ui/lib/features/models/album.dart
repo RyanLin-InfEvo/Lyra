@@ -174,6 +174,7 @@ class Album {
     String? id,
     String? title,
     int? releaseYear,
+    bool clearReleaseYear = false,
     int? releaseMonth,
     int? releaseDay,
     String? artistName,
@@ -187,7 +188,7 @@ class Album {
     return Album(
       id: id ?? this.id,
       title: title ?? this.title,
-      releaseYear: releaseYear ?? this.releaseYear,
+      releaseYear: clearReleaseYear ? null : (releaseYear ?? this.releaseYear),
       releaseMonth: releaseMonth ?? this.releaseMonth,
       releaseDay: releaseDay ?? this.releaseDay,
       artistName: artistName ?? this.artistName,

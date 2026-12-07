@@ -1845,9 +1845,10 @@ void main() {
 
           expect(find.text('Play Now'), findsOneWidget);
 
-          // 2. Right click on second track row ('Track Two')
-          await tester.tap(
-            find.text('Track Two'),
+          // 2. Right click on second track row ('Track Two') outside the open menu overlay
+          final row2Center = tester.getCenter(find.text('Track Two'));
+          await tester.tapAt(
+            Offset(row2Center.dx + 280.0, row2Center.dy),
             buttons: kSecondaryMouseButton,
             kind: PointerDeviceKind.mouse,
           );
@@ -1982,8 +1983,9 @@ void main() {
 
           expect(find.text('Play Now'), findsOneWidget);
 
-          // 2. Left-click Row 2 ('Track Two')
-          await tester.tap(find.text('Track Two'));
+          // 2. Left-click Row 2 ('Track Two') outside the open menu overlay
+          final row2Center = tester.getCenter(find.text('Track Two'));
+          await tester.tapAt(Offset(row2Center.dx + 280.0, row2Center.dy));
           await tester.pumpAndSettle();
 
           // Context menu should be dismissed immediately

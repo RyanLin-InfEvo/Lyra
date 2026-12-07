@@ -30,6 +30,12 @@ class AlbumDetailView extends StatelessWidget {
   final ValueChanged<Track>? onPlayNext;
   final ValueChanged<Track>? onAddToQueue;
   final ValueChanged<Track>? onInspectAudio;
+  final ValueChanged<Track>? onManageTrackTags;
+  final ValueChanged<Track>? onAssignTrackWork;
+  final VoidCallback? onManageEntityTags;
+  final VoidCallback? onEditEntity;
+  final VoidCallback? onDeleteEntity;
+  final int entityTagsRevision;
   final ValueChanged<Track>? onTrackFocus;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
@@ -69,6 +75,12 @@ class AlbumDetailView extends StatelessWidget {
     this.onPlayNext,
     this.onAddToQueue,
     this.onInspectAudio,
+    this.onManageTrackTags,
+    this.onAssignTrackWork,
+    this.onManageEntityTags,
+    this.onEditEntity,
+    this.onDeleteEntity,
+    this.entityTagsRevision = 0,
     this.onTrackFocus,
     this.onGoToAlbum,
     this.onGoToArtist,
@@ -117,6 +129,11 @@ class AlbumDetailView extends StatelessWidget {
 
     return CollectionDetailView(
       entityId: album.id,
+      entityType: 'album',
+      onManageEntityTags: onManageEntityTags,
+      onEditEntity: onEditEntity,
+      onDeleteEntity: onDeleteEntity,
+      entityTagsRevision: entityTagsRevision,
       keyPrefix: 'album',
       musicService: musicService,
       backLabel: backLabel,
@@ -157,6 +174,8 @@ class AlbumDetailView extends StatelessWidget {
       onPlayNext: onPlayNext,
       onAddToQueue: onAddToQueue,
       onInspectAudio: onInspectAudio,
+      onManageTrackTags: onManageTrackTags,
+      onAssignTrackWork: onAssignTrackWork,
       onTrackFocus: onTrackFocus,
       onGoToAlbum: onGoToAlbum,
       onGoToArtist: onGoToArtist,

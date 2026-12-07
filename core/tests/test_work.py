@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+import os
+import sqlite3
 import uuid
 import json
 from base_test_case import BaseLyraTestCase
@@ -250,3 +252,76 @@ class TestWorkController(BaseLyraTestCase):
         })
         self.assertResponseCode(res, 404)
         self.assertEqual(res["error"]["type"], "WorkNotFound")
+
+    def test_delete_work_transactional(self):
+        """Test DeleteWork removes Work/Entity/Entity_Tag, sets Track.work_id to NULL, and preserves Track and Audio."""
+        res_work = self.dispatch("CreateWork", {"title": "Work To Delete"})
+        self.assertResponseCode(res_work, 201)
+        work_id = res_work["data"]["id"]
+
+        pcm_hash = "pcm-del-work-1"
+        self.assertResponseCode(self.dispatch("CreateAudio", {"pcm_hash": pcm_hash, "sample_rate": 96000}), 201)
+        res_t = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "Work Survivor Track", "work_id": work_id})
+        self.assertResponseCode(res_t, 201)
+        track_id = res_t["data"]["id"]
+
+        res_tag = self.dispatch("tag.create", {"name": "WorkDeleteTag"})
+        self.assertResponseCode(res_tag, 201)
+        tag_id = res_tag["data"]["id"]
+        self.assertResponseCode(
+            self.dispatch("tag.assign", {"entity_id": work_id, "tag_id": tag_id, "entity_type": "work"}),
+            201,
+        )
+
+        # Wrong-entity-type UUID (Track UUID) -> 404 WorkNotFound, Track intact
+        res_wrong = self.dispatch("DeleteWork", {"id": track_id})
+        self.assertResponseCode(res_wrong, 404)
+        self.assertEqual(res_wrong["error"]["type"], "WorkNotFound")
+        self.assertResponseCode(self.dispatch("GetTrack", {"id": track_id}), 200)
+
+        # Validation errors
+        self.assertValidationError(
+            self.dispatch("DeleteWork", {"id": work_id, "work_id": str(uuid.uuid4())}),
+            expected_type="InvalidValue",
+        )
+        self.assertValidationError(self.dispatch("DeleteWork", {}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeleteWork", {"id": None, "work_id": None}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeleteWork", {"id": "not-a-uuid"}), expected_type="InvalidValue")
+
+        # Valid deletion via work_id alias
+        res_del = self.dispatch("DeleteWork", {"work_id": work_id})
+        self.assertResponseCode(res_del, 200)
+        self.assertEqual(res_del["data"]["id"], work_id)
+
+        # Work gone; Track and Audio preserved; Track.work_id is now None
+        res_get_work = self.dispatch("GetWork", {"id": work_id})
+        self.assertResponseCode(res_get_work, 404)
+        self.assertEqual(res_get_work["error"]["type"], "WorkNotFound")
+
+        res_get_track = self.dispatch("GetTrack", {"id": track_id})
+        self.assertResponseCode(res_get_track, 200)
+        self.assertIsNone(res_get_track["data"]["work_id"])
+        self.assertIsNone(res_get_track["data"]["work_title"])
+        self.assertResponseCode(self.dispatch("GetAudio", {"pcm_hash": pcm_hash}), 200)
+
+        # Verify SQLite rows cleaned up and Track.work_id is NULL
+        db_path = os.path.join(self.test_db_dir, "lyra.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+        cur = conn.cursor()
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Work WHERE id = ?", (work_id,)).fetchone()[0], 0)
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Entity WHERE id = ?", (work_id,)).fetchone()[0], 0)
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Entity_Tag WHERE entity_id = ?", (work_id,)).fetchone()[0], 0)
+        self.assertIsNone(cur.execute("SELECT work_id FROM Track WHERE id = ?", (track_id,)).fetchone()[0])
+        conn.close()
+
+        # Matching pair {"id": w2, "work_id": w2} -> 200
+        w2_id = self.dispatch("CreateWork", {"title": "Pair Delete Work"})["data"]["id"]
+        res_del2 = self.dispatch("DeleteWork", {"id": w2_id, "work_id": w2_id})
+        self.assertResponseCode(res_del2, 200)
+        self.assertEqual(res_del2["data"]["id"], w2_id)
+
+        # Idempotent re-delete -> 404 WorkNotFound
+        res_again = self.dispatch("DeleteWork", {"id": work_id})
+        self.assertResponseCode(res_again, 404)
+        self.assertEqual(res_again["error"]["type"], "WorkNotFound")

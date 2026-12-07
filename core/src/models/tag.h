@@ -31,7 +31,13 @@ struct TagUpdate {
     }
 };
 
+struct TaggedEntityRef {
+    std::string entity_id;
+    std::string entity_type;
+};
+
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Tag, id, name, category, created_at)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TaggedEntityRef, entity_id, entity_type)
 // NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TagUpdate, id, name, category)
 
 } // namespace lyra

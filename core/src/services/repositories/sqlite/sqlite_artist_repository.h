@@ -20,6 +20,7 @@ class SqliteArtistRepository : public IArtistRepository, public SqliteEntityRepo
     tl::expected<PaginatedResult<Artist>, std::string> list(
         int offset, int limit, const std::optional<std::string> &search) override;
     tl::expected<std::vector<Artist>, std::string> get_by_name(const std::string &name) override;
+    tl::expected<void, std::string> delete_artist(const std::string &artist_id) override;
 
   protected:
     tl::expected<void, std::string> do_insert(SQLite::Database &db, const Artist &artist) override;

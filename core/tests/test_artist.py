@@ -4,6 +4,7 @@
 
 import math
 import os
+import sqlite3
 import struct
 import subprocess
 import uuid
@@ -198,3 +199,76 @@ class TestArtistController(BaseLyraTestCase):
                 self.assertEqual(res_404["error"]["type"], "ArtistNotFound")
             self.assertValidationError(self.dispatch(cmd, {}), expected_type="MissingParameter")
             self.assertValidationError(self.dispatch(cmd, {"artist_id": "invalid"}), expected_type="InvalidValue")
+
+    def test_delete_artist_transactional(self):
+        """Test DeleteArtist atomically removes Artist/Track_Artist/Entity/Entity_Tag while preserving Tracks and Audio."""
+        res_art = self.dispatch("CreateArtist", {"name": "Artist To Delete"})
+        self.assertResponseCode(res_art, 201)
+        art_id = res_art["data"]["id"]
+
+        pcm_hash = "pcm-del-art-1"
+        self.assertResponseCode(self.dispatch("CreateAudio", {"pcm_hash": pcm_hash, "sample_rate": 48000}), 201)
+        res_t = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "Artist Survivor Track"})
+        self.assertResponseCode(res_t, 201)
+        track_id = res_t["data"]["id"]
+        self.assertResponseCode(
+            self.dispatch("AddTrackArtist", {"track_id": track_id, "artist_id": art_id, "role": "main", "position": 1}),
+            201,
+        )
+
+        res_tag = self.dispatch("tag.create", {"name": "ArtistDeleteTag"})
+        self.assertResponseCode(res_tag, 201)
+        tag_id = res_tag["data"]["id"]
+        self.assertResponseCode(
+            self.dispatch("tag.assign", {"entity_id": art_id, "tag_id": tag_id, "entity_type": "artist"}),
+            201,
+        )
+
+        # Wrong-entity-type UUID (Track UUID) -> 404 ArtistNotFound, Track intact
+        res_wrong = self.dispatch("DeleteArtist", {"id": track_id})
+        self.assertResponseCode(res_wrong, 404)
+        self.assertEqual(res_wrong["error"]["type"], "ArtistNotFound")
+        self.assertResponseCode(self.dispatch("GetTrack", {"id": track_id}), 200)
+
+        # Validation errors
+        self.assertValidationError(
+            self.dispatch("DeleteArtist", {"id": art_id, "artist_id": str(uuid.uuid4())}),
+            expected_type="InvalidValue",
+        )
+        self.assertValidationError(self.dispatch("DeleteArtist", {}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeleteArtist", {"id": None, "artist_id": None}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeleteArtist", {"id": "not-a-uuid"}), expected_type="InvalidValue")
+
+        # Valid deletion via artist_id alias
+        res_del = self.dispatch("DeleteArtist", {"artist_id": art_id})
+        self.assertResponseCode(res_del, 200)
+        self.assertEqual(res_del["data"]["id"], art_id)
+
+        # Artist gone; Track and Audio strictly preserved
+        res_get_art = self.dispatch("GetArtist", {"id": art_id})
+        self.assertResponseCode(res_get_art, 404)
+        self.assertEqual(res_get_art["error"]["type"], "ArtistNotFound")
+        self.assertResponseCode(self.dispatch("GetTrack", {"id": track_id}), 200)
+        self.assertResponseCode(self.dispatch("GetAudio", {"pcm_hash": pcm_hash}), 200)
+
+        # Verify SQLite rows cleaned up
+        db_path = os.path.join(self.test_db_dir, "lyra.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+        cur = conn.cursor()
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Artist WHERE id = ?", (art_id,)).fetchone()[0], 0)
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Track_Artist WHERE artist_id = ?", (art_id,)).fetchone()[0], 0)
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Entity WHERE id = ?", (art_id,)).fetchone()[0], 0)
+        self.assertEqual(cur.execute("SELECT COUNT(*) FROM Entity_Tag WHERE entity_id = ?", (art_id,)).fetchone()[0], 0)
+        conn.close()
+
+        # Matching pair {"id": a2, "artist_id": a2} -> 200
+        a2_id = self.dispatch("CreateArtist", {"name": "Pair Delete Artist"})["data"]["id"]
+        res_del2 = self.dispatch("DeleteArtist", {"id": a2_id, "artist_id": a2_id})
+        self.assertResponseCode(res_del2, 200)
+        self.assertEqual(res_del2["data"]["id"], a2_id)
+
+        # Idempotent re-delete -> 404 ArtistNotFound
+        res_again = self.dispatch("DeleteArtist", {"id": art_id})
+        self.assertResponseCode(res_again, 404)
+        self.assertEqual(res_again["error"]["type"], "ArtistNotFound")

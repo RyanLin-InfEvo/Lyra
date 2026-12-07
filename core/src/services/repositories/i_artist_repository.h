@@ -22,6 +22,7 @@ class IArtistRepository {
     virtual tl::expected<PaginatedResult<Artist>, std::string> list(
         int offset, int limit, const std::optional<std::string> &search) = 0;
     virtual tl::expected<std::vector<Artist>, std::string> get_by_name(const std::string &name) = 0;
+    virtual tl::expected<void, std::string> delete_artist(const std::string &artist_id) = 0;
 };
 
 } // namespace lyra

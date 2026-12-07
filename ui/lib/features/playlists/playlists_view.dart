@@ -14,6 +14,8 @@ import '../../design_system/widgets/lyra_badge.dart';
 import '../../design_system/widgets/lyra_button.dart';
 import '../../design_system/widgets/lyra_card.dart';
 import '../common/batch_action_toolbar.dart';
+import '../common/context_menu_coordinator.dart';
+import '../common/entity_context_menu.dart';
 import '../models/playlist.dart';
 
 /// Responsive grid view of curated and user playlists with multi-selection support.
@@ -25,6 +27,11 @@ class PlaylistsView extends StatefulWidget {
   final ValueChanged<List<Playlist>>? onBatchAddToQueue;
   final ValueChanged<List<Playlist>>? onBatchDelete;
   final ValueChanged<List<Playlist>>? onBatchAddTag;
+  final ValueChanged<Playlist>? onPlayNextPlaylist;
+  final ValueChanged<Playlist>? onAddToQueuePlaylist;
+  final ValueChanged<Playlist>? onManageTags;
+  final ValueChanged<Playlist>? onEditPlaylist;
+  final ValueChanged<Playlist>? onDeletePlaylist;
 
   const PlaylistsView({
     super.key,
@@ -35,6 +42,11 @@ class PlaylistsView extends StatefulWidget {
     this.onBatchAddToQueue,
     this.onBatchDelete,
     this.onBatchAddTag,
+    this.onPlayNextPlaylist,
+    this.onAddToQueuePlaylist,
+    this.onManageTags,
+    this.onEditPlaylist,
+    this.onDeletePlaylist,
   });
 
   @override
@@ -383,6 +395,21 @@ class _PlaylistsViewState extends State<PlaylistsView> {
                           playlist: playlist,
                           isSelected: isSelected,
                           onTap: () => _handlePlaylistTap(playlist),
+                          onPlayNext: widget.onPlayNextPlaylist != null
+                              ? () => widget.onPlayNextPlaylist!(playlist)
+                              : null,
+                          onAddToQueue: widget.onAddToQueuePlaylist != null
+                              ? () => widget.onAddToQueuePlaylist!(playlist)
+                              : null,
+                          onManageTags: widget.onManageTags != null
+                              ? () => widget.onManageTags!(playlist)
+                              : null,
+                          onEdit: widget.onEditPlaylist != null
+                              ? () => widget.onEditPlaylist!(playlist)
+                              : null,
+                          onDelete: widget.onDeletePlaylist != null
+                              ? () => widget.onDeletePlaylist!(playlist)
+                              : null,
                           tokens: tokens,
                         );
                       },
@@ -427,12 +454,22 @@ class _PlaylistsViewState extends State<PlaylistsView> {
 class _PlaylistCard extends StatefulWidget {
   final Playlist playlist;
   final VoidCallback onTap;
+  final VoidCallback? onPlayNext;
+  final VoidCallback? onAddToQueue;
+  final VoidCallback? onManageTags;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
   final bool isSelected;
 
   const _PlaylistCard({
     required this.playlist,
     required this.onTap,
+    this.onPlayNext,
+    this.onAddToQueue,
+    this.onManageTags,
+    this.onEdit,
+    this.onDelete,
     required this.tokens,
     this.isSelected = false,
   });
@@ -451,81 +488,134 @@ class _PlaylistCardState extends State<_PlaylistCard> {
     final isSelected = widget.isSelected;
 
     return RepaintBoundary(
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: AnimatedScale(
-            scale: _isHovered ? 1.02 : 1.0,
-            duration: const Duration(milliseconds: 150),
-            child: LyraCard(
-              padding: const EdgeInsets.all(LyraSpacing.lg),
-              border: isSelected
-                  ? Border.all(color: tokens.primary, width: 2.0)
-                  : null,
-              backgroundColor: isSelected
-                  ? tokens.primary.withValues(alpha: 0.12)
-                  : null,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 44.0,
-                        height: 44.0,
-                        decoration: BoxDecoration(
-                          color: tokens.secondary,
-                          borderRadius: LyraRadius.mdRadius,
-                        ),
-                        child: Center(
-                          child: Icon(
-                            LucideIcons.listMusic,
-                            size: 22.0,
-                            color: tokens.primary,
-                          ),
-                        ),
-                      ),
-                      const Spacer(),
-                      LyraBadge.secondary(
-                        child: Text('${playlist.trackCount} tracks'),
-                      ),
-                      if (isSelected) ...[
-                        const SizedBox(width: 8.0),
+      child: LyraEntityContextMenu(
+        items: [
+          if (widget.onPlayNext != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.listStart, size: 16.0),
+              onPressed: widget.onPlayNext,
+              child: const Text('Play Next'),
+            ),
+          if (widget.onAddToQueue != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.listEnd, size: 16.0),
+              onPressed: widget.onAddToQueue,
+              child: const Text('Add to Queue'),
+            ),
+          if (widget.onManageTags != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.tag, size: 16.0),
+              onPressed: widget.onManageTags,
+              child: const Text('Manage Tags...'),
+            ),
+          if (playlist.id.isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.copy, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: playlist.id,
+                label: 'Playlist Hash',
+              ),
+              child: Text('Copy Hash (${shortEntityHash(playlist.id)})'),
+            ),
+          if (widget.onEdit != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.pencil, size: 16.0),
+              onPressed: widget.onEdit,
+              child: const Text('Edit...'),
+            ),
+          if (widget.onDelete != null) ...[
+            buildContextMenuDivider(tokens),
+            ShadContextMenuItem(
+              leading: Icon(
+                LucideIcons.trash2,
+                size: 16.0,
+                color: tokens.destructive,
+              ),
+              onPressed: widget.onDelete,
+              child: Text(
+                'Delete...',
+                style: TextStyle(color: tokens.destructive),
+              ),
+            ),
+          ],
+        ],
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _isHovered = true),
+          onExit: (_) => setState(() => _isHovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: AnimatedScale(
+              scale: _isHovered ? 1.02 : 1.0,
+              duration: const Duration(milliseconds: 150),
+              child: LyraCard(
+                padding: const EdgeInsets.all(LyraSpacing.lg),
+                border: isSelected
+                    ? Border.all(color: tokens.primary, width: 2.0)
+                    : null,
+                backgroundColor: isSelected
+                    ? tokens.primary.withValues(alpha: 0.12)
+                    : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
                         Container(
-                          padding: const EdgeInsets.all(3.0),
+                          width: 44.0,
+                          height: 44.0,
                           decoration: BoxDecoration(
-                            color: tokens.primary,
-                            shape: BoxShape.circle,
+                            color: tokens.secondary,
+                            borderRadius: LyraRadius.mdRadius,
                           ),
-                          child: const Icon(
-                            LucideIcons.check,
-                            size: 12.0,
-                            color: Color(0xFFFFFFFF),
+                          child: Center(
+                            child: Icon(
+                              LucideIcons.listMusic,
+                              size: 22.0,
+                              color: tokens.primary,
+                            ),
                           ),
                         ),
+                        const Spacer(),
+                        LyraBadge.secondary(
+                          child: Text('${playlist.trackCount} tracks'),
+                        ),
+                        if (isSelected) ...[
+                          const SizedBox(width: 8.0),
+                          Container(
+                            padding: const EdgeInsets.all(3.0),
+                            decoration: BoxDecoration(
+                              color: tokens.primary,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              LucideIcons.check,
+                              size: 12.0,
+                              color: Color(0xFFFFFFFF),
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
-                  ),
-                  const Spacer(),
-                  Text(
-                    playlist.displayTitle,
-                    style: LyraTypography.h4(tokens),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 2.0),
-                  Text(
-                    playlist.description ?? 'Curated Playlist',
-                    style: LyraTypography.small(
-                      tokens,
-                    ).copyWith(color: tokens.textMuted),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
+                    ),
+                    const Spacer(),
+                    Text(
+                      playlist.displayTitle,
+                      style: LyraTypography.h4(tokens),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2.0),
+                    Text(
+                      playlist.description ?? 'Curated Playlist',
+                      style: LyraTypography.small(
+                        tokens,
+                      ).copyWith(color: tokens.textMuted),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

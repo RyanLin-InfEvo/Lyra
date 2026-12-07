@@ -38,4 +38,8 @@ tl::expected<std::vector<Work>, std::string> WorkController::get_by_title(const 
     return m_repo.get_by_title(title);
 }
 
+tl::expected<void, std::string> WorkController::delete_work(const std::string &work_id) {
+    return m_repo.delete_work(work_id);
+}
+
 } // namespace lyra

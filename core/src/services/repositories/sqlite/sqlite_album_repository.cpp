@@ -78,4 +78,54 @@ void SqliteAlbumRepository::build_update(SqliteUpdateBuilder &builder, const Alb
         .set("release_day", data.release_day);
 }
 
+tl::expected<void, std::string> SqliteAlbumRepository::delete_album(const std::string &album_id) {
+    try {
+        return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
+            auto &db = m_context.get_db();
+
+            {
+                SQLite::Statement check_album(db, "SELECT 1 FROM Album WHERE id = ?");
+                check_album.bind(1, album_id);
+                const bool exists = check_album.executeStep();
+                check_album.reset();
+                if (!exists) {
+                    return tl::unexpected("Album not found.");
+                }
+            }
+
+            {
+                SQLite::Statement del_tracks(db, "DELETE FROM Track_Album WHERE album_id = ?");
+                del_tracks.bind(1, album_id);
+                del_tracks.exec();
+                del_tracks.reset();
+            }
+
+            {
+                SQLite::Statement del_album(db, "DELETE FROM Album WHERE id = ?");
+                del_album.bind(1, album_id);
+                const int affected = del_album.exec();
+                del_album.reset();
+                if (affected == 0) {
+                    return tl::unexpected("Album not found.");
+                }
+            }
+
+            {
+                SQLite::Statement del_entity(
+                    db, "DELETE FROM Entity WHERE id = ? AND entity_type = 'album'");
+                del_entity.bind(1, album_id);
+                const int affected = del_entity.exec();
+                del_entity.reset();
+                if (affected == 0) {
+                    return tl::unexpected("Album not found.");
+                }
+            }
+
+            return {};
+        });
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
+}
+
 } // namespace lyra

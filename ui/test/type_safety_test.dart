@@ -91,7 +91,46 @@ class EmptyMusicService implements MusicService {
   }
 
   @override
+  Future<Tag> updateTag({
+    required String id,
+    String? name,
+    String? category,
+  }) async {
+    return Tag(
+      id: id,
+      name: name ?? 'Updated',
+      category: category ?? 'general',
+    );
+  }
+
+  @override
   Future<void> deleteTag(String tagId) async {}
+
+  @override
+  Future<void> assignTag({
+    required String entityId,
+    required String tagId,
+    String? entityType,
+  }) async {}
+
+  @override
+  Future<void> removeTag({
+    required String entityId,
+    required String tagId,
+    String? entityType,
+  }) async {}
+
+  @override
+  Future<List<Tag>> getEntityTags(
+    String entityId, {
+    String? entityType,
+  }) async => [];
+
+  @override
+  Future<List<TagEntityRef>> getTagEntities(
+    String tagId, {
+    String? entityType,
+  }) async => [];
 
   @override
   Future<Playlist> createPlaylist({
@@ -108,7 +147,64 @@ class EmptyMusicService implements MusicService {
   }
 
   @override
+  Future<Playlist> updatePlaylist(Playlist playlist) async => playlist;
+
+  @override
   Future<void> deletePlaylist(String playlistId) async {}
+
+  @override
+  Future<Album> createAlbum({
+    required String title,
+    int? releaseYear,
+    int? releaseMonth,
+    int? releaseDay,
+  }) async => Album(
+    id: 'alb-test-new',
+    title: title,
+    releaseYear: releaseYear,
+    releaseMonth: releaseMonth,
+    releaseDay: releaseDay,
+  );
+
+  @override
+  Future<Album> updateAlbum(Album album) async => album;
+
+  @override
+  Future<void> deleteAlbum(String albumId) async {}
+
+  @override
+  Future<Artist> createArtist({required String name}) async =>
+      Artist(id: 'art-test-new', name: name);
+
+  @override
+  Future<Artist> updateArtist(Artist artist) async => artist;
+
+  @override
+  Future<void> deleteArtist(String artistId) async {}
+
+  @override
+  Future<Work> createWork({
+    required String title,
+    int? compositionStartYear,
+    int? compositionEndYear,
+    String? compositionDateText,
+    String? iswc,
+    String? composer,
+  }) async => Work(
+    id: 'wrk-test-new',
+    title: title,
+    compositionStartYear: compositionStartYear,
+    compositionEndYear: compositionEndYear,
+    compositionDateText: compositionDateText,
+    iswc: iswc,
+    composer: composer,
+  );
+
+  @override
+  Future<Work> updateWork(Work work) async => work;
+
+  @override
+  Future<void> deleteWork(String workId) async {}
 
   @override
   Future<List<CasObject>> getCasObjects() async => [];
@@ -193,7 +289,12 @@ class EmptyMusicService implements MusicService {
   ) async {}
 
   @override
-  Future<Track> updateTrack(Track track) async => track;
+  Future<Track> updateTrack(Track track, {bool clearWork = false}) async =>
+      track;
+
+  @override
+  Future<Track> updateTrackWork(String trackId, String? workId) async =>
+      Track(id: trackId, workId: workId);
 
   @override
   Future<WaveformData> getWaveform(

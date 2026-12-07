@@ -48,6 +48,7 @@ struct TrackUpdate {
     std::optional<std::string> pcm_hash;
 
     std::optional<std::string> work_id;
+    bool clear_work_id = false;
     std::optional<std::string> title;
 
     std::optional<uint16_t> recording_year;
@@ -63,10 +64,10 @@ struct TrackUpdate {
     std::optional<std::string> spotify_id;
 
     [[nodiscard]] bool has_updates() const noexcept {
-        return utils::any_has_value(
-            pcm_hash, work_id, title,
-            recording_year, recording_month, recording_day, recording_location, duration,
-            isrc, musicbrainz_id, ytm_id, spotify_id);
+        return clear_work_id || utils::any_has_value(
+                                    pcm_hash, work_id, title,
+                                    recording_year, recording_month, recording_day, recording_location, duration,
+                                    isrc, musicbrainz_id, ytm_id, spotify_id);
     }
 };
 

@@ -64,7 +64,19 @@ class PlaylistRepository extends BaseRepository {
       playlist.toJson(),
     );
     final data = unpackMap(response);
-    return Playlist.fromJson(data);
+    final hasHydratedFields = data.containsKey('title');
+    if (hasHydratedFields) {
+      return Playlist.fromJson(data);
+    }
+    final targetId = data['id']?.toString() ?? playlist.id;
+    if (targetId.isNotEmpty) {
+      try {
+        return await getPlaylist(targetId);
+      } catch (_) {
+        return playlist.copyWith(id: targetId);
+      }
+    }
+    return playlist;
   }
 
   /// Deletes a playlist entity by its unique [playlistId].

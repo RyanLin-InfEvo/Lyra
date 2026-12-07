@@ -23,6 +23,7 @@ class LyraInput extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
   final List<TextInputFormatter>? inputFormatters;
   final TextInputType? keyboardType;
+  final Object? groupId;
 
   const LyraInput({
     super.key,
@@ -41,6 +42,7 @@ class LyraInput extends StatelessWidget {
     this.padding,
     this.inputFormatters,
     this.keyboardType,
+    this.groupId,
   });
 
   @override
@@ -63,6 +65,7 @@ class LyraInput extends StatelessWidget {
       padding: padding,
       inputFormatters: inputFormatters,
       keyboardType: keyboardType,
+      groupId: groupId,
     );
   }
 }

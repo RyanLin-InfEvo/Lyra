@@ -62,6 +62,7 @@ abstract class LyraDesignSystemFactory {
     EdgeInsetsGeometry? padding,
     List<TextInputFormatter>? inputFormatters,
     TextInputType? keyboardType,
+    Object? groupId,
   });
 
   /// Creates a badge for status or metadata tags.

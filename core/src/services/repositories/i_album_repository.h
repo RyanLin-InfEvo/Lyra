@@ -24,6 +24,7 @@ class IAlbumRepository {
         int offset, int limit, const std::optional<std::string> &search) = 0;
     virtual tl::expected<std::vector<Album>, std::string> get_by_title(const std::string &title) = 0;
     virtual tl::expected<std::vector<Album>, std::string> get_by_artist(const std::string &artist_id) = 0;
+    virtual tl::expected<void, std::string> delete_album(const std::string &album_id) = 0;
 };
 
 } // namespace lyra

@@ -27,6 +27,7 @@ import '../../widgets/draggable_columns_overlay.dart';
 import '../../widgets/lyra_local_image.dart';
 import '../common/batch_action_toolbar.dart';
 import '../common/context_menu_coordinator.dart';
+import '../common/entity_context_menu.dart';
 import '../models/track.dart';
 import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
@@ -729,6 +730,8 @@ class TracksView extends StatefulWidget {
   final ValueChanged<List<Track>>? onBatchPlayNext;
   final ValueChanged<Track>? onInspectTrack;
   final ValueChanged<Track>? onInspectAudio;
+  final ValueChanged<Track>? onManageTrackTags;
+  final ValueChanged<Track>? onAssignTrackWork;
   final ValueChanged<Track>? onTrackFocus;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
@@ -770,6 +773,8 @@ class TracksView extends StatefulWidget {
     this.onBatchPlayNext,
     this.onInspectTrack,
     this.onInspectAudio,
+    this.onManageTrackTags,
+    this.onAssignTrackWork,
     this.onTrackFocus,
     this.onGoToAlbum,
     this.onGoToArtist,
@@ -2120,6 +2125,18 @@ class _TracksViewState extends State<TracksView> {
                                                 )
                                               : null,
                                           onInspectAudio: onInspectAudio,
+                                          onManageTags:
+                                              widget.onManageTrackTags != null
+                                              ? () => widget.onManageTrackTags!(
+                                                  track,
+                                                )
+                                              : null,
+                                          onAssignWork:
+                                              widget.onAssignTrackWork != null
+                                              ? () => widget.onAssignTrackWork!(
+                                                  track,
+                                                )
+                                              : null,
                                           onGoToAlbum: widget.onGoToAlbum,
                                           onGoToArtist: widget.onGoToArtist,
                                           tokens: tokens,
@@ -2440,6 +2457,8 @@ class _TrackRow extends StatefulWidget {
   final VoidCallback? onAddToQueue;
   final VoidCallback? onAddToPlaylist;
   final VoidCallback? onInspectAudio;
+  final VoidCallback? onManageTags;
+  final VoidCallback? onAssignWork;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
   final LyraThemeTokens tokens;
@@ -2464,6 +2483,8 @@ class _TrackRow extends StatefulWidget {
     this.onAddToQueue,
     this.onAddToPlaylist,
     this.onInspectAudio,
+    this.onManageTags,
+    this.onAssignWork,
     this.onGoToAlbum,
     this.onGoToArtist,
     required this.tokens,
@@ -3066,6 +3087,38 @@ class _TrackRowState extends State<_TrackRow> {
               leading: const Icon(LucideIcons.mic2, size: 16.0),
               onPressed: () => widget.onGoToArtist!(track.artist),
               child: const Text('Go to Artist'),
+            ),
+          if (widget.onManageTags != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.tag, size: 16.0),
+              onPressed: widget.onManageTags,
+              child: const Text('Manage Tags...'),
+            ),
+          if (widget.onAssignWork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.layers, size: 16.0),
+              onPressed: widget.onAssignWork,
+              child: const Text('Assign Work...'),
+            ),
+          if (track.id.isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.copy, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: track.id,
+                label: 'Track ID',
+              ),
+              child: Text('Copy Track ID (${shortEntityHash(track.id)})'),
+            ),
+          if (track.pcmHash.trim().isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.fingerprintPattern, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: track.pcmHash,
+                label: 'PCM Hash',
+              ),
+              child: Text('Copy PCM Hash (${shortEntityHash(track.pcmHash)})'),
             ),
           if (widget.onInspectAudio != null)
             ShadContextMenuItem(

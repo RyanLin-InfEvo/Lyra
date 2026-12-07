@@ -137,3 +137,42 @@ class Tag {
         ')';
   }
 }
+
+/// Lightweight reference returned by `tag.get_entities` mapping a tag to a tagged entity.
+@immutable
+class TagEntityRef {
+  /// Unique identifier (UUID) of the tagged entity.
+  final String entityId;
+
+  /// Domain entity type (`'track'`, `'album'`, `'artist'`, `'playlist'`, `'work'`).
+  final String entityType;
+
+  const TagEntityRef({required this.entityId, required this.entityType});
+
+  factory TagEntityRef.fromJson(Map<String, dynamic> json) {
+    return TagEntityRef(
+      entityId: (json['entity_id'] ?? json['entityId'])?.toString() ?? '',
+      entityType: (json['entity_type'] ?? json['entityType'])?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'entity_id': entityId,
+    'entity_type': entityType,
+  };
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is TagEntityRef &&
+        other.entityId == entityId &&
+        other.entityType == entityType;
+  }
+
+  @override
+  int get hashCode => Object.hash(entityId, entityType);
+
+  @override
+  String toString() =>
+      'TagEntityRef(entityId: $entityId, entityType: $entityType)';
+}

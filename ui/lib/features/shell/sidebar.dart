@@ -13,6 +13,8 @@ import '../../design_system/tokens/lyra_tokens.dart';
 import '../../design_system/widgets/lyra_button.dart';
 import '../../design_system/widgets/lyra_tooltip.dart';
 import '../cas_pool/controllers/cas_controller.dart';
+import '../common/context_menu_coordinator.dart';
+import '../common/entity_context_menu.dart';
 import '../models/playlist.dart';
 import '../models/tag.dart';
 
@@ -41,11 +43,18 @@ class LyraSidebar extends StatefulWidget {
   final String? selectedPlaylistId;
   final ValueChanged<Playlist>? onPlaylistSelected;
   final VoidCallback? onPlaylistsHeaderSelected;
+  final ValueChanged<Playlist>? onPlayNextPlaylist;
+  final ValueChanged<Playlist>? onAddToQueuePlaylist;
+  final ValueChanged<Playlist>? onManagePlaylistTags;
+  final ValueChanged<Playlist>? onEditPlaylist;
+  final ValueChanged<Playlist>? onDeletePlaylist;
   final List<Tag> tags;
   final String? selectedTagId;
   final Iterable<String>? selectedTagIds;
   final ValueChanged<Tag>? onTagSelected;
   final VoidCallback? onTagsHeaderSelected;
+  final ValueChanged<Tag>? onEditTag;
+  final ValueChanged<Tag>? onDeleteTag;
   final CasTab selectedCasTab;
   final ValueChanged<CasTab>? onCasSubTabSelected;
   final VoidCallback? onCasHeaderSelected;
@@ -71,11 +80,18 @@ class LyraSidebar extends StatefulWidget {
     this.selectedPlaylistId,
     this.onPlaylistSelected,
     this.onPlaylistsHeaderSelected,
+    this.onPlayNextPlaylist,
+    this.onAddToQueuePlaylist,
+    this.onManagePlaylistTags,
+    this.onEditPlaylist,
+    this.onDeletePlaylist,
     this.tags = const [],
     this.selectedTagId,
     this.selectedTagIds,
     this.onTagSelected,
     this.onTagsHeaderSelected,
+    this.onEditTag,
+    this.onDeleteTag,
     this.selectedCasTab = CasTab.storageOverview,
     this.onCasSubTabSelected,
     this.onCasHeaderSelected,
@@ -755,40 +771,93 @@ class _LyraSidebarState extends State<LyraSidebar>
         top: 1.0,
         bottom: 1.0,
       ),
-      child: LyraButton(
-        width: double.infinity,
-        size: LyraButtonSize.sm,
-        mainAxisAlignment: MainAxisAlignment.start,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        variant: isSelected
-            ? LyraButtonVariant.secondary
-            : LyraButtonVariant.ghost,
-        padding: const EdgeInsets.symmetric(
-          horizontal: LyraSpacing.sm,
-          vertical: LyraSpacing.xs,
-        ),
-        onPressed: () {
-          if (widget.onPlaylistSelected != null) {
-            widget.onPlaylistSelected!(playlist);
-          } else {
-            widget.onTabSelected(AppTab.playlists);
-          }
-        },
-        leading: Icon(
-          LucideIcons.list,
-          size: 14.0,
-          color: isSelected ? tokens.text : tokens.textMuted,
-        ),
-        child: Flexible(
-          child: Text(
-            playlist.displayTitle,
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.ellipsis,
-            style: LyraTypography.small(tokens).copyWith(
-              fontSize: 13.0,
-              fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-              color: isSelected ? tokens.text : tokens.textMuted,
+      child: LyraEntityContextMenu(
+        items: [
+          if (widget.onPlayNextPlaylist != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.listStart, size: 16.0),
+              onPressed: () => widget.onPlayNextPlaylist!(playlist),
+              child: const Text('Play Next'),
+            ),
+          if (widget.onAddToQueuePlaylist != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.listEnd, size: 16.0),
+              onPressed: () => widget.onAddToQueuePlaylist!(playlist),
+              child: const Text('Add to Queue'),
+            ),
+          if (widget.onManagePlaylistTags != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.tag, size: 16.0),
+              onPressed: () => widget.onManagePlaylistTags!(playlist),
+              child: const Text('Manage Tags...'),
+            ),
+          if (playlist.id.isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.copy, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: playlist.id,
+                label: 'Playlist Hash',
+              ),
+              child: Text('Copy Hash (${shortEntityHash(playlist.id)})'),
+            ),
+          if (widget.onEditPlaylist != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.pencil, size: 16.0),
+              onPressed: () => widget.onEditPlaylist!(playlist),
+              child: const Text('Edit...'),
+            ),
+          if (widget.onDeletePlaylist != null) ...[
+            buildContextMenuDivider(tokens),
+            ShadContextMenuItem(
+              leading: Icon(
+                LucideIcons.trash2,
+                size: 16.0,
+                color: tokens.destructive,
+              ),
+              onPressed: () => widget.onDeletePlaylist!(playlist),
+              child: Text(
+                'Delete...',
+                style: TextStyle(color: tokens.destructive),
+              ),
+            ),
+          ],
+        ],
+        child: LyraButton(
+          width: double.infinity,
+          size: LyraButtonSize.sm,
+          mainAxisAlignment: MainAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          variant: isSelected
+              ? LyraButtonVariant.secondary
+              : LyraButtonVariant.ghost,
+          padding: const EdgeInsets.symmetric(
+            horizontal: LyraSpacing.sm,
+            vertical: LyraSpacing.xs,
+          ),
+          onPressed: () {
+            if (widget.onPlaylistSelected != null) {
+              widget.onPlaylistSelected!(playlist);
+            } else {
+              widget.onTabSelected(AppTab.playlists);
+            }
+          },
+          leading: Icon(
+            LucideIcons.list,
+            size: 14.0,
+            color: isSelected ? tokens.text : tokens.textMuted,
+          ),
+          child: Flexible(
+            child: Text(
+              playlist.displayTitle,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: LyraTypography.small(tokens).copyWith(
+                fontSize: 13.0,
+                fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                color: isSelected ? tokens.text : tokens.textMuted,
+              ),
             ),
           ),
         ),
@@ -866,6 +935,12 @@ class _LyraSidebarState extends State<LyraSidebar>
                   isSelected: _isTagSelected(tag),
                   tokens: tokens,
                   onSelected: widget.onTagSelected,
+                  onEdit: widget.onEditTag != null
+                      ? () => widget.onEditTag!(tag)
+                      : null,
+                  onDelete: widget.onDeleteTag != null
+                      ? () => widget.onDeleteTag!(tag)
+                      : null,
                 ),
             ],
           ),
@@ -1044,12 +1119,16 @@ class _TagCapsuleItem extends StatefulWidget {
   final bool isSelected;
   final LyraThemeTokens tokens;
   final ValueChanged<Tag>? onSelected;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
 
   const _TagCapsuleItem({
     required this.tag,
     required this.isSelected,
     required this.tokens,
     this.onSelected,
+    this.onEdit,
+    this.onDelete,
   });
 
   @override
@@ -1091,60 +1170,95 @@ class _TagCapsuleItemState extends State<_TagCapsuleItem> {
 
     final textWeight = isSelected ? FontWeight.w600 : FontWeight.w500;
 
-    return Semantics(
-      button: true,
-      selected: isSelected,
-      label: widget.tag.displayName,
-      child: LyraTooltip(
-        message: widget.tag.displayName,
-        waitDuration: const Duration(milliseconds: 400),
-        child: FocusableActionDetector(
-          mouseCursor: SystemMouseCursors.click,
-          onShowHoverHighlight: (v) => setState(() => _isHovered = v),
-          onShowFocusHighlight: (v) => setState(() => _isFocused = v),
-          actions: {
-            ActivateIntent: CallbackAction<ActivateIntent>(
-              onInvoke: (_) {
-                _activate();
-                return null;
-              },
+    return LyraEntityContextMenu(
+      items: [
+        if (widget.tag.id.isNotEmpty)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.copy, size: 16.0),
+            onPressed: () => copyEntityHashToClipboard(
+              context,
+              value: widget.tag.id,
+              label: 'Tag Hash',
             ),
-          },
-          shortcuts: const {
-            SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-            SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-          },
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _activate,
-            child: AnimatedContainer(
-              duration: disableAnimations
-                  ? Duration.zero
-                  : const Duration(milliseconds: 150),
-              curve: Curves.easeInOutCubic,
-              height: 28.0,
-              padding: const EdgeInsets.symmetric(horizontal: 8.0),
-              decoration: BoxDecoration(
-                color: backgroundColor,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: _isFocused ? tokens.primary : borderColor,
-                  width: 1.0,
-                ),
+            child: Text('Copy Hash (${shortEntityHash(widget.tag.id)})'),
+          ),
+        if (widget.onEdit != null)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.pencil, size: 16.0),
+            onPressed: widget.onEdit,
+            child: const Text('Edit...'),
+          ),
+        if (widget.onDelete != null) ...[
+          buildContextMenuDivider(tokens),
+          ShadContextMenuItem(
+            leading: Icon(
+              LucideIcons.trash2,
+              size: 16.0,
+              color: tokens.destructive,
+            ),
+            onPressed: widget.onDelete,
+            child: Text(
+              'Delete...',
+              style: TextStyle(color: tokens.destructive),
+            ),
+          ),
+        ],
+      ],
+      child: Semantics(
+        button: true,
+        selected: isSelected,
+        label: widget.tag.displayName,
+        child: LyraTooltip(
+          message: widget.tag.displayName,
+          waitDuration: const Duration(milliseconds: 400),
+          child: FocusableActionDetector(
+            mouseCursor: SystemMouseCursors.click,
+            onShowHoverHighlight: (v) => setState(() => _isHovered = v),
+            onShowFocusHighlight: (v) => setState(() => _isFocused = v),
+            actions: {
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) {
+                  _activate();
+                  return null;
+                },
               ),
-              child: Center(
-                widthFactor: 1.0,
-                child: ExcludeSemantics(
-                  child: Text(
-                    widget.tag.subTagName,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: textWeight,
-                      color: textColor,
-                      height: 1.1,
+            },
+            shortcuts: const {
+              SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _activate,
+              child: AnimatedContainer(
+                duration: disableAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
+                curve: Curves.easeInOutCubic,
+                height: 28.0,
+                padding: const EdgeInsets.symmetric(horizontal: 8.0),
+                decoration: BoxDecoration(
+                  color: backgroundColor,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: _isFocused ? tokens.primary : borderColor,
+                    width: 1.0,
+                  ),
+                ),
+                child: Center(
+                  widthFactor: 1.0,
+                  child: ExcludeSemantics(
+                    child: Text(
+                      widget.tag.subTagName,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: textWeight,
+                        color: textColor,
+                        height: 1.1,
+                      ),
                     ),
                   ),
                 ),

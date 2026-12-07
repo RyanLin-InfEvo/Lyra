@@ -56,9 +56,13 @@ class TrackRepository extends BaseRepository {
   }
 
   /// Updates an existing track metadata record.
+  ///
+  /// When [clearWork] is `true`, explicitly sends `"work_id": null` so Core
+  /// unlinks the track's associated composition work.
   Future<Track> updateTrack(
     Track track, {
     bool includeExplicitNulls = false,
+    bool clearWork = false,
   }) async {
     final payload = Map<String, dynamic>.from(track.toJson())
       ..removeWhere(
@@ -67,6 +71,9 @@ class TrackRepository extends BaseRepository {
     if (includeExplicitNulls) {
       if (track.artistName == null) payload['artist_name'] = null;
       if (track.albumTitle == null) payload['album_title'] = null;
+    }
+    if (clearWork) {
+      payload['work_id'] = null;
     }
     final response = await bridge.executeCommand('UpdateTrack', payload);
     final data = unpackMap(response);
@@ -86,6 +93,21 @@ class TrackRepository extends BaseRepository {
       }
     }
     return track;
+  }
+
+  /// Links [trackId] to [workId], or unlinks its work when [workId] is `null`.
+  Future<Track> updateTrackWork(String trackId, String? workId) async {
+    final response = await bridge.executeCommand('UpdateTrack', {
+      'id': trackId,
+      'work_id': workId,
+    });
+    final data = unpackMap(response);
+    final hasHydratedFields =
+        data.containsKey('pcm_hash') || data.containsKey('title');
+    if (hasHydratedFields) {
+      return Track.fromJson(data);
+    }
+    return getTrack(trackId);
   }
 
   /// Switches the active decoded audio stream (`pcm_hash`) for [trackId].

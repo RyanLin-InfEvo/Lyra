@@ -39,4 +39,8 @@ tl::expected<std::vector<Artist>, std::string> ArtistController::get_by_name(con
     return m_repo.get_by_name(name);
 }
 
+tl::expected<void, std::string> ArtistController::delete_artist(const std::string &artist_id) {
+    return m_repo.delete_artist(artist_id);
+}
+
 } // namespace lyra

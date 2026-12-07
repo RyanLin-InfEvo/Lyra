@@ -562,9 +562,10 @@ void main() {
         expect(find.text('Play Now'), findsOneWidget);
         expect(find.text('Go to Album'), findsOneWidget);
 
-        // 2. Right-click on Row 2 (So What) which is above Row 3
-        await tester.tap(
-          find.text('So What'),
+        // 2. Right-click on Row 2 (So What) outside the open menu overlay
+        final row2Center = tester.getCenter(find.text('So What'));
+        await tester.tapAt(
+          Offset(row2Center.dx + 280.0, row2Center.dy),
           buttons: kSecondaryMouseButton,
           kind: PointerDeviceKind.mouse,
         );

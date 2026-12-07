@@ -38,6 +38,9 @@ class ITagRepository {
     virtual tl::expected<std::vector<Tag>, std::string> get_entity_tags(
         const std::string &entity_id,
         const std::optional<std::string> &entity_type = std::nullopt) = 0;
+    virtual tl::expected<std::vector<TaggedEntityRef>, std::string> get_tag_entities(
+        const std::string &tag_id,
+        const std::optional<std::string> &entity_type = std::nullopt) = 0;
 };
 
 } // namespace lyra

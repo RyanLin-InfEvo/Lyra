@@ -236,6 +236,7 @@ void Router::init_handlers() {
     m_handlers["UpdateArtist"] = [this](const json &p) { return handleUpdateArtist(p); };
     m_handlers["GetArtist"] = [this](const json &p) { return handleGetArtist(p); };
     m_handlers["ListArtists"] = [this](const json &p) { return handleListArtists(p); };
+    m_handlers["DeleteArtist"] = [this](const json &p) { return handleDeleteArtist(p); };
     m_handlers["GetArtistTracks"] = [this](const json &p) { return handleGetArtistTracks(p); };
     m_handlers["GetArtistAlbums"] = [this](const json &p) { return handleGetArtistAlbums(p); };
 
@@ -252,6 +253,7 @@ void Router::init_handlers() {
     m_handlers["UpdateAlbum"] = [this](const json &p) { return handleUpdateAlbum(p); };
     m_handlers["GetAlbum"] = [this](const json &p) { return handleGetAlbum(p); };
     m_handlers["ListAlbums"] = [this](const json &p) { return handleListAlbums(p); };
+    m_handlers["DeleteAlbum"] = [this](const json &p) { return handleDeleteAlbum(p); };
     m_handlers["GetAlbumTracks"] = [this](const json &p) { return handleGetAlbumTracks(p); };
 
     // Asset
@@ -274,6 +276,7 @@ void Router::init_handlers() {
     m_handlers["UpdateWork"] = [this](const json &p) { return handleUpdateWork(p); };
     m_handlers["GetWork"] = [this](const json &p) { return handleGetWork(p); };
     m_handlers["ListWorks"] = [this](const json &p) { return handleListWorks(p); };
+    m_handlers["DeleteWork"] = [this](const json &p) { return handleDeleteWork(p); };
 
     // Track-Artist
     m_handlers["AddTrackArtist"] = [this](const json &p) { return handleAddTrackArtist(p); };
@@ -332,10 +335,12 @@ void Router::init_handlers() {
     // Tag endpoints
     m_handlers["tag.list"] = [this](const json &p) { return handleTagList(p); };
     m_handlers["tag.create"] = [this](const json &p) { return handleTagCreate(p); };
+    m_handlers["tag.update"] = [this](const json &p) { return handleTagUpdate(p); };
     m_handlers["tag.delete"] = [this](const json &p) { return handleTagDelete(p); };
     m_handlers["tag.assign"] = [this](const json &p) { return handleTagAssign(p); };
     m_handlers["tag.remove"] = [this](const json &p) { return handleTagRemove(p); };
     m_handlers["tag.get_entity_tags"] = [this](const json &p) { return handleTagGetEntityTags(p); };
+    m_handlers["tag.get_entities"] = [this](const json &p) { return handleTagGetEntities(p); };
 
     // SourceData endpoints
     m_handlers["source_data.get_by_asset"] = [this](const json &p) { return handleSourceDataGetByAsset(p); };
@@ -607,6 +612,48 @@ json Router::handleGetArtistAlbums(const json &params) {
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
+namespace {
+
+tl::expected<std::string, json> parse_delete_entity_id(const json &params, const std::string &alias_key) {
+    if (auto err = JsonValidator::validate(
+            params, {{"id", Type::String, false, StringFormat::UUID},
+                     {alias_key, Type::String, false, StringFormat::UUID}});
+        err) {
+        return tl::unexpected(*err);
+    }
+
+    auto id_opt = JsonHelper::get_optional<std::string>(params, "id");
+    auto alias_opt = JsonHelper::get_optional<std::string>(params, alias_key);
+    if (!id_opt && !alias_opt) {
+        return tl::unexpected(ApiResponse::error(
+            {ErrorType::MissingParameter, "Missing 'id' or '" + alias_key + "' parameter"}));
+    }
+    if (id_opt && alias_opt && *id_opt != *alias_opt) {
+        return tl::unexpected(ApiResponse::error(
+            {ErrorType::InvalidValue, "Conflicting 'id' and '" + alias_key + "' parameters"}));
+    }
+    return id_opt ? *id_opt : *alias_opt;
+}
+
+} // namespace
+
+json Router::handleDeleteArtist(const json &params) {
+    auto id_res = parse_delete_entity_id(params, "artist_id");
+    if (!id_res) return id_res.error();
+    const std::string &target_id = *id_res;
+
+    auto res = m_artist_controller->delete_artist(target_id);
+    if (res) {
+        json response = ApiResponse::success({{"id", target_id}});
+        response["message"] = "Delete Artist success.";
+        return response;
+    }
+    if (res.error().find("Artist not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::ArtistNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
 // --- Track Handlers ---
 
 json Router::handleCreateTrack(const json &params) {
@@ -637,6 +684,9 @@ json Router::handleCreateTrack(const json &params) {
         response["data"]["title"] = track.title;
         response["message"] = "Create Track success.";
         return response;
+    }
+    if (res.error().find("Work not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
     }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
@@ -672,6 +722,9 @@ json Router::handleUpdateTrack(const json &params) {
     TrackUpdate update_data;
     update_data.id = params["id"].get<std::string>();
     populate_track_fields(update_data, params);
+    if (params.contains("work_id") && params["work_id"].is_null()) {
+        update_data.clear_work_id = true;
+    }
     if (!update_data.has_updates()) {
         return ApiResponse::error({ErrorType::InvalidValue, "No fields provided to update."});
     }
@@ -681,6 +734,9 @@ json Router::handleUpdateTrack(const json &params) {
         json response = ApiResponse::success({{"id", update_data.id}});
         response["message"] = "Update Track success.";
         return response;
+    }
+    if (res.error().find("Work not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
     }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
@@ -932,6 +988,23 @@ json Router::handleGetAlbumTracks(const json &params) {
     auto res = m_track_controller->get_by_album(params["album_id"].get<std::string>());
     if (res) {
         return ApiResponse::success(res.value());
+    }
+    if (res.error().find("Album not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AlbumNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
+json Router::handleDeleteAlbum(const json &params) {
+    auto id_res = parse_delete_entity_id(params, "album_id");
+    if (!id_res) return id_res.error();
+    const std::string &target_id = *id_res;
+
+    auto res = m_album_controller->delete_album(target_id);
+    if (res) {
+        json response = ApiResponse::success({{"id", target_id}});
+        response["message"] = "Delete Album success.";
+        return response;
     }
     if (res.error().find("Album not found") != std::string::npos) {
         return ApiResponse::error({ErrorType::AlbumNotFound, res.error()});
@@ -1336,6 +1409,23 @@ json Router::handleListWorks(const json &params) {
     auto res = m_work_controller->list(p.offset, p.limit, p.search);
     if (res) {
         return ApiResponse::success(res.value());
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
+json Router::handleDeleteWork(const json &params) {
+    auto id_res = parse_delete_entity_id(params, "work_id");
+    if (!id_res) return id_res.error();
+    const std::string &target_id = *id_res;
+
+    auto res = m_work_controller->delete_work(target_id);
+    if (res) {
+        json response = ApiResponse::success({{"id", target_id}});
+        response["message"] = "Delete Work success.";
+        return response;
+    }
+    if (res.error().find("Work not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
     }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
@@ -2437,6 +2527,57 @@ json Router::handleTagCreate(const json &params) {
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
+json Router::handleTagUpdate(const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"id", Type::String, true, StringFormat::UUID},
+                                                    {"name", Type::String, false, StringFormat::SingleLineText},
+                                                    {"category", Type::String, false, StringFormat::SingleLineText}});
+        err) return *err;
+
+    if (params.contains("name") && params["name"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'name' must be a string, not null."});
+    }
+    if (params.contains("category") && params["category"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'category' must be a string, not null."});
+    }
+
+    TagUpdate update_data;
+    update_data.id = params["id"].get<std::string>();
+
+    if (auto opt_name = JsonHelper::get_optional<std::string>(params, "name")) {
+        size_t name_start = opt_name->find_first_not_of(" \t\r\n");
+        if (name_start == std::string::npos) {
+            return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'name' should not be blank."});
+        }
+        size_t name_end = opt_name->find_last_not_of(" \t\r\n");
+        update_data.name = opt_name->substr(name_start, name_end - name_start + 1);
+    }
+
+    if (auto opt_cat = JsonHelper::get_optional<std::string>(params, "category")) {
+        size_t cat_start = opt_cat->find_first_not_of(" \t\r\n");
+        if (cat_start == std::string::npos) {
+            return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'category' should not be blank."});
+        }
+        size_t cat_end = opt_cat->find_last_not_of(" \t\r\n");
+        update_data.category = opt_cat->substr(cat_start, cat_end - cat_start + 1);
+    }
+
+    if (!update_data.has_updates()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "At least one of 'name' or 'category' must be provided."});
+    }
+
+    auto res = m_tag_controller->update(update_data);
+    if (res) {
+        json response = ApiResponse::success(res.value());
+        response["message"] = "Update Tag success.";
+        return response;
+    }
+    if (res.error().find("Tag ID not found") != std::string::npos ||
+        res.error().find("Tag not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TagNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
 json Router::handleTagDelete(const json &params) {
     if (auto err = JsonValidator::validate(params,
                                            {{"id", Type::String, true, StringFormat::UUID}});
@@ -2541,6 +2682,25 @@ json Router::handleTagGetEntityTags(const json &params) {
     }
     if (res.error().find("Entity not found") != std::string::npos) {
         return ApiResponse::error({ErrorType::NotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
+json Router::handleTagGetEntities(const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"tag_id", Type::String, true, StringFormat::UUID},
+                                                    {"entity_type", Type::String, false, StringFormat::SingleLineText}});
+        err) return *err;
+
+    auto entity_type = parse_optional_tag_entity_type(params);
+    if (!entity_type) return entity_type.error();
+
+    std::string tag_id = params["tag_id"].get<std::string>();
+    auto res = m_tag_controller->get_tag_entities(tag_id, *entity_type);
+    if (res) {
+        return ApiResponse::success(res.value());
+    }
+    if (res.error().find("Tag not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TagNotFound, res.error()});
     }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }

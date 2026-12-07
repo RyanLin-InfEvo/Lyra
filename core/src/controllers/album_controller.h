@@ -25,6 +25,7 @@ class AlbumController {
         int offset, int limit, const std::optional<std::string> &search);
     tl::expected<std::vector<Album>, std::string> get_by_title(const std::string &title);
     tl::expected<std::vector<Album>, std::string> get_by_artist(const std::string &artist_id);
+    tl::expected<void, std::string> delete_album(const std::string &album_id);
 
   private:
     IAlbumRepository &m_repo;
