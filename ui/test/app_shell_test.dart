@@ -3676,8 +3676,8 @@ void main() {
         expect(find.byType(TagsView), findsOneWidget);
 
         final tagsView = tester.widget<TagsView>(find.byType(TagsView));
-        // 'Audiophile' (tag-001) matches all 8 verified tracks in full catalog, must NOT be 0!
-        expect(tagsView.tagTrackCounts['tag-001'], equals(8));
+        // 'Audiophile' (tag-001) has 2 real Entity_Tag track links in MockLyraSeed, must NOT be 0!
+        expect(tagsView.tagTrackCounts['tag-001'], equals(2));
       },
     );
 

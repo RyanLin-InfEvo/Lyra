@@ -149,6 +149,7 @@ class AppShellState extends State<AppShell> {
   List<Playlist> _playlists = [];
   List<Tag> _tags = [];
   late final Map<String, Set<String>> _taggedTrackIdsByTag;
+  bool _hasHydratedTagLinks = false;
   List<CasObject> _casObjects = [];
   String? _selectedPlaylistId;
   String? _selectedAlbumId;
@@ -195,9 +196,13 @@ class AppShellState extends State<AppShell> {
     Track track,
     Tag tag, [
     Map<String, Set<String>>? taggedTrackIds,
+    bool allowHeuristicFallback = true,
   ]) {
     if (taggedTrackIds?[tag.id]?.contains(track.id) ?? false) {
       return true;
+    }
+    if (!allowHeuristicFallback) {
+      return false;
     }
     final tagLower = tag.name.trim().toLowerCase();
     final subLower = tag.subTagName.trim().toLowerCase();
@@ -255,11 +260,17 @@ class AppShellState extends State<AppShell> {
     List<Tag> tags,
     List<Track> tracks, [
     Map<String, Set<String>>? taggedTrackIds,
+    bool allowHeuristicFallback = false,
   ]) {
     final Map<String, int> counts = {};
     for (final tag in tags) {
       counts[tag.id] = tracks.where((track) {
-        return trackMatchesTag(track, tag, taggedTrackIds);
+        return trackMatchesTag(
+          track,
+          tag,
+          taggedTrackIds,
+          allowHeuristicFallback,
+        );
       }).length;
     }
     return counts;
@@ -641,8 +652,14 @@ class AppShellState extends State<AppShell> {
     super.dispose();
   }
 
-  Future<void> _loadCatalog({String? query}) async {
+  Future<void> _loadCatalog({
+    String? query,
+    bool refreshTagLinks = false,
+  }) async {
     final callId = ++_loadCatalogCallId;
+    if (refreshTagLinks) {
+      _hasHydratedTagLinks = false;
+    }
     var tracks = await widget.musicService.getTracks(query: query);
     var albums = await widget.musicService.getAlbums(query: query);
     final works = await widget.musicService.getWorks(query: query);
@@ -794,7 +811,57 @@ class AppShellState extends State<AppShell> {
       }
     }
 
+    final shouldHydrateTagLinks =
+        !isFilteredQuery || refreshTagLinks || !_hasHydratedTagLinks;
+    final List<({String tagId, Set<String>? trackIds})> tagEntityResults =
+        shouldHydrateTagLinks && tags.isNotEmpty
+        ? await Future.wait(
+            tags.map((tag) async {
+              if (tag.id.isEmpty) {
+                return (tagId: tag.id, trackIds: null as Set<String>?);
+              }
+              try {
+                final entities = await widget.musicService.getTagEntities(
+                  tag.id,
+                  entityType: 'track',
+                );
+                final trackIds = <String>{
+                  for (final ref in entities)
+                    if (ref.entityType == 'track' && ref.entityId.isNotEmpty)
+                      ref.entityId,
+                };
+                return (tagId: tag.id, trackIds: trackIds as Set<String>?);
+              } catch (_) {
+                // Preserve cached links on transient failure or synthetic test tags.
+                return (tagId: tag.id, trackIds: null as Set<String>?);
+              }
+            }),
+          )
+        : const [];
+
     if (!mounted || callId != _loadCatalogCallId) return;
+
+    final validTagIds = tags.map((t) => t.id).toSet();
+    final nextTaggedTrackIds = <String, Set<String>>{
+      for (final entry in _taggedTrackIdsByTag.entries)
+        if (!shouldHydrateTagLinks || validTagIds.contains(entry.key))
+          entry.key: Set<String>.from(entry.value),
+    };
+    if (shouldHydrateTagLinks) {
+      if (tags.isEmpty) {
+        nextTaggedTrackIds.clear();
+      } else {
+        for (final entry in tagEntityResults) {
+          final resolved = entry.trackIds;
+          if (resolved == null) continue;
+          if (resolved.isEmpty) {
+            nextTaggedTrackIds.remove(entry.tagId);
+          } else {
+            nextTaggedTrackIds[entry.tagId] = resolved;
+          }
+        }
+      }
+    }
 
     final effectiveCatalogTracks =
         (query == null || query.isEmpty || _catalogTracks.isEmpty)
@@ -804,7 +871,7 @@ class AppShellState extends State<AppShell> {
     final tagTrackCounts = _computeTagTrackCounts(
       tags,
       effectiveCatalogTracks,
-      _taggedTrackIdsByTag,
+      nextTaggedTrackIds,
     );
 
     setState(() {
@@ -828,6 +895,14 @@ class AppShellState extends State<AppShell> {
         }
       }
       _audioVersionCounts = versionCounts;
+      _taggedTrackIdsByTag
+        ..clear()
+        ..addAll(nextTaggedTrackIds);
+      final hydratedTagLinksSuccessfully =
+          tags.isEmpty || tagEntityResults.any((e) => e.trackIds != null);
+      if (shouldHydrateTagLinks && hydratedTagLinksSuccessfully) {
+        _hasHydratedTagLinks = true;
+      }
       _tagTrackCounts = tagTrackCounts;
       if (query == null || query.isEmpty) {
         _albumTracksById = albumTracksById;
@@ -853,8 +928,6 @@ class AppShellState extends State<AppShell> {
       _isLoading = false;
 
       if (query == null || query.isEmpty) {
-        final validTagIds = tags.map((t) => t.id).toSet();
-        _taggedTrackIdsByTag.removeWhere((id, _) => !validTagIds.contains(id));
         final removedTagIds = _selectedTagIds.difference(validTagIds);
         if (removedTagIds.isNotEmpty) {
           _selectedTagIds = _selectedTagIds.intersection(validTagIds);
@@ -1726,6 +1799,16 @@ class AppShellState extends State<AppShell> {
     );
   }
 
+  void _handleTagsChanged() {
+    setState(() {
+      _entityTagsRevision += 1;
+    });
+    _loadCatalog(
+      query: _searchController.text.isNotEmpty ? _searchController.text : null,
+      refreshTagLinks: true,
+    );
+  }
+
   Future<void> _showManageEntityTagsDialog({
     required String entityId,
     required String entityType,
@@ -1761,6 +1844,7 @@ class AppShellState extends State<AppShell> {
         query: _searchController.text.isNotEmpty
             ? _searchController.text
             : null,
+        refreshTagLinks: true,
       );
     }
   }
@@ -2020,6 +2104,7 @@ class AppShellState extends State<AppShell> {
         query: _searchController.text.isNotEmpty
             ? _searchController.text
             : null,
+        refreshTagLinks: true,
       );
     } catch (e) {
       _showMutationError('update tag', e);
@@ -2051,6 +2136,7 @@ class AppShellState extends State<AppShell> {
         query: _searchController.text.isNotEmpty
             ? _searchController.text
             : null,
+        refreshTagLinks: true,
       );
     } catch (e) {
       _showMutationError('delete tag', e);
@@ -2139,7 +2225,7 @@ class AppShellState extends State<AppShell> {
   }
 
   bool _trackMatchesTag(Track track, Tag tag) {
-    return trackMatchesTag(track, tag, _taggedTrackIdsByTag);
+    return trackMatchesTag(track, tag, _taggedTrackIdsByTag, false);
   }
 
   void _filterByTag(Tag tag) {
@@ -3588,16 +3674,8 @@ class AppShellState extends State<AppShell> {
                                                                               },
                                                                           onTrackUpdated:
                                                                               _handleTrackUpdated,
-                                                                          onTagsChanged: () {
-                                                                            setState(() {
-                                                                              _entityTagsRevision += 1;
-                                                                            });
-                                                                            _loadCatalog(
-                                                                              query: _searchController.text.isNotEmpty
-                                                                                  ? _searchController.text
-                                                                                  : null,
-                                                                            );
-                                                                          },
+                                                                          onTagsChanged:
+                                                                              _handleTagsChanged,
                                                                           onResizeStart: () {
                                                                             setState(() {
                                                                               _isInspectorResizing = true;
@@ -3713,6 +3791,8 @@ class AppShellState extends State<AppShell> {
                                                                 _openInspectorForAudio,
                                                             onTrackUpdated:
                                                                 _handleTrackUpdated,
+                                                            onTagsChanged:
+                                                                _handleTagsChanged,
                                                             onManageTrackTags:
                                                                 (
                                                                   track,

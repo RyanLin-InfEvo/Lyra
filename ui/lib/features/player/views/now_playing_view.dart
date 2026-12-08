@@ -44,6 +44,7 @@ class NowPlayingView extends StatefulWidget {
   final void Function(Track track)? onInspectAudio;
   final void Function(Track updatedTrack)? onTrackUpdated;
   final void Function(String newPcmHash)? onActiveAudioChanged;
+  final VoidCallback? onTagsChanged;
   final void Function(Track track)? onManageTrackTags;
   final void Function(Track track)? onAssignTrackWork;
   final ValueChanged<String>? onGoToAlbum;
@@ -69,6 +70,7 @@ class NowPlayingView extends StatefulWidget {
     this.onInspectAudio,
     this.onTrackUpdated,
     this.onActiveAudioChanged,
+    this.onTagsChanged,
     this.onManageTrackTags,
     this.onAssignTrackWork,
     this.onGoToAlbum,
@@ -631,6 +633,7 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                       preferencesService: widget.preferencesService,
                       onTrackUpdated: widget.onTrackUpdated,
                       onActiveAudioChanged: widget.onActiveAudioChanged,
+                      onTagsChanged: widget.onTagsChanged,
                     ),
                   ),
           ),
