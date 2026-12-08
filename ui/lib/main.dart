@@ -135,6 +135,8 @@ ShadColorScheme deriveShadColorScheme(
 class _LyraAppState extends State<LyraApp> {
   late final ValueNotifier<ThemeMode> _themeModeNotifier;
   String _currentAccentColor = 'zinc';
+  LyraPerformanceConfig _currentPerformanceConfig =
+      const LyraPerformanceConfig.high();
   late final MusicService _musicService;
   final ShadcnFactory _shadcnFactory = const ShadcnFactory();
 
@@ -143,6 +145,9 @@ class _LyraAppState extends State<LyraApp> {
     super.initState();
     _musicService = widget.musicService ?? CoreMusicService();
     _currentAccentColor = widget.preferencesService?.accentColor ?? 'zinc';
+    _currentPerformanceConfig =
+        widget.preferencesService?.uiPerformanceConfig ??
+        const LyraPerformanceConfig.high();
     _themeModeNotifier = ValueNotifier<ThemeMode>(
       widget.preferencesService?.themeMode ?? ThemeMode.dark,
     );
@@ -159,6 +164,11 @@ class _LyraAppState extends State<LyraApp> {
         }
         if (_currentAccentColor != widget.preferencesService!.accentColor) {
           _currentAccentColor = widget.preferencesService!.accentColor;
+          needRebuild = true;
+        }
+        final nextPerf = widget.preferencesService!.uiPerformanceConfig;
+        if (_currentPerformanceConfig != nextPerf) {
+          _currentPerformanceConfig = nextPerf;
           needRebuild = true;
         }
       }
@@ -184,6 +194,8 @@ class _LyraAppState extends State<LyraApp> {
       if (widget.preferencesService != null) {
         _themeModeNotifier.value = widget.preferencesService!.themeMode;
         _currentAccentColor = widget.preferencesService!.accentColor;
+        _currentPerformanceConfig =
+            widget.preferencesService!.uiPerformanceConfig;
       }
       setState(() {});
     }
@@ -213,6 +225,25 @@ class _LyraAppState extends State<LyraApp> {
               (themeMode == ThemeMode.system &&
                   platformBrightness == Brightness.dark);
           final accentColor = widget.preferencesService?.accentColor ?? 'zinc';
+          final perf = _currentPerformanceConfig;
+          final systemDisableAnimations =
+              MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+          final menuAnimDuration = perf.duration(
+            const Duration(milliseconds: 100),
+            systemDisableAnimations: systemDisableAnimations,
+          );
+          final menuReverseDuration = perf.duration(
+            const Duration(milliseconds: 60),
+            systemDisableAnimations: systemDisableAnimations,
+          );
+          // ShadPopover.initState() initializes its AnimationController with
+          // Animate.defaultDuration before ShadPortal mounts ShadAnimate.
+          // Syncing Animate.defaultDuration ensures the very first open of any
+          // context menu or popover honors the scaled duration instead of 300ms.
+          Animate.defaultDuration = menuAnimDuration == Duration.zero
+              ? const Duration(milliseconds: 1)
+              : menuAnimDuration;
+          final menuBackdropFilter = perf.backdropFilter;
           final tokens = deriveLyraThemeTokens(accentColor, isDark);
           final colorScheme = deriveShadColorScheme(
             accentColor,
@@ -238,11 +269,31 @@ class _LyraAppState extends State<LyraApp> {
               foregroundColor: tokens.textMuted,
               hoverForegroundColor: tokens.text,
             ),
-            switchTheme: const ShadSwitchTheme(
-              duration: Duration(milliseconds: 180),
+            switchTheme: ShadSwitchTheme(
+              duration:
+                  perf.duration(
+                        const Duration(milliseconds: 180),
+                        systemDisableAnimations: systemDisableAnimations,
+                      ) ==
+                      Duration.zero
+                  ? const Duration(milliseconds: 1)
+                  : perf.duration(
+                      const Duration(milliseconds: 180),
+                      systemDisableAnimations: systemDisableAnimations,
+                    ),
             ),
-            popoverTheme: const ShadPopoverTheme(
-              reverseDuration: Duration(milliseconds: 50),
+            popoverTheme: ShadPopoverTheme(
+              reverseDuration:
+                  perf.duration(
+                        const Duration(milliseconds: 30),
+                        systemDisableAnimations: systemDisableAnimations,
+                      ) ==
+                      Duration.zero
+                  ? const Duration(milliseconds: 1)
+                  : perf.duration(
+                      const Duration(milliseconds: 30),
+                      systemDisableAnimations: systemDisableAnimations,
+                    ),
             ),
             contextMenuTheme: ShadContextMenuTheme(
               constraints: const BoxConstraints(minWidth: 180),
@@ -254,41 +305,57 @@ class _LyraAppState extends State<LyraApp> {
                 horizontal: 8.0,
                 vertical: 6.0,
               ),
-              popoverReverseDuration: const Duration(milliseconds: 50),
-              effects: [
-                FadeEffect(
-                  duration: const Duration(milliseconds: 80),
-                  curve: Curves.easeOutCubic,
-                ),
-                ScaleEffect(
-                  begin: const Offset(0.98, 0.98),
-                  end: const Offset(1.0, 1.0),
-                  duration: const Duration(milliseconds: 80),
-                  curve: Curves.easeOutCubic,
-                ),
-              ],
+              popoverReverseDuration: menuReverseDuration,
+              filter: menuBackdropFilter,
+              effects: menuAnimDuration > Duration.zero
+                  ? [
+                      FadeEffect(
+                        duration: menuAnimDuration,
+                        curve: Curves.easeOutCubic,
+                      ),
+                      ScaleEffect(
+                        begin: const Offset(0.98, 0.98),
+                        end: const Offset(1.0, 1.0),
+                        duration: menuAnimDuration,
+                        curve: Curves.easeOutCubic,
+                      ),
+                    ]
+                  : const [],
               decoration: ShadDecoration(
-                color: tokens.card.withValues(alpha: 0.92),
+                color: perf.surfaceColor(
+                  tokens.card,
+                  translucentAlpha: menuBackdropFilter != null
+                      ? (isDark ? 0.72 : 0.80)
+                      : 0.92,
+                ),
                 border: ShadBorder.all(
-                  color: tokens.border.withValues(alpha: 0.8),
+                  color: perf.surfaceColor(
+                    tokens.border,
+                    translucentAlpha: 0.8,
+                  ),
                   width: 1.0,
                   radius: BorderRadius.circular(6.0),
                 ),
               ),
-              shadows: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.20),
-                  blurRadius: 16.0,
-                  offset: const Offset(0, 8),
-                  spreadRadius: -2.0,
-                ),
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.12),
-                  blurRadius: 6.0,
-                  offset: const Offset(0, 2),
-                  spreadRadius: 0,
-                ),
-              ],
+              // When ShadPopover wraps ShadDecorator inside ClipRRect(BackdropFilter),
+              // any BoxShadow on ShadDecorator gets clipped inward and muddies the
+              // frosted glass interior. Omit shadows when backdrop blur is active.
+              shadows: menuBackdropFilter != null
+                  ? const []
+                  : perf.shadows([
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.20),
+                        blurRadius: 16.0,
+                        offset: const Offset(0, 8),
+                        spreadRadius: -2.0,
+                      ),
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.12),
+                        blurRadius: 6.0,
+                        offset: const Offset(0, 2),
+                        spreadRadius: 0,
+                      ),
+                    ]),
             ),
           );
 
@@ -297,6 +364,7 @@ class _LyraAppState extends State<LyraApp> {
             child: LyraDesignSystemScope(
               factory: _shadcnFactory,
               tokens: tokens,
+              performance: perf,
               themeModeNotifier: _themeModeNotifier,
               child: AppShell(
                 musicService: _musicService,

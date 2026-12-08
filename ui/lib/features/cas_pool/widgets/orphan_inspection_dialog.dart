@@ -347,9 +347,10 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
               ),
               Text(
                 '${_selectedHashes.length} of ${_orphans.length} selected · ${CasController.formatBytes(_selectedBytes)}',
-                style: LyraTypography.small(
-                  tokens,
-                ).copyWith(color: tokens.textMuted, fontWeight: FontWeight.w500),
+                style: LyraTypography.small(tokens).copyWith(
+                  color: tokens.textMuted,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ],
           ),

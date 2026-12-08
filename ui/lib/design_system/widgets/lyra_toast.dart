@@ -414,47 +414,53 @@ class LyraToaster {
 List<BoxShadow> _resolveToastShadows(
   LyraThemeTokens tokens, {
   bool isDeckLayer = false,
+  LyraPerformanceConfig performance = const LyraPerformanceConfig.high(),
 }) {
+  if (!performance.enableShadows) {
+    return const <BoxShadow>[];
+  }
+  final List<BoxShadow> resolved;
   if (!tokens.isDark) {
     if (isDeckLayer) {
-      return [
+      resolved = [
         BoxShadow(
           color: Colors.black.withValues(alpha: 0.04),
           blurRadius: 6.0,
           offset: const Offset(0, 2),
         ),
       ];
+    } else {
+      resolved = [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.06),
+          blurRadius: 10.0,
+          offset: const Offset(0, 3),
+        ),
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.03),
+          blurRadius: 3.0,
+          offset: const Offset(0, 1),
+        ),
+      ];
     }
-    return [
-      BoxShadow(
-        color: Colors.black.withValues(alpha: 0.06),
-        blurRadius: 10.0,
-        offset: const Offset(0, 3),
-      ),
-      BoxShadow(
-        color: Colors.black.withValues(alpha: 0.03),
-        blurRadius: 3.0,
-        offset: const Offset(0, 1),
-      ),
-    ];
-  }
-
-  if (isDeckLayer) {
-    return [
+  } else if (isDeckLayer) {
+    resolved = [
       BoxShadow(
         color: Colors.black.withValues(alpha: 0.22),
         blurRadius: 6.0,
         offset: const Offset(0, 2),
       ),
     ];
+  } else {
+    resolved = [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: 0.32),
+        blurRadius: 10.0,
+        offset: const Offset(0, 3),
+      ),
+    ];
   }
-  return [
-    BoxShadow(
-      color: Colors.black.withValues(alpha: 0.32),
-      blurRadius: 10.0,
-      offset: const Offset(0, 3),
-    ),
-  ];
+  return performance.shadows(resolved);
 }
 
 /// TradingView-style stacked / expandable toast notification overlay.
@@ -682,16 +688,28 @@ class LyraToastStack extends StatelessWidget {
   }
 
   Widget _buildDummyDeckCard(LyraThemeTokens tokens) {
-    return Container(
-      height: 48.0,
-      decoration: BoxDecoration(
-        color: tokens.isDark
-            ? tokens.card.withValues(alpha: 0.85)
-            : tokens.card.withValues(alpha: 0.96),
-        borderRadius: BorderRadius.circular(8.0),
-        border: Border.all(color: tokens.border, width: 1.0),
-        boxShadow: _resolveToastShadows(tokens, isDeckLayer: true),
-      ),
+    return Builder(
+      builder: (context) {
+        final perf =
+            LyraDesignSystemScope.maybeOf(context)?.performance ??
+            const LyraPerformanceConfig.high();
+        return Container(
+          height: 48.0,
+          decoration: BoxDecoration(
+            color: perf.surfaceColor(
+              tokens.card,
+              translucentAlpha: tokens.isDark ? 0.85 : 0.96,
+            ),
+            borderRadius: BorderRadius.circular(8.0),
+            border: Border.all(color: tokens.border, width: 1.0),
+            boxShadow: _resolveToastShadows(
+              tokens,
+              isDeckLayer: true,
+              performance: perf,
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1048,7 +1066,12 @@ class _LyraToastCardState extends State<LyraToastCard> {
         color: tokens.card,
         borderRadius: BorderRadius.circular(8.0),
         border: Border.all(color: tokens.border, width: 1.0),
-        boxShadow: _resolveToastShadows(tokens),
+        boxShadow: _resolveToastShadows(
+          tokens,
+          performance:
+              LyraDesignSystemScope.maybeOf(context)?.performance ??
+              const LyraPerformanceConfig.high(),
+        ),
       ),
       child: Stack(
         children: [

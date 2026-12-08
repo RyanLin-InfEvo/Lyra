@@ -7,6 +7,16 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../design_system/tokens/lyra_performance.dart';
+
+export '../../../design_system/tokens/lyra_performance.dart'
+    show
+        LyraPerformanceConfig,
+        UiBlurQuality,
+        UiPerformancePreset,
+        UiShadowQuality,
+        normalizeAnimationScale;
+
 /// Mode for activating audio playback from track lists and tables.
 enum TrackActivationMode {
   /// Double-clicking a track row or pressing Enter initiates playback. Single-clicking selects/focuses the row.
@@ -273,6 +283,38 @@ abstract class PreferencesService extends ChangeNotifier {
   // Import modal cover preview mode
   ImportCoverPreviewMode get importCoverPreviewMode;
   Future<void> setImportCoverPreviewMode(ImportCoverPreviewMode mode);
+
+  // UI Performance & Visual Effects tuning
+  UiPerformancePreset get uiPerformancePreset;
+  Future<void> setUiPerformancePreset(UiPerformancePreset preset);
+
+  double get uiAnimationScale;
+  Future<void> setUiAnimationScale(double scale);
+
+  UiShadowQuality get uiShadowQuality;
+  Future<void> setUiShadowQuality(UiShadowQuality quality);
+
+  UiBlurQuality get uiBlurQuality;
+  Future<void> setUiBlurQuality(UiBlurQuality quality);
+
+  bool get uiEnableTranslucency;
+  Future<void> setUiEnableTranslucency(bool enabled);
+
+  bool get uiEnableAmbientEffects;
+  Future<void> setUiEnableAmbientEffects(bool enabled);
+
+  bool get uiHighResCoverCache;
+  Future<void> setUiHighResCoverCache(bool enabled);
+
+  LyraPerformanceConfig get uiPerformanceConfig => LyraPerformanceConfig(
+    preset: uiPerformancePreset,
+    animationScale: uiAnimationScale,
+    shadowQuality: uiShadowQuality,
+    blurQuality: uiBlurQuality,
+    enableTranslucency: uiEnableTranslucency,
+    enableAmbientEffects: uiEnableAmbientEffects,
+    highResCoverCache: uiHighResCoverCache,
+  );
 }
 
 /// SharedPreferences implementation of [PreferencesService] for persistent desktop storage.
@@ -329,6 +371,14 @@ class SharedPreferencesService extends PreferencesService {
   static const String keyToastDurationSeconds = 'lyra_toast_duration_seconds';
   static const String keyImportCoverPreviewMode =
       'lyra_import_cover_preview_mode';
+  static const String keyUiPerformancePreset = 'lyra_ui_performance_preset';
+  static const String keyUiAnimationScale = 'lyra_ui_animation_scale';
+  static const String keyUiShadowQuality = 'lyra_ui_shadow_quality';
+  static const String keyUiBlurQuality = 'lyra_ui_blur_quality';
+  static const String keyUiEnableTranslucency = 'lyra_ui_enable_translucency';
+  static const String keyUiEnableAmbientEffects =
+      'lyra_ui_enable_ambient_effects';
+  static const String keyUiHighResCoverCache = 'lyra_ui_high_res_cover_cache';
 
   final SharedPreferences _prefs;
 
@@ -1181,6 +1231,206 @@ class SharedPreferencesService extends PreferencesService {
     } catch (_) {}
     notifyListeners();
   }
+
+  @override
+  UiPerformancePreset get uiPerformancePreset {
+    try {
+      final val = _prefs.get(keyUiPerformancePreset);
+      if (val is String) return UiPerformancePreset.fromString(val);
+      if (val is int && val >= 0 && val < UiPerformancePreset.values.length) {
+        return UiPerformancePreset.values[val];
+      }
+      return UiPerformancePreset.high;
+    } catch (_) {
+      return UiPerformancePreset.high;
+    }
+  }
+
+  Future<void> _persistPerformanceConfig(LyraPerformanceConfig cfg) async {
+    await _prefs.setString(keyUiPerformancePreset, cfg.preset.name);
+    await _prefs.setDouble(keyUiAnimationScale, cfg.animationScale);
+    await _prefs.setString(keyUiShadowQuality, cfg.shadowQuality.name);
+    await _prefs.setString(keyUiBlurQuality, cfg.blurQuality.name);
+    await _prefs.setBool(keyUiEnableTranslucency, cfg.enableTranslucency);
+    await _prefs.setBool(keyUiEnableAmbientEffects, cfg.enableAmbientEffects);
+    await _prefs.setBool(keyUiHighResCoverCache, cfg.highResCoverCache);
+  }
+
+  @override
+  Future<void> setUiPerformancePreset(UiPerformancePreset preset) async {
+    try {
+      final cfg = preset == UiPerformancePreset.custom
+          ? uiPerformanceConfig.copyWith(preset: UiPerformancePreset.custom)
+          : LyraPerformanceConfig.fromPreset(preset);
+      await _persistPerformanceConfig(cfg);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  double get uiAnimationScale {
+    final presetDefault = LyraPerformanceConfig.fromPreset(
+      uiPerformancePreset,
+    ).animationScale;
+    try {
+      final val = _prefs.get(keyUiAnimationScale);
+      if (val is num) return normalizeAnimationScale(val.toDouble());
+      return presetDefault;
+    } catch (_) {
+      return presetDefault;
+    }
+  }
+
+  @override
+  Future<void> setUiAnimationScale(double scale) async {
+    try {
+      await _persistPerformanceConfig(
+        uiPerformanceConfig.copyWith(
+          preset: UiPerformancePreset.custom,
+          animationScale: normalizeAnimationScale(scale),
+        ),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  UiShadowQuality get uiShadowQuality {
+    final presetDefault = LyraPerformanceConfig.fromPreset(
+      uiPerformancePreset,
+    ).shadowQuality;
+    try {
+      final val = _prefs.get(keyUiShadowQuality);
+      if (val is String) return UiShadowQuality.fromString(val);
+      if (val is int && val >= 0 && val < UiShadowQuality.values.length) {
+        return UiShadowQuality.values[val];
+      }
+      return presetDefault;
+    } catch (_) {
+      return presetDefault;
+    }
+  }
+
+  @override
+  Future<void> setUiShadowQuality(UiShadowQuality quality) async {
+    try {
+      await _persistPerformanceConfig(
+        uiPerformanceConfig.copyWith(
+          preset: UiPerformancePreset.custom,
+          shadowQuality: quality,
+        ),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  UiBlurQuality get uiBlurQuality {
+    final presetDefault = LyraPerformanceConfig.fromPreset(
+      uiPerformancePreset,
+    ).blurQuality;
+    try {
+      final val = _prefs.get(keyUiBlurQuality);
+      if (val is String) return UiBlurQuality.fromString(val);
+      if (val is int && val >= 0 && val < UiBlurQuality.values.length) {
+        return UiBlurQuality.values[val];
+      }
+      return presetDefault;
+    } catch (_) {
+      return presetDefault;
+    }
+  }
+
+  @override
+  Future<void> setUiBlurQuality(UiBlurQuality quality) async {
+    try {
+      await _persistPerformanceConfig(
+        uiPerformanceConfig.copyWith(
+          preset: UiPerformancePreset.custom,
+          blurQuality: quality,
+        ),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  bool get uiEnableTranslucency {
+    final presetDefault = LyraPerformanceConfig.fromPreset(
+      uiPerformancePreset,
+    ).enableTranslucency;
+    try {
+      final val = _prefs.get(keyUiEnableTranslucency);
+      return val is bool ? val : presetDefault;
+    } catch (_) {
+      return presetDefault;
+    }
+  }
+
+  @override
+  Future<void> setUiEnableTranslucency(bool enabled) async {
+    try {
+      await _persistPerformanceConfig(
+        uiPerformanceConfig.copyWith(
+          preset: UiPerformancePreset.custom,
+          enableTranslucency: enabled,
+        ),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  bool get uiEnableAmbientEffects {
+    final presetDefault = LyraPerformanceConfig.fromPreset(
+      uiPerformancePreset,
+    ).enableAmbientEffects;
+    try {
+      final val = _prefs.get(keyUiEnableAmbientEffects);
+      return val is bool ? val : presetDefault;
+    } catch (_) {
+      return presetDefault;
+    }
+  }
+
+  @override
+  Future<void> setUiEnableAmbientEffects(bool enabled) async {
+    try {
+      await _persistPerformanceConfig(
+        uiPerformanceConfig.copyWith(
+          preset: UiPerformancePreset.custom,
+          enableAmbientEffects: enabled,
+        ),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  bool get uiHighResCoverCache {
+    final presetDefault = LyraPerformanceConfig.fromPreset(
+      uiPerformancePreset,
+    ).highResCoverCache;
+    try {
+      final val = _prefs.get(keyUiHighResCoverCache);
+      return val is bool ? val : presetDefault;
+    } catch (_) {
+      return presetDefault;
+    }
+  }
+
+  @override
+  Future<void> setUiHighResCoverCache(bool enabled) async {
+    try {
+      await _persistPerformanceConfig(
+        uiPerformanceConfig.copyWith(
+          preset: UiPerformancePreset.custom,
+          highResCoverCache: enabled,
+        ),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
 }
 
 /// In-memory implementation of [PreferencesService] for testing and transient state fallbacks.
@@ -1224,6 +1474,13 @@ class InMemoryPreferencesService extends PreferencesService {
   bool _toastShowProgressBar;
   int _toastDurationSeconds;
   ImportCoverPreviewMode _importCoverPreviewMode;
+  UiPerformancePreset _uiPerformancePreset;
+  double _uiAnimationScale;
+  UiShadowQuality _uiShadowQuality;
+  UiBlurQuality _uiBlurQuality;
+  bool _uiEnableTranslucency;
+  bool _uiEnableAmbientEffects;
+  bool _uiHighResCoverCache;
 
   InMemoryPreferencesService({
     ThemeMode themeMode = ThemeMode.dark,
@@ -1267,6 +1524,13 @@ class InMemoryPreferencesService extends PreferencesService {
     bool toastShowProgressBar = true,
     int toastDurationSeconds = 10,
     ImportCoverPreviewMode importCoverPreviewMode = ImportCoverPreviewMode.text,
+    UiPerformancePreset uiPerformancePreset = UiPerformancePreset.high,
+    double? uiAnimationScale,
+    UiShadowQuality? uiShadowQuality,
+    UiBlurQuality? uiBlurQuality,
+    bool? uiEnableTranslucency,
+    bool? uiEnableAmbientEffects,
+    bool? uiHighResCoverCache,
   }) : _themeMode = themeMode,
        _accentColor = accentColor,
        _isSidebarCollapsed = isSidebarCollapsed,
@@ -1327,7 +1591,35 @@ class InMemoryPreferencesService extends PreferencesService {
        _toastAutoDismiss = toastAutoDismiss,
        _toastShowProgressBar = toastShowProgressBar,
        _toastDurationSeconds = toastDurationSeconds,
-       _importCoverPreviewMode = importCoverPreviewMode;
+       _importCoverPreviewMode = importCoverPreviewMode,
+       _uiPerformancePreset = uiPerformancePreset,
+       _uiAnimationScale = normalizeAnimationScale(
+         uiAnimationScale ??
+             LyraPerformanceConfig.fromPreset(
+               uiPerformancePreset,
+             ).animationScale,
+       ),
+       _uiShadowQuality =
+           uiShadowQuality ??
+           LyraPerformanceConfig.fromPreset(uiPerformancePreset).shadowQuality,
+       _uiBlurQuality =
+           uiBlurQuality ??
+           LyraPerformanceConfig.fromPreset(uiPerformancePreset).blurQuality,
+       _uiEnableTranslucency =
+           uiEnableTranslucency ??
+           LyraPerformanceConfig.fromPreset(
+             uiPerformancePreset,
+           ).enableTranslucency,
+       _uiEnableAmbientEffects =
+           uiEnableAmbientEffects ??
+           LyraPerformanceConfig.fromPreset(
+             uiPerformancePreset,
+           ).enableAmbientEffects,
+       _uiHighResCoverCache =
+           uiHighResCoverCache ??
+           LyraPerformanceConfig.fromPreset(
+             uiPerformancePreset,
+           ).highResCoverCache;
 
   @override
   ThemeMode get themeMode => _themeMode;
@@ -1734,6 +2026,84 @@ class InMemoryPreferencesService extends PreferencesService {
   @override
   Future<void> setImportCoverPreviewMode(ImportCoverPreviewMode mode) async {
     _importCoverPreviewMode = mode;
+    notifyListeners();
+  }
+
+  @override
+  UiPerformancePreset get uiPerformancePreset => _uiPerformancePreset;
+
+  @override
+  Future<void> setUiPerformancePreset(UiPerformancePreset preset) async {
+    _uiPerformancePreset = preset;
+    if (preset != UiPerformancePreset.custom) {
+      final cfg = LyraPerformanceConfig.fromPreset(preset);
+      _uiAnimationScale = cfg.animationScale;
+      _uiShadowQuality = cfg.shadowQuality;
+      _uiBlurQuality = cfg.blurQuality;
+      _uiEnableTranslucency = cfg.enableTranslucency;
+      _uiEnableAmbientEffects = cfg.enableAmbientEffects;
+      _uiHighResCoverCache = cfg.highResCoverCache;
+    }
+    notifyListeners();
+  }
+
+  @override
+  double get uiAnimationScale => _uiAnimationScale;
+
+  @override
+  Future<void> setUiAnimationScale(double scale) async {
+    _uiAnimationScale = normalizeAnimationScale(scale);
+    _uiPerformancePreset = UiPerformancePreset.custom;
+    notifyListeners();
+  }
+
+  @override
+  UiShadowQuality get uiShadowQuality => _uiShadowQuality;
+
+  @override
+  Future<void> setUiShadowQuality(UiShadowQuality quality) async {
+    _uiShadowQuality = quality;
+    _uiPerformancePreset = UiPerformancePreset.custom;
+    notifyListeners();
+  }
+
+  @override
+  UiBlurQuality get uiBlurQuality => _uiBlurQuality;
+
+  @override
+  Future<void> setUiBlurQuality(UiBlurQuality quality) async {
+    _uiBlurQuality = quality;
+    _uiPerformancePreset = UiPerformancePreset.custom;
+    notifyListeners();
+  }
+
+  @override
+  bool get uiEnableTranslucency => _uiEnableTranslucency;
+
+  @override
+  Future<void> setUiEnableTranslucency(bool enabled) async {
+    _uiEnableTranslucency = enabled;
+    _uiPerformancePreset = UiPerformancePreset.custom;
+    notifyListeners();
+  }
+
+  @override
+  bool get uiEnableAmbientEffects => _uiEnableAmbientEffects;
+
+  @override
+  Future<void> setUiEnableAmbientEffects(bool enabled) async {
+    _uiEnableAmbientEffects = enabled;
+    _uiPerformancePreset = UiPerformancePreset.custom;
+    notifyListeners();
+  }
+
+  @override
+  bool get uiHighResCoverCache => _uiHighResCoverCache;
+
+  @override
+  Future<void> setUiHighResCoverCache(bool enabled) async {
+    _uiHighResCoverCache = enabled;
+    _uiPerformancePreset = UiPerformancePreset.custom;
     notifyListeners();
   }
 }

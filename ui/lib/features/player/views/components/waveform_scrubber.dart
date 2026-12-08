@@ -98,6 +98,9 @@ class _WaveformScrubberState extends State<WaveformScrubber>
   bool _isHovered = false;
   bool _isMouseDevice = false;
   Offset? _lastDragPosition;
+  WaveformData? _cachedResampledSource;
+  int? _cachedResampledTargetPoints;
+  WaveformData? _cachedResampledWaveform;
 
   bool get _shouldAnimate {
     if (widget.enableAnimation != null) return widget.enableAnimation!;
@@ -105,6 +108,47 @@ class _WaveformScrubberState extends State<WaveformScrubber>
     return !binding.runtimeType.toString().contains(
       'TestWidgetsFlutterBinding',
     );
+  }
+
+  bool _animationsEnabled = true;
+  bool _enableAmbientEffects = true;
+
+  bool get _needsContinuousAnimation {
+    if (!_shouldAnimate || !_animationsEnabled) return false;
+    final isLoadingWaveform =
+        widget.waveform == null || widget.waveform!.points.isEmpty;
+    return isLoadingWaveform ||
+        (_isPlaying && widget.enablePulseAnimation && _enableAmbientEffects);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final perf =
+        LyraDesignSystemScope.maybeOf(context)?.performance ??
+        const LyraPerformanceConfig.high();
+    final systemDisable = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _animationsEnabled = perf.animationsEnabled && !systemDisable;
+    final nextAmbient = perf.enableAmbientEffects && _animationsEnabled;
+    final nextSeekDuration = perf.duration(
+      const Duration(milliseconds: 150),
+      systemDisableAnimations: systemDisable,
+    );
+    _seekAnimController.duration = nextSeekDuration;
+    if (_enableAmbientEffects != nextAmbient) {
+      _enableAmbientEffects = nextAmbient;
+    }
+    _syncAnimationState();
+  }
+
+  void _syncAnimationState() {
+    if (_needsContinuousAnimation) {
+      if (!_animController.isAnimating) {
+        _animController.repeat();
+      }
+    } else if (_animController.isAnimating) {
+      _animController.stop();
+    }
   }
 
   @override
@@ -123,9 +167,7 @@ class _WaveformScrubberState extends State<WaveformScrubber>
       parent: _seekAnimController,
       curve: Curves.easeOutCubic,
     );
-    if (_shouldAnimate) {
-      _animController.repeat();
-    }
+    _syncAnimationState();
 
     widget.playbackController?.positionNotifier.addListener(_onStateChanged);
     widget.playbackController?.addListener(_onStateChanged);
@@ -134,6 +176,11 @@ class _WaveformScrubberState extends State<WaveformScrubber>
   @override
   void didUpdateWidget(WaveformScrubber oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.waveform, widget.waveform)) {
+      _cachedResampledSource = null;
+      _cachedResampledTargetPoints = null;
+      _cachedResampledWaveform = null;
+    }
     if (_animatedFraction != null && !_seekAnimController.isAnimating) {
       if (widget.position != oldWidget.position) {
         _animatedFraction = null;
@@ -149,14 +196,6 @@ class _WaveformScrubberState extends State<WaveformScrubber>
         _dragFraction = null;
       }
     }
-    if (widget.enableAnimation != oldWidget.enableAnimation ||
-        widget.isPlaying != oldWidget.isPlaying) {
-      if (_shouldAnimate && !_animController.isAnimating) {
-        _animController.repeat();
-      } else if (!_shouldAnimate && _animController.isAnimating) {
-        _animController.stop();
-      }
-    }
     if (oldWidget.playbackController != widget.playbackController) {
       oldWidget.playbackController?.positionNotifier.removeListener(
         _onStateChanged,
@@ -165,6 +204,7 @@ class _WaveformScrubberState extends State<WaveformScrubber>
       widget.playbackController?.positionNotifier.addListener(_onStateChanged);
       widget.playbackController?.addListener(_onStateChanged);
     }
+    _syncAnimationState();
   }
 
   @override
@@ -205,6 +245,7 @@ class _WaveformScrubberState extends State<WaveformScrubber>
       if (_animatedFraction != null && !_seekAnimController.isAnimating) {
         _animatedFraction = null;
       }
+      _syncAnimationState();
       setState(() {});
     }
   }
@@ -471,7 +512,16 @@ class _WaveformScrubberState extends State<WaveformScrubber>
                 if (widget.waveform != null &&
                     widget.waveform!.points.isNotEmpty &&
                     widget.waveform!.points.length != targetPoints) {
-                  effectiveWaveform = widget.waveform!.resample(targetPoints);
+                  if (identical(_cachedResampledSource, widget.waveform) &&
+                      _cachedResampledTargetPoints == targetPoints &&
+                      _cachedResampledWaveform != null) {
+                    effectiveWaveform = _cachedResampledWaveform;
+                  } else {
+                    effectiveWaveform = widget.waveform!.resample(targetPoints);
+                    _cachedResampledSource = widget.waveform;
+                    _cachedResampledTargetPoints = targetPoints;
+                    _cachedResampledWaveform = effectiveWaveform;
+                  }
                 }
               }
 

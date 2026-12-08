@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../core/bridge/lyra_bridge.dart';
+import '../design_system/factory/lyra_design_system_scope.dart';
 import '../features/models/image_asset.dart';
 import '../platform/local_image.dart';
 
@@ -44,6 +45,13 @@ class LyraLocalImage extends StatelessWidget {
     this.allowInMockMode = false,
   });
 
+  int? _resolveCacheExtent(double? logicalSize, double scale) {
+    if (logicalSize == null || !logicalSize.isFinite || logicalSize <= 0) {
+      return null;
+    }
+    return (logicalSize * scale).round().clamp(1, 2048);
+  }
+
   @override
   Widget build(BuildContext context) {
     final effectiveMockMode = isMockMode ?? LyraBridge.instance.isMockMode;
@@ -54,16 +62,52 @@ class LyraLocalImage extends StatelessWidget {
         trimmed.isNotEmpty &&
         (!effectiveMockMode || allowInMockMode);
 
-    final Widget content = shouldAttemptLoad
-        ? buildPlatformLocalImage(
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    final perf =
+        LyraDesignSystemScope.maybeOf(context)?.performance ??
+        const LyraPerformanceConfig.high();
+    final scale = perf.effectiveCoverScale(dpr);
+    final explicitCacheWidth = _resolveCacheExtent(width, scale);
+    final explicitCacheHeight = _resolveCacheExtent(height, scale);
+
+    final Widget content;
+    if (!shouldAttemptLoad) {
+      content = fallback;
+    } else if (explicitCacheWidth == null && explicitCacheHeight == null) {
+      content = LayoutBuilder(
+        builder: (context, constraints) {
+          final layoutCacheWidth = _resolveCacheExtent(
+            constraints.hasBoundedWidth ? constraints.maxWidth : null,
+            scale,
+          );
+          final layoutCacheHeight = _resolveCacheExtent(
+            constraints.hasBoundedHeight ? constraints.maxHeight : null,
+            scale,
+          );
+          return buildPlatformLocalImage(
             filePath: trimmed,
             fallback: fallback,
             width: width,
             height: height,
+            cacheWidth: layoutCacheWidth,
+            cacheHeight: layoutCacheHeight,
             fit: fit,
             semanticLabel: semanticLabel,
-          )
-        : fallback;
+          );
+        },
+      );
+    } else {
+      content = buildPlatformLocalImage(
+        filePath: trimmed,
+        fallback: fallback,
+        width: width,
+        height: height,
+        cacheWidth: explicitCacheWidth,
+        cacheHeight: explicitCacheHeight,
+        fit: fit,
+        semanticLabel: semanticLabel,
+      );
+    }
 
     if (borderRadius != null) {
       return ClipRRect(borderRadius: borderRadius!, child: content);

@@ -371,6 +371,7 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
     }
 
     if (!mounted ||
+        !TickerMode.valuesOf(context).enabled ||
         ModalRoute.of(context)?.isCurrent != true ||
         widget.isNowPlayingExpanded) {
       return false;
@@ -759,6 +760,16 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
               builder: (context, headerConstraints) {
                 final isCompactHeader = headerConstraints.maxWidth < 420.0;
                 final artworkSize = isCompactHeader ? 72.0 : 140.0;
+                final artworkShadows =
+                    (LyraDesignSystemScope.maybeOf(context)?.performance ??
+                            const LyraPerformanceConfig.high())
+                        .shadows(const [
+                          BoxShadow(
+                            color: Color(0x1A000000),
+                            blurRadius: 12.0,
+                            offset: Offset(0, 4),
+                          ),
+                        ]);
                 final artworkBox = Container(
                   width: artworkSize,
                   height: artworkSize,
@@ -766,13 +777,7 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
                     color: tokens.card,
                     borderRadius: LyraRadius.lgRadius,
                     border: Border.all(color: tokens.border, width: 1.0),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x1A000000),
-                        blurRadius: 12.0,
-                        offset: Offset(0, 4),
-                      ),
-                    ],
+                    boxShadow: artworkShadows.isEmpty ? null : artworkShadows,
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: widget.artworkBuilder != null
@@ -1385,8 +1390,7 @@ class _CollectionTrackRow extends StatefulWidget {
 
 class _CollectionTrackRowState extends State<_CollectionTrackRow> {
   bool _isHovered = false;
-  late final ShadContextMenuController _contextMenuController =
-      ShadContextMenuController();
+  bool _isContextMenuOpen = false;
   DateTime? _lastTapTime;
 
   void _handleTap() {
@@ -1401,31 +1405,6 @@ class _CollectionTrackRowState extends State<_CollectionTrackRow> {
       _lastTapTime = now;
       widget.onTap();
     }
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _contextMenuController.addListener(_handleContextMenuChanged);
-  }
-
-  void _handleContextMenuChanged() {
-    if (_contextMenuController.isOpen) {
-      LyraContextMenuCoordinator.setActive(_contextMenuController);
-    } else if (LyraContextMenuCoordinator.isActive(_contextMenuController)) {
-      LyraContextMenuCoordinator.hideActive();
-    }
-    if (mounted) {
-      setState(() {});
-    }
-  }
-
-  @override
-  void dispose() {
-    _contextMenuController.removeListener(_handleContextMenuChanged);
-    LyraContextMenuCoordinator.onDisposed(_contextMenuController);
-    _contextMenuController.dispose();
-    super.dispose();
   }
 
   Widget _buildRowCell(TrackColumn col, LyraThemeTokens tokens) {
@@ -1846,12 +1825,14 @@ class _CollectionTrackRowState extends State<_CollectionTrackRow> {
     final isCurrent = widget.isCurrent;
     final index = widget.index;
 
-    final rowContent = ShadContextMenuRegion(
-      controller: _contextMenuController,
-      tapEnabled: false,
+    final rowContent = LyraEntityContextMenu(
       constraints: const BoxConstraints(minWidth: 180),
-      popoverReverseDuration: const Duration(milliseconds: 50),
-      items: [
+      onOpenChanged: (isOpen) {
+        if (mounted && _isContextMenuOpen != isOpen) {
+          setState(() => _isContextMenuOpen = isOpen);
+        }
+      },
+      itemsBuilder: (context) => [
         ShadContextMenuItem(
           leading: const Icon(LucideIcons.play, size: 16.0),
           onPressed: widget.onPlayNow,
@@ -1944,7 +1925,7 @@ class _CollectionTrackRowState extends State<_CollectionTrackRow> {
                   : isCurrent
                   ? tokens.surfaceSecondary
                   : tokens.itemBackground(
-                      isHovered: _isHovered || _contextMenuController.isOpen,
+                      isHovered: _isHovered || _isContextMenuOpen,
                     ),
               border: Border(
                 bottom: BorderSide(

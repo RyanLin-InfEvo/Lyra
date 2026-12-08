@@ -63,16 +63,6 @@ class _TagsViewState extends State<TagsView> {
     super.dispose();
   }
 
-  List<String> get _categories {
-    final categoriesSet = <String>{'all'};
-    for (final tag in widget.tags) {
-      if (tag.category.isNotEmpty) {
-        categoriesSet.add(tag.category.toLowerCase());
-      }
-    }
-    return categoriesSet.toList();
-  }
-
   List<Tag> get _filteredTags {
     final query = _searchController.text.trim().toLowerCase();
     return widget.tags.where((tag) {
@@ -175,42 +165,52 @@ class _TagsViewState extends State<TagsView> {
             ),
 
             // Category Filter Pills
-            if (_categories.length > 2)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: LyraSpacing.xl,
-                  vertical: LyraSpacing.xs,
-                ),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: _categories.map((cat) {
-                      final isSelected = _selectedCategory == cat;
-                      final count = cat == 'all'
-                          ? widget.tags.length
-                          : widget.tags
-                                .where((t) => t.category.toLowerCase() == cat)
-                                .length;
-                      final label = cat == 'all'
-                          ? 'All ($count)'
-                          : '${cat[0].toUpperCase()}${cat.substring(1)} ($count)';
-
-                      return Padding(
-                        padding: const EdgeInsets.only(right: LyraSpacing.xs),
-                        child: LyraButton(
-                          size: LyraButtonSize.sm,
-                          variant: isSelected
-                              ? LyraButtonVariant.secondary
-                              : LyraButtonVariant.ghost,
-                          onPressed: () =>
-                              setState(() => _selectedCategory = cat),
-                          child: Text(label),
-                        ),
-                      );
-                    }).toList(),
+            Builder(
+              builder: (context) {
+                final categoryCounts = <String, int>{'all': widget.tags.length};
+                for (final tag in widget.tags) {
+                  if (tag.category.isNotEmpty) {
+                    final key = tag.category.toLowerCase();
+                    categoryCounts[key] = (categoryCounts[key] ?? 0) + 1;
+                  }
+                }
+                if (categoryCounts.length <= 2) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: LyraSpacing.xl,
+                    vertical: LyraSpacing.xs,
                   ),
-                ),
-              ),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: categoryCounts.entries.map((entry) {
+                        final cat = entry.key;
+                        final count = entry.value;
+                        final isSelected = _selectedCategory == cat;
+                        final label = cat == 'all'
+                            ? 'All ($count)'
+                            : '${cat[0].toUpperCase()}${cat.substring(1)} ($count)';
+
+                        return Padding(
+                          padding: const EdgeInsets.only(right: LyraSpacing.xs),
+                          child: LyraButton(
+                            size: LyraButtonSize.sm,
+                            variant: isSelected
+                                ? LyraButtonVariant.secondary
+                                : LyraButtonVariant.ghost,
+                            onPressed: () =>
+                                setState(() => _selectedCategory = cat),
+                            child: Text(label),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                );
+              },
+            ),
 
             // Main Tag Grid / Empty Filter State
             Expanded(
@@ -447,77 +447,93 @@ class _TagCardState extends State<_TagCard> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
-            child: AnimatedScale(
-              scale: _isHovered ? 1.02 : 1.0,
-              duration: const Duration(milliseconds: 150),
-              child: LyraCard(
-                padding: const EdgeInsets.all(LyraSpacing.lg),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+            child: Builder(
+              builder: (context) {
+                final perf =
+                    LyraDesignSystemScope.maybeOf(context)?.performance ??
+                    const LyraPerformanceConfig.high();
+                final systemDisable =
+                    MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+                final enableHoverScale =
+                    perf.hoverAnimationsEnabled && !systemDisable;
+                return AnimatedScale(
+                  scale: enableHoverScale && _isHovered ? 1.02 : 1.0,
+                  duration: perf.duration(
+                    const Duration(milliseconds: 150),
+                    systemDisableAnimations: systemDisable,
+                  ),
+                  child: LyraCard(
+                    padding: const EdgeInsets.all(LyraSpacing.lg),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          width: 36.0,
-                          height: 36.0,
-                          decoration: BoxDecoration(
-                            color: tokens.secondary,
-                            borderRadius: LyraRadius.mdRadius,
-                          ),
-                          child: Center(
-                            child: Icon(
-                              LucideIcons.tag,
-                              size: 18.0,
-                              color: tokens.primary,
-                            ),
-                          ),
-                        ),
-                        const Spacer(),
-                        LyraBadge.secondary(
-                          child: Text(tag.displayCategory.toUpperCase()),
-                        ),
-                      ],
-                    ),
-                    const Spacer(),
-                    Text(
-                      tag.displayName,
-                      style: LyraTypography.h4(tokens),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: LyraSpacing.xs),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          '${widget.trackCount} ${widget.trackCount == 1 ? 'track' : 'tracks'}',
-                          style: LyraTypography.small(
-                            tokens,
-                          ).copyWith(color: tokens.textMuted),
-                        ),
-                        if (widget.onDelete != null)
-                          MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: widget.onDelete,
-                              child: Padding(
-                                padding: const EdgeInsets.all(4.0),
+                        Row(
+                          children: [
+                            Container(
+                              width: 36.0,
+                              height: 36.0,
+                              decoration: BoxDecoration(
+                                color: tokens.secondary,
+                                borderRadius: LyraRadius.mdRadius,
+                              ),
+                              child: Center(
                                 child: Icon(
-                                  LucideIcons.trash2,
-                                  size: 14.0,
-                                  color: _isHovered
-                                      ? tokens.destructive
-                                      : tokens.textMuted.withValues(alpha: 0.5),
+                                  LucideIcons.tag,
+                                  size: 18.0,
+                                  color: tokens.primary,
                                 ),
                               ),
                             ),
-                          ),
+                            const Spacer(),
+                            LyraBadge.secondary(
+                              child: Text(tag.displayCategory.toUpperCase()),
+                            ),
+                          ],
+                        ),
+                        const Spacer(),
+                        Text(
+                          tag.displayName,
+                          style: LyraTypography.h4(tokens),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: LyraSpacing.xs),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '${widget.trackCount} ${widget.trackCount == 1 ? 'track' : 'tracks'}',
+                              style: LyraTypography.small(
+                                tokens,
+                              ).copyWith(color: tokens.textMuted),
+                            ),
+                            if (widget.onDelete != null)
+                              MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: widget.onDelete,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4.0),
+                                    child: Icon(
+                                      LucideIcons.trash2,
+                                      size: 14.0,
+                                      color: _isHovered
+                                          ? tokens.destructive
+                                          : tokens.textMuted.withValues(
+                                              alpha: 0.5,
+                                            ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ],
                     ),
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             ),
           ),
         ),

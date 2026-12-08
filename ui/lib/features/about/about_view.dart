@@ -68,12 +68,21 @@ class _AboutViewState extends State<AboutView> {
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final isCompact = constraints.maxWidth < 480.0;
+                    final perf =
+                        LyraDesignSystemScope.maybeOf(context)?.performance ??
+                        const LyraPerformanceConfig.high();
+                    final systemDisableAnimations =
+                        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+                    final enableAutoEntrance =
+                        perf.enableAmbientEffects &&
+                        perf.animationsEnabled &&
+                        !systemDisableAnimations;
                     final logo = LyraTooltip(
                       message: 'Try to click me!',
                       child: LyraBrandLogo(
                         key: _logoKey,
                         size: 112.0,
-                        animated: true,
+                        animated: enableAutoEntrance,
                         borderRadius: 22.0,
                         onTap: () => _logoKey.currentState?.replay(),
                       ),

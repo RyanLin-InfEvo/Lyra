@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -102,6 +103,7 @@ class AppShellState extends State<AppShell> {
   late final DatabaseExplorerController _dbController;
   late final BackendSettingsController _backendSettingsController;
   AppTab _currentTab = AppTab.tracks;
+  final Set<AppTab> _visitedTabs = {AppTab.tracks};
   CasTab _selectedCasTab = CasTab.storageOverview;
   late bool _isSidebarCollapsed;
   late final ValueNotifier<double> _sidebarWidthNotifier;
@@ -1391,10 +1393,21 @@ class AppShellState extends State<AppShell> {
 
   void _onNowPlayingSlideEnd() {
     if (!_isNowPlayingExpandedNotifier.value && _isNowPlayingVisible) {
-      if (mounted) {
-        setState(() {
-          _isNowPlayingVisible = false;
-        });
+      void hide() {
+        if (mounted &&
+            !_isNowPlayingExpandedNotifier.value &&
+            _isNowPlayingVisible) {
+          setState(() {
+            _isNowPlayingVisible = false;
+          });
+        }
+      }
+
+      if (SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => hide());
+      } else {
+        hide();
       }
     }
   }
@@ -2461,9 +2474,20 @@ class AppShellState extends State<AppShell> {
 
   void _onInspectorAnimationEnd() {
     if (!_isInspectorOpen && _isInspectorVisible) {
-      setState(() {
-        _isInspectorVisible = false;
-      });
+      void hide() {
+        if (mounted && !_isInspectorOpen && _isInspectorVisible) {
+          setState(() {
+            _isInspectorVisible = false;
+          });
+        }
+      }
+
+      if (SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => hide());
+      } else {
+        hide();
+      }
     }
   }
 
@@ -2492,13 +2516,33 @@ class AppShellState extends State<AppShell> {
       return const Center(child: LyraSpinner(size: 24.0));
     }
 
-    final filterContext = _buildTrackFilterContext();
-    final filterQuerySummary = _trackFilterQuery.formatSummaryLabel(
-      filterContext,
-    );
+    _visitedTabs.add(_currentTab);
+    final activeIndex = AppTab.values.indexOf(_currentTab);
 
-    switch (_currentTab) {
+    return IndexedStack(
+      index: activeIndex,
+      children: [
+        for (final tab in AppTab.values)
+          _visitedTabs.contains(tab)
+              ? ExcludeFocus(
+                  excluding: tab != _currentTab,
+                  child: TickerMode(
+                    enabled: tab == _currentTab,
+                    child: _buildTabContent(tab),
+                  ),
+                )
+              : const SizedBox.shrink(),
+      ],
+    );
+  }
+
+  Widget _buildTabContent(AppTab tab) {
+    switch (tab) {
       case AppTab.tracks:
+        final filterContext = _buildTrackFilterContext();
+        final filterQuerySummary = _trackFilterQuery.formatSummaryLabel(
+          filterContext,
+        );
         final effectiveTracks = _applyTracksFiltering(_tracks, filterContext);
         final effectiveFilterLabel =
             _activeTrackFilter?.label ??
@@ -3223,7 +3267,11 @@ class AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = LyraDesignSystemScope.of(context).tokens;
+    final scope = LyraDesignSystemScope.of(context);
+    final tokens = scope.tokens;
+    final perf = scope.performance;
+    final systemDisableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
     return Focus(
       autofocus: true,
@@ -3442,8 +3490,12 @@ class AppShellState extends State<AppShell> {
                                                       duration:
                                                           _isInspectorResizing
                                                           ? Duration.zero
-                                                          : LyraAnimation
-                                                                .normal,
+                                                          : perf.duration(
+                                                              LyraAnimation
+                                                                  .normal,
+                                                              systemDisableAnimations:
+                                                                  systemDisableAnimations,
+                                                            ),
                                                       curve:
                                                           Curves.easeInOutCubic,
                                                       width:
@@ -3617,8 +3669,11 @@ class AppShellState extends State<AppShell> {
                                                             0.0,
                                                             1.0,
                                                           ),
-                                                    duration: widget
-                                                        .nowPlayingDuration,
+                                                    duration: perf.duration(
+                                                      widget.nowPlayingDuration,
+                                                      systemDisableAnimations:
+                                                          systemDisableAnimations,
+                                                    ),
                                                     curve:
                                                         widget.nowPlayingCurve,
                                                     onEnd:

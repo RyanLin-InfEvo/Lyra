@@ -40,6 +40,17 @@ class SongArtworkCard extends StatelessWidget {
     return RepaintBoundary(
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final perf =
+              LyraDesignSystemScope.maybeOf(context)?.performance ??
+              const LyraPerformanceConfig.high();
+          final cardShadows = perf.shadows(const [
+            BoxShadow(
+              color: Color(0x33000000),
+              blurRadius: 24.0,
+              offset: Offset(0, 10.0),
+              spreadRadius: -2.0,
+            ),
+          ]);
           final artSize =
               min(constraints.maxWidth, constraints.maxHeight) * 0.8;
 
@@ -49,14 +60,7 @@ class SongArtworkCard extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: LyraRadius.xlRadius,
               border: Border.all(color: tokens.border, width: 1.0),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x33000000),
-                  blurRadius: 24.0,
-                  offset: Offset(0, 10.0),
-                  spreadRadius: -2.0,
-                ),
-              ],
+              boxShadow: cardShadows.isEmpty ? null : cardShadows,
             ),
             child: ClipRRect(
               borderRadius: LyraRadius.xlRadius,

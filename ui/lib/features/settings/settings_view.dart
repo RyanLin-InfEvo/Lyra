@@ -105,6 +105,7 @@ const List<AccentColorOption> kAccentColorOptions = [
 /// Sub-navigation section identifiers.
 enum SettingsNavSection {
   appearance,
+  performance,
   views,
   waveform,
   interaction,
@@ -126,7 +127,7 @@ class SettingsView extends StatefulWidget {
 }
 
 class _SettingsViewState extends State<SettingsView>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   SettingsNavSection _currentSection = SettingsNavSection.appearance;
   WaveformTarget _selectedTarget = WaveformTarget.nowPlaying;
   ViewSettingsTarget _selectedViewTarget = ViewSettingsTarget.tracks;
@@ -160,8 +161,17 @@ class _SettingsViewState extends State<SettingsView>
   late bool _toastShowProgressBar;
   late int _toastDurationSeconds;
   late ImportCoverPreviewMode _importCoverPreviewMode;
+  late UiPerformancePreset _uiPerformancePreset;
+  late double _uiAnimationScale;
+  late UiShadowQuality _uiShadowQuality;
+  late UiBlurQuality _uiBlurQuality;
+  late bool _uiEnableTranslucency;
+  late bool _uiEnableAmbientEffects;
+  late bool _uiHighResCoverCache;
   int _previewCount = 0;
   bool _isDragging = false;
+  bool _isDraggingPerformanceSlider = false;
+  bool _isDraggingAnimationScaleSlider = false;
   bool _showDebugDestructiveBanner = false;
   bool _showDebugWarningBanner = false;
   bool _showDebugInfoBanner = false;
@@ -177,10 +187,15 @@ class _SettingsViewState extends State<SettingsView>
   late final TextEditingController _densityController;
   late final FocusNode _densityFocusNode;
   late final ShadSliderController _sliderController;
+  late final ShadSliderController _performanceSliderController;
+  late final ShadSliderController _animationScaleSliderController;
   late final ShadPopoverController _colorPopoverController;
   AnimationController? _sliderAnimController;
   CurvedAnimation? _sliderCurvedAnimation;
   Animation<double>? _sliderAnimation;
+  late final AnimationController _perfSliderAnimController;
+  late final CurvedAnimation _perfSliderCurvedAnimation;
+  Animation<double>? _perfSliderAnimation;
 
   @override
   void initState() {
@@ -191,6 +206,18 @@ class _SettingsViewState extends State<SettingsView>
     _sliderController = ShadSliderController(
       initialValue: _pointsToPercent(140, WaveformTarget.nowPlaying).toDouble(),
     );
+    _performanceSliderController = ShadSliderController(
+      initialValue:
+          (widget.preferencesService?.uiPerformancePreset ??
+                  UiPerformancePreset.high)
+              .sliderIndex
+              .toDouble(),
+    );
+    _animationScaleSliderController = ShadSliderController(
+      initialValue: normalizeAnimationScale(
+        widget.preferencesService?.uiAnimationScale ?? 1.0,
+      ),
+    );
     _colorPopoverController = ShadPopoverController();
     _sliderAnimController = AnimationController(
       vsync: this,
@@ -200,6 +227,15 @@ class _SettingsViewState extends State<SettingsView>
       parent: _sliderAnimController!,
       curve: Curves.easeOutCubic,
     );
+    _perfSliderAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 180),
+    );
+    _perfSliderCurvedAnimation = CurvedAnimation(
+      parent: _perfSliderAnimController,
+      curve: Curves.easeOutCubic,
+    );
+    _perfSliderAnimController.addListener(_onPerfSliderAnimTick);
     _initPreferences();
     widget.preferencesService?.addListener(_onPreferencesChanged);
   }
@@ -229,6 +265,22 @@ class _SettingsViewState extends State<SettingsView>
     _toastDurationSeconds = prefs?.toastDurationSeconds ?? 10;
     _importCoverPreviewMode =
         prefs?.importCoverPreviewMode ?? ImportCoverPreviewMode.text;
+    _uiPerformancePreset =
+        prefs?.uiPerformancePreset ?? UiPerformancePreset.high;
+    _uiAnimationScale = normalizeAnimationScale(prefs?.uiAnimationScale ?? 1.0);
+    _uiShadowQuality = prefs?.uiShadowQuality ?? UiShadowQuality.full;
+    _uiBlurQuality = prefs?.uiBlurQuality ?? UiBlurQuality.high;
+    _uiEnableTranslucency = prefs?.uiEnableTranslucency ?? true;
+    _uiEnableAmbientEffects = prefs?.uiEnableAmbientEffects ?? true;
+    _uiHighResCoverCache = prefs?.uiHighResCoverCache ?? true;
+    if (_performanceSliderController.value !=
+        _uiPerformancePreset.sliderIndex.toDouble()) {
+      _performanceSliderController.value = _uiPerformancePreset.sliderIndex
+          .toDouble();
+    }
+    if (_animationScaleSliderController.value != _uiAnimationScale) {
+      _animationScaleSliderController.value = _uiAnimationScale;
+    }
 
     final colByName = {for (final col in TrackColumn.values) col.name: col};
     List<TrackColumn>? parseOrder(List<String>? names) =>
@@ -297,6 +349,13 @@ class _SettingsViewState extends State<SettingsView>
     final newToastShowProgressBar = prefs.toastShowProgressBar;
     final newToastDurationSeconds = prefs.toastDurationSeconds;
     final newImportCoverPreviewMode = prefs.importCoverPreviewMode;
+    final newUiPerfPreset = prefs.uiPerformancePreset;
+    final newUiAnimScale = prefs.uiAnimationScale;
+    final newUiShadowQuality = prefs.uiShadowQuality;
+    final newUiBlurQuality = prefs.uiBlurQuality;
+    final newUiTranslucency = prefs.uiEnableTranslucency;
+    final newUiAmbient = prefs.uiEnableAmbientEffects;
+    final newUiHighResCover = prefs.uiHighResCoverCache;
 
     final colByName = {for (final col in TrackColumn.values) col.name: col};
     List<TrackColumn>? parseOrder(List<String>? names) =>
@@ -348,6 +407,13 @@ class _SettingsViewState extends State<SettingsView>
         _toastShowProgressBar != newToastShowProgressBar ||
         _toastDurationSeconds != newToastDurationSeconds ||
         _importCoverPreviewMode != newImportCoverPreviewMode ||
+        _uiPerformancePreset != newUiPerfPreset ||
+        _uiAnimationScale != newUiAnimScale ||
+        _uiShadowQuality != newUiShadowQuality ||
+        _uiBlurQuality != newUiBlurQuality ||
+        _uiEnableTranslucency != newUiTranslucency ||
+        _uiEnableAmbientEffects != newUiAmbient ||
+        _uiHighResCoverCache != newUiHighResCover ||
         _trackViewMode != newTrackViewMode ||
         _playlistViewMode != newPlaylistViewMode ||
         _upNextViewMode != newUpNextViewMode ||
@@ -377,6 +443,25 @@ class _SettingsViewState extends State<SettingsView>
         _toastShowProgressBar = newToastShowProgressBar;
         _toastDurationSeconds = newToastDurationSeconds;
         _importCoverPreviewMode = newImportCoverPreviewMode;
+        if (!_isDraggingPerformanceSlider) {
+          _uiPerformancePreset = newUiPerfPreset;
+          _uiShadowQuality = newUiShadowQuality;
+          _uiBlurQuality = newUiBlurQuality;
+          _uiEnableTranslucency = newUiTranslucency;
+          _uiEnableAmbientEffects = newUiAmbient;
+          _uiHighResCoverCache = newUiHighResCover;
+          if (_performanceSliderController.value !=
+              newUiPerfPreset.sliderIndex.toDouble()) {
+            _performanceSliderController.value = newUiPerfPreset.sliderIndex
+                .toDouble();
+          }
+        }
+        if (!_isDraggingPerformanceSlider && !_isDraggingAnimationScaleSlider) {
+          _uiAnimationScale = newUiAnimScale;
+          if (_animationScaleSliderController.value != newUiAnimScale) {
+            _animationScaleSliderController.value = newUiAnimScale;
+          }
+        }
         _trackViewMode = newTrackViewMode;
         _playlistViewMode = newPlaylistViewMode;
         _upNextViewMode = newUpNextViewMode;
@@ -423,6 +508,11 @@ class _SettingsViewState extends State<SettingsView>
     _densityFocusNode.dispose();
     _densityController.dispose();
     _sliderController.dispose();
+    _performanceSliderController.dispose();
+    _animationScaleSliderController.dispose();
+    _perfSliderAnimController.removeListener(_onPerfSliderAnimTick);
+    _perfSliderCurvedAnimation.dispose();
+    _perfSliderAnimController.dispose();
     _sliderAnimController?.removeListener(_onSliderAnimTick);
     _sliderCurvedAnimation?.dispose();
     _sliderAnimController?.dispose();
@@ -577,6 +667,12 @@ class _SettingsViewState extends State<SettingsView>
           builder: (context) => _buildAppearanceSection(context, tokens, scope),
         ),
         LyraSettingsSection<SettingsNavSection>(
+          id: SettingsNavSection.performance,
+          label: 'Performance',
+          icon: LucideIcons.gauge,
+          builder: (context) => _buildPerformanceSection(context, tokens),
+        ),
+        LyraSettingsSection<SettingsNavSection>(
           id: SettingsNavSection.views,
           label: 'Views & Layout',
           icon: LucideIcons.layoutList,
@@ -606,6 +702,621 @@ class _SettingsViewState extends State<SettingsView>
           icon: LucideIcons.terminal,
           builder: (context) => _buildDebugSection(context, tokens),
         ),
+      ],
+    );
+  }
+
+  void _onPerfSliderAnimTick() {
+    final anim = _perfSliderAnimation;
+    if (mounted && anim != null) {
+      _performanceSliderController.value = anim.value;
+    }
+  }
+
+  void _animatePerformanceSliderTo(double targetValue) {
+    final currentValue = _performanceSliderController.value;
+    if ((currentValue - targetValue).abs() < 0.001) {
+      _performanceSliderController.value = targetValue;
+      return;
+    }
+    final perf =
+        LyraDesignSystemScope.maybeOf(context)?.performance ??
+        const LyraPerformanceConfig.high();
+    final systemDisable = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final duration = perf.duration(
+      const Duration(milliseconds: 180),
+      systemDisableAnimations: systemDisable,
+    );
+    if (duration == Duration.zero) {
+      _perfSliderAnimController.stop();
+      _performanceSliderController.value = targetValue;
+      return;
+    }
+    _perfSliderAnimController.duration = duration;
+    _perfSliderAnimation = Tween<double>(
+      begin: currentValue,
+      end: targetValue,
+    ).animate(_perfSliderCurvedAnimation);
+    _perfSliderAnimController.forward(from: 0.0);
+  }
+
+  void _applyPerformancePreset(
+    UiPerformancePreset preset, {
+    bool persist = true,
+    bool animateSlider = true,
+  }) {
+    setState(() {
+      _uiPerformancePreset = preset;
+      if (preset != UiPerformancePreset.custom) {
+        final cfg = LyraPerformanceConfig.fromPreset(preset);
+        _uiAnimationScale = cfg.animationScale;
+        _uiShadowQuality = cfg.shadowQuality;
+        _uiBlurQuality = cfg.blurQuality;
+        _uiEnableTranslucency = cfg.enableTranslucency;
+        _uiEnableAmbientEffects = cfg.enableAmbientEffects;
+        _uiHighResCoverCache = cfg.highResCoverCache;
+        if (_animationScaleSliderController.value != cfg.animationScale) {
+          _animationScaleSliderController.value = cfg.animationScale;
+        }
+      }
+    });
+    final target = preset.sliderIndex.toDouble();
+    if (animateSlider) {
+      _animatePerformanceSliderTo(target);
+    } else if (_performanceSliderController.value != target) {
+      _perfSliderAnimController.stop();
+      _performanceSliderController.value = target;
+    }
+    if (persist) {
+      widget.preferencesService?.setUiPerformancePreset(preset);
+    }
+  }
+
+  void _updateIndividualPerformance({
+    double? animationScale,
+    UiShadowQuality? shadowQuality,
+    UiBlurQuality? blurQuality,
+    bool? enableTranslucency,
+    bool? enableAmbientEffects,
+    bool? highResCoverCache,
+    bool persist = true,
+  }) {
+    final normalizedScale = animationScale != null
+        ? normalizeAnimationScale(animationScale)
+        : null;
+    setState(() {
+      if (normalizedScale != null) {
+        _uiAnimationScale = normalizedScale;
+        if (_animationScaleSliderController.value != normalizedScale) {
+          _animationScaleSliderController.value = normalizedScale;
+        }
+      }
+      if (shadowQuality != null) _uiShadowQuality = shadowQuality;
+      if (blurQuality != null) _uiBlurQuality = blurQuality;
+      if (enableTranslucency != null) {
+        _uiEnableTranslucency = enableTranslucency;
+      }
+      if (enableAmbientEffects != null) {
+        _uiEnableAmbientEffects = enableAmbientEffects;
+      }
+      if (highResCoverCache != null) _uiHighResCoverCache = highResCoverCache;
+      _uiPerformancePreset = UiPerformancePreset.custom;
+    });
+    _animatePerformanceSliderTo(
+      UiPerformancePreset.custom.sliderIndex.toDouble(),
+    );
+    if (!persist) return;
+    if (normalizedScale != null) {
+      widget.preferencesService?.setUiAnimationScale(normalizedScale);
+    }
+    if (shadowQuality != null) {
+      widget.preferencesService?.setUiShadowQuality(shadowQuality);
+    }
+    if (blurQuality != null) {
+      widget.preferencesService?.setUiBlurQuality(blurQuality);
+    }
+    if (enableTranslucency != null) {
+      widget.preferencesService?.setUiEnableTranslucency(enableTranslucency);
+    }
+    if (enableAmbientEffects != null) {
+      widget.preferencesService?.setUiEnableAmbientEffects(
+        enableAmbientEffects,
+      );
+    }
+    if (highResCoverCache != null) {
+      widget.preferencesService?.setUiHighResCoverCache(highResCoverCache);
+    }
+  }
+
+  String _performancePresetSummary(UiPerformancePreset preset) {
+    switch (preset) {
+      case UiPerformancePreset.low:
+        return 'Disables transitions, shadows, translucency, blur, and ambient effects to minimize CPU/GPU usage.';
+      case UiPerformancePreset.balanced:
+        return 'Uses 0.5x faster transitions with light shadows and subtle blur while disabling ambient effects.';
+      case UiPerformancePreset.high:
+        return 'Enables standard 1.0x animations, full shadows, frosted backdrop blur, and HiDPI cover decoding.';
+      case UiPerformancePreset.custom:
+        return 'Custom visual effects profile configured individually below.';
+    }
+  }
+
+  Widget _buildPerformanceSection(
+    BuildContext context,
+    LyraThemeTokens tokens,
+  ) {
+    final systemDisableAnimations = MediaQuery.disableAnimationsOf(context);
+    const presets = UiPerformancePreset.values;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Top Prominent Performance Level Slider Card
+        LyraCard(
+          padding: const EdgeInsets.all(LyraSpacing.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(LucideIcons.gauge, size: 20.0, color: tokens.primary),
+                  const SizedBox(width: LyraSpacing.sm),
+                  Text('Performance', style: LyraTypography.h3(tokens)),
+                  const Spacer(),
+                  Container(
+                    key: const ValueKey('performance_active_preset_label'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: LyraSpacing.sm,
+                      vertical: 4.0,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.secondary,
+                      borderRadius: BorderRadius.circular(LyraRadius.sm),
+                      border: Border.all(color: tokens.border),
+                    ),
+                    child: Text(
+                      _uiPerformancePreset.label,
+                      style: LyraTypography.small(tokens).copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: tokens.text,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: LyraSpacing.md),
+              Text(
+                _performancePresetSummary(_uiPerformancePreset),
+                style: LyraTypography.muted(tokens),
+              ),
+              const SizedBox(height: LyraSpacing.lg),
+              // Horizontal 10px inset aligns the slider thumb's outer edges flush
+              // with the text/container left and right boundaries.
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10.0),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ShadSlider(
+                    key: const ValueKey('performance_preset_slider'),
+                    controller: _performanceSliderController,
+                    min: 0.0,
+                    max: (presets.length - 1).toDouble(),
+                    onChangeStart: (_) {
+                      _isDraggingPerformanceSlider = true;
+                      _perfSliderAnimController.stop();
+                    },
+                    onChanged: (value) {
+                      final next = UiPerformancePreset.fromSliderIndex(
+                        value.round(),
+                      );
+                      if (next != _uiPerformancePreset) {
+                        _applyPerformancePreset(
+                          next,
+                          persist: !_isDraggingPerformanceSlider,
+                          animateSlider: false,
+                        );
+                      }
+                    },
+                    onChangeEnd: (value) {
+                      _isDraggingPerformanceSlider = false;
+                      final next = UiPerformancePreset.fromSliderIndex(
+                        value.round(),
+                      );
+                      _applyPerformancePreset(
+                        next,
+                        persist: true,
+                        animateSlider: true,
+                      );
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: LyraSpacing.sm),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  for (final preset in presets)
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _applyPerformancePreset(
+                        preset,
+                        persist: true,
+                        animateSlider: true,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4.0),
+                        child: Text(
+                          preset.label,
+                          key: ValueKey(
+                            'performance_preset_step_${preset.name}',
+                          ),
+                          style: LyraTypography.small(tokens).copyWith(
+                            fontWeight: _uiPerformancePreset == preset
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                            color: _uiPerformancePreset == preset
+                                ? tokens.text
+                                : tokens.textMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: LyraSpacing.lg),
+
+        // Individual Visual & Performance Controls
+        LyraCard(
+          padding: const EdgeInsets.all(LyraSpacing.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Visual Effects & Rendering',
+                style: LyraTypography.h4(tokens),
+              ),
+              const SizedBox(height: LyraSpacing.md),
+
+              // 1. Animation Scale Slider (0.0 Off -> 1.0 Standard -> 2.0 Slower)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Animation Scale',
+                              style: LyraTypography.p(
+                                tokens,
+                              ).copyWith(fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 2.0),
+                            Text(
+                              systemDisableAnimations
+                                  ? 'System Reduce Motion is active; transitions are automatically minimized.'
+                                  : '0.0 disables animations, 1.0 is standard speed, 2.0 slows transitions down.',
+                              style: LyraTypography.muted(tokens),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: LyraSpacing.md),
+                      Container(
+                        key: const ValueKey(
+                          'performance_animation_scale_value',
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: LyraSpacing.sm,
+                          vertical: 4.0,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.secondary,
+                          borderRadius: BorderRadius.circular(LyraRadius.sm),
+                          border: Border.all(color: tokens.border),
+                        ),
+                        child: Text(
+                          '${_uiAnimationScale.toStringAsFixed(1)}x',
+                          style: LyraTypography.small(tokens).copyWith(
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: LyraSpacing.md),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10.0),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: ShadSlider(
+                        key: const ValueKey(
+                          'performance_animation_scale_slider',
+                        ),
+                        controller: _animationScaleSliderController,
+                        min: 0.0,
+                        max: 2.0,
+                        divisions: 20,
+                        onChangeStart: (_) {
+                          _isDraggingAnimationScaleSlider = true;
+                        },
+                        onChanged: (value) {
+                          final nextScale = normalizeAnimationScale(value);
+                          if (nextScale != _uiAnimationScale) {
+                            _updateIndividualPerformance(
+                              animationScale: nextScale,
+                              persist: !_isDraggingAnimationScaleSlider,
+                            );
+                          }
+                        },
+                        onChangeEnd: (value) {
+                          _isDraggingAnimationScaleSlider = false;
+                          final nextScale = normalizeAnimationScale(value);
+                          _updateIndividualPerformance(
+                            animationScale: nextScale,
+                            persist: true,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4.0),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () =>
+                            _updateIndividualPerformance(animationScale: 0.0),
+                        child: Text(
+                          '0.0 Off',
+                          key: const ValueKey('performance_animation_scale_0'),
+                          style: LyraTypography.small(tokens).copyWith(
+                            color: _uiAnimationScale == 0.0
+                                ? tokens.text
+                                : tokens.textMuted,
+                            fontWeight: _uiAnimationScale == 0.0
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () =>
+                            _updateIndividualPerformance(animationScale: 1.0),
+                        child: Text(
+                          '1.0 Standard',
+                          key: const ValueKey('performance_animation_scale_1'),
+                          style: LyraTypography.small(tokens).copyWith(
+                            color: _uiAnimationScale == 1.0
+                                ? tokens.text
+                                : tokens.textMuted,
+                            fontWeight: _uiAnimationScale == 1.0
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () =>
+                            _updateIndividualPerformance(animationScale: 2.0),
+                        child: Text(
+                          '2.0 Slow',
+                          key: const ValueKey('performance_animation_scale_2'),
+                          style: LyraTypography.small(tokens).copyWith(
+                            color: _uiAnimationScale == 2.0
+                                ? tokens.text
+                                : tokens.textMuted,
+                            fontWeight: _uiAnimationScale == 2.0
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: LyraSpacing.md),
+                child: Container(height: 1.0, color: tokens.border),
+              ),
+
+              // 2. Shadows Quality (3-level: Off / Light / Full)
+              _buildPerformanceSegmentedRow<UiShadowQuality>(
+                tokens: tokens,
+                title: 'Shadows',
+                description:
+                    'Controls elevation shadows on cards, menus, and floating panels (Off, Light, or Full).',
+                values: UiShadowQuality.values,
+                selected: _uiShadowQuality,
+                labelOf: (v) => v.label,
+                keyOf: (v) => ValueKey('performance_shadow_quality_${v.name}'),
+                onSelected: (v) =>
+                    _updateIndividualPerformance(shadowQuality: v),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: LyraSpacing.md),
+                child: Container(height: 1.0, color: tokens.border),
+              ),
+
+              // 3. Backdrop Blur Quality (3-level: Off / Light / High)
+              _buildPerformanceSegmentedRow<UiBlurQuality>(
+                tokens: tokens,
+                title: 'Backdrop Blur',
+                description:
+                    'Controls frosted glass background blur behind translucent context menus and overlays.',
+                values: UiBlurQuality.values,
+                selected: _uiBlurQuality,
+                labelOf: (v) => v.label,
+                keyOf: (v) => ValueKey('performance_blur_quality_${v.name}'),
+                onSelected: (v) => _updateIndividualPerformance(blurQuality: v),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: LyraSpacing.md),
+                child: Container(height: 1.0, color: tokens.border),
+              ),
+
+              // 4. Translucency
+              _buildPerformanceToggleRow(
+                tokens: tokens,
+                switchKey: const ValueKey('performance_toggle_translucency'),
+                title: 'Translucency',
+                description:
+                    'Use semi-transparent backgrounds for context menus and overlays instead of solid surfaces.',
+                value: _uiEnableTranslucency,
+                onChanged: (v) =>
+                    _updateIndividualPerformance(enableTranslucency: v),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: LyraSpacing.md),
+                child: Container(height: 1.0, color: tokens.border),
+              ),
+
+              // 5. Ambient & Hover Effects
+              _buildPerformanceToggleRow(
+                tokens: tokens,
+                switchKey: const ValueKey('performance_toggle_ambient'),
+                title: 'Ambient & Hover Effects',
+                description:
+                    'Enable card hover scaling, waveform pulse animations, and About logo entrance motion.',
+                value: _uiEnableAmbientEffects,
+                onChanged: (v) =>
+                    _updateIndividualPerformance(enableAmbientEffects: v),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: LyraSpacing.md),
+                child: Container(height: 1.0, color: tokens.border),
+              ),
+
+              // 6. High-Resolution Cover Cache
+              _buildPerformanceToggleRow(
+                tokens: tokens,
+                switchKey: const ValueKey('performance_toggle_high_res_cover'),
+                title: 'High-Resolution Cover Cache',
+                description:
+                    'Decode cover thumbnails at HiDPI scale. Disable on lower-memory devices to decode at 1x.',
+                value: _uiHighResCoverCache,
+                onChanged: (v) =>
+                    _updateIndividualPerformance(highResCoverCache: v),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPerformanceSegmentedRow<T>({
+    required LyraThemeTokens tokens,
+    required String title,
+    required String description,
+    required List<T> values,
+    required T selected,
+    required String Function(T) labelOf,
+    required Key Function(T) keyOf,
+    required ValueChanged<T> onSelected,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final labelBlock = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: LyraTypography.p(
+                tokens,
+              ).copyWith(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 2.0),
+            Text(description, style: LyraTypography.muted(tokens)),
+          ],
+        );
+        final segmentedControl = DecoratedBox(
+          decoration: BoxDecoration(
+            color: tokens.background,
+            borderRadius: BorderRadius.circular(LyraRadius.md),
+            border: Border.all(color: tokens.border),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(3.0),
+            child: Wrap(
+              spacing: 2.0,
+              runSpacing: 2.0,
+              children: [
+                for (final item in values)
+                  LyraButton(
+                    key: keyOf(item),
+                    size: LyraButtonSize.sm,
+                    variant: selected == item
+                        ? LyraButtonVariant.secondary
+                        : LyraButtonVariant.ghost,
+                    onPressed: () => onSelected(item),
+                    child: Text(labelOf(item)),
+                  ),
+              ],
+            ),
+          ),
+        );
+
+        if (constraints.maxWidth < 520.0) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              labelBlock,
+              const SizedBox(height: LyraSpacing.sm),
+              segmentedControl,
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(child: labelBlock),
+            const SizedBox(width: LyraSpacing.md),
+            segmentedControl,
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildPerformanceToggleRow({
+    required LyraThemeTokens tokens,
+    required Key switchKey,
+    required String title,
+    required String description,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: LyraTypography.p(
+                  tokens,
+                ).copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 2.0),
+              Text(description, style: LyraTypography.muted(tokens)),
+            ],
+          ),
+        ),
+        const SizedBox(width: LyraSpacing.md),
+        LyraSwitch(key: switchKey, value: value, onChanged: onChanged),
       ],
     );
   }

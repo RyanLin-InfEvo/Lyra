@@ -407,8 +407,11 @@ class _CasStorageTabState extends State<CasStorageTab> {
 
         // Blobs List
         Expanded(
-          child: controller.filteredCasObjects.isEmpty
-              ? Center(
+          child: Builder(
+            builder: (context) {
+              final filteredObjects = controller.filteredCasObjects;
+              if (filteredObjects.isEmpty) {
+                return Center(
                   child: Padding(
                     padding: const EdgeInsets.all(LyraSpacing.xl),
                     child: Column(
@@ -436,22 +439,25 @@ class _CasStorageTabState extends State<CasStorageTab> {
                       ],
                     ),
                   ),
-                )
-              : ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.symmetric(vertical: LyraSpacing.xs),
-                  itemCount: controller.filteredCasObjects.length,
-                  itemExtent: 60.0 * textScale,
-                  itemBuilder: (context, index) {
-                    final obj = controller.filteredCasObjects[index];
-                    return _CasBlobRow(
-                      obj: obj,
-                      tokens: tokens,
-                      visibleColumns: _visibleColumns,
-                      onInspectAsset: widget.onInspectAsset,
-                    );
-                  },
-                ),
+                );
+              }
+              return ListView.builder(
+                controller: _scrollController,
+                padding: const EdgeInsets.symmetric(vertical: LyraSpacing.xs),
+                itemCount: filteredObjects.length,
+                itemExtent: 60.0 * textScale,
+                itemBuilder: (context, index) {
+                  final obj = filteredObjects[index];
+                  return _CasBlobRow(
+                    obj: obj,
+                    tokens: tokens,
+                    visibleColumns: _visibleColumns,
+                    onInspectAsset: widget.onInspectAsset,
+                  );
+                },
+              );
+            },
+          ),
         ),
       ],
     );

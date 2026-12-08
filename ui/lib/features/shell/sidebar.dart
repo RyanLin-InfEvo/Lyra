@@ -3,6 +3,7 @@
 
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -125,6 +126,7 @@ class _LyraSidebarState extends State<LyraSidebar>
 
   Map<String, List<Tag>> _cachedGroupedTags = const {};
   List<String> _cachedSortedGroupKeys = const [];
+  List<Tag> _lastTagsSnapshot = const [];
 
   @override
   void initState() {
@@ -149,13 +151,25 @@ class _LyraSidebarState extends State<LyraSidebar>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _disableAnimations = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final systemDisable = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final perf =
+        LyraDesignSystemScope.maybeOf(context)?.performance ??
+        const LyraPerformanceConfig.high();
+    final nextDuration = perf.duration(
+      const Duration(milliseconds: 200),
+      systemDisableAnimations: systemDisable,
+    );
+    _disableAnimations = nextDuration == Duration.zero;
+    if (!_disableAnimations && _expandController.duration != nextDuration) {
+      _expandController.duration = nextDuration;
+    }
     if (_disableAnimations && _expandController.isAnimating) {
       _expandController.value = widget.isCollapsed ? 0.0 : 1.0;
     }
   }
 
   void _recomputeTagGroups() {
+    _lastTagsSnapshot = List<Tag>.of(widget.tags);
     if (widget.tags.isEmpty) {
       _cachedGroupedTags = const {};
       _cachedSortedGroupKeys = const [];
@@ -180,7 +194,9 @@ class _LyraSidebarState extends State<LyraSidebar>
   @override
   void didUpdateWidget(covariant LyraSidebar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _recomputeTagGroups();
+    if (!listEquals(_lastTagsSnapshot, widget.tags)) {
+      _recomputeTagGroups();
+    }
     if (_isDragging && (widget.isCollapsed || widget.onResizeDelta == null)) {
       _isDragging = false;
       final onResizeEnd = widget.onResizeEnd;

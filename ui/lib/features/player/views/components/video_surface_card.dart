@@ -88,14 +88,19 @@ class VideoSurfaceCard extends StatelessWidget {
                           : const Color(0xFF0F0F12),
                       borderRadius: LyraRadius.xlRadius,
                       border: Border.all(color: tokens.border, width: 1.0),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x40000000),
-                          blurRadius: 24.0,
-                          offset: Offset(0, 10.0),
-                          spreadRadius: -2.0,
-                        ),
-                      ],
+                      boxShadow:
+                          (LyraDesignSystemScope.maybeOf(
+                                    context,
+                                  )?.performance ??
+                                  const LyraPerformanceConfig.high())
+                              .shadows(const [
+                                BoxShadow(
+                                  color: Color(0x40000000),
+                                  blurRadius: 24.0,
+                                  offset: Offset(0, 10.0),
+                                  spreadRadius: -2.0,
+                                ),
+                              ]),
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: customVideoPlayer != null

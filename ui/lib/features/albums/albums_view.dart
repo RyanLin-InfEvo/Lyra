@@ -98,6 +98,11 @@ class _AlbumsViewState extends State<AlbumsView> {
     if (event is! KeyDownEvent) {
       return false;
     }
+    if (!mounted ||
+        !TickerMode.valuesOf(context).enabled ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return false;
+    }
 
     final isEditingText =
         FocusManager.instance.primaryFocus?.context
@@ -530,137 +535,160 @@ class _AlbumCardState extends State<_AlbumCard> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
-            child: AnimatedScale(
-              scale: _isHovered ? 1.02 : 1.0,
-              duration: const Duration(milliseconds: 150),
-              child: LyraCard(
-                padding: const EdgeInsets.all(LyraSpacing.md),
-                border: isSelected
-                    ? Border.all(color: tokens.primary, width: 2.0)
-                    : null,
-                backgroundColor: isSelected
-                    ? tokens.primary.withValues(alpha: 0.12)
-                    : null,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Album Art Placeholder
-                    Expanded(
-                      child: Container(
-                        width: double.infinity,
-                        decoration: BoxDecoration(
-                          color: album.coverColor,
-                          borderRadius: LyraRadius.mdRadius,
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x33000000),
-                              blurRadius: 8.0,
-                              offset: Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            LyraCoverImage(
-                              entityKey: album.id.isNotEmpty
-                                  ? 'album:${album.id}'
-                                  : null,
-                              loader:
-                                  widget.musicService != null &&
-                                      album.id.isNotEmpty
-                                  ? () => widget.musicService!.getAlbumCover(
-                                      album.id,
-                                    )
-                                  : null,
-                              borderRadius: LyraRadius.mdRadius,
-                              fallback: const Center(
-                                child: Icon(
-                                  LucideIcons.disc,
-                                  size: 48.0,
-                                  color: Color(0x66FFFFFF),
+            child: Builder(
+              builder: (context) {
+                final perf =
+                    LyraDesignSystemScope.maybeOf(context)?.performance ??
+                    const LyraPerformanceConfig.high();
+                final systemDisableAnimations =
+                    MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+                final enableHoverScale =
+                    perf.hoverAnimationsEnabled && !systemDisableAnimations;
+                final coverShadows = perf.shadows(const [
+                  BoxShadow(
+                    color: Color(0x33000000),
+                    blurRadius: 8.0,
+                    offset: Offset(0, 4),
+                  ),
+                ]);
+
+                final card = LyraCard(
+                  padding: const EdgeInsets.all(LyraSpacing.md),
+                  border: isSelected
+                      ? Border.all(color: tokens.primary, width: 2.0)
+                      : null,
+                  backgroundColor: isSelected
+                      ? tokens.primary.withValues(alpha: 0.12)
+                      : null,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Album Art Placeholder
+                      Expanded(
+                        child: Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: album.coverColor,
+                            borderRadius: LyraRadius.mdRadius,
+                            boxShadow: coverShadows.isEmpty
+                                ? null
+                                : coverShadows,
+                          ),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              LyraCoverImage(
+                                entityKey: album.id.isNotEmpty
+                                    ? 'album:${album.id}'
+                                    : null,
+                                loader:
+                                    widget.musicService != null &&
+                                        album.id.isNotEmpty
+                                    ? () => widget.musicService!.getAlbumCover(
+                                        album.id,
+                                      )
+                                    : null,
+                                borderRadius: LyraRadius.mdRadius,
+                                fallback: const Center(
+                                  child: Icon(
+                                    LucideIcons.disc,
+                                    size: 48.0,
+                                    color: Color(0x66FFFFFF),
+                                  ),
                                 ),
                               ),
-                            ),
-                            Positioned(
-                              top: LyraSpacing.sm,
-                              right: LyraSpacing.sm,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  LyraBadge(
-                                    variant: LyraBadgeVariant.secondary,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6.0,
-                                      vertical: 2.0,
-                                    ),
-                                    child: Text(
-                                      album.format ?? 'FLAC',
-                                      style: LyraTypography.small(tokens)
-                                          .copyWith(
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w600,
-                                            letterSpacing: 0.2,
-                                          ),
-                                    ),
-                                  ),
-                                  if (isSelected) ...[
-                                    const SizedBox(width: 4.0),
-                                    Container(
-                                      padding: const EdgeInsets.all(3.0),
-                                      decoration: BoxDecoration(
-                                        color: tokens.primary,
-                                        shape: BoxShape.circle,
+                              Positioned(
+                                top: LyraSpacing.sm,
+                                right: LyraSpacing.sm,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    LyraBadge(
+                                      variant: LyraBadgeVariant.secondary,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6.0,
+                                        vertical: 2.0,
                                       ),
-                                      child: const Icon(
-                                        LucideIcons.check,
-                                        size: 12.0,
-                                        color: Color(0xFFFFFFFF),
+                                      child: Text(
+                                        album.format ?? 'FLAC',
+                                        style: LyraTypography.small(tokens)
+                                            .copyWith(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w600,
+                                              letterSpacing: 0.2,
+                                            ),
                                       ),
                                     ),
+                                    if (isSelected) ...[
+                                      const SizedBox(width: 4.0),
+                                      Container(
+                                        padding: const EdgeInsets.all(3.0),
+                                        decoration: BoxDecoration(
+                                          color: tokens.primary,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: const Icon(
+                                          LucideIcons.check,
+                                          size: 12.0,
+                                          color: Color(0xFFFFFFFF),
+                                        ),
+                                      ),
+                                    ],
                                   ],
-                                ],
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                    ),
 
-                    const SizedBox(height: LyraSpacing.md),
+                      const SizedBox(height: LyraSpacing.md),
 
-                    // Title
-                    Text(
-                      album.title,
-                      style: LyraTypography.h4(tokens),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                      // Title
+                      Text(
+                        album.title,
+                        style: LyraTypography.h4(tokens),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
 
-                    const SizedBox(height: 2.0),
+                      const SizedBox(height: 2.0),
 
-                    // Artist & Year
-                    Text(
-                      '${album.artist} • ${album.year}',
-                      style: LyraTypography.small(
-                        tokens,
-                      ).copyWith(color: tokens.textMuted),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                      // Artist & Year
+                      Text(
+                        '${album.artist} • ${album.year}',
+                        style: LyraTypography.small(
+                          tokens,
+                        ).copyWith(color: tokens.textMuted),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
 
-                    const SizedBox(height: LyraSpacing.xs),
+                      const SizedBox(height: LyraSpacing.xs),
 
-                    // Track Count
-                    Text(
-                      '${album.trackCount} tracks',
-                      style: LyraTypography.small(
-                        tokens,
-                      ).copyWith(color: tokens.textMuted, fontSize: 11.0),
-                    ),
-                  ],
-                ),
-              ),
+                      // Track Count
+                      Text(
+                        '${album.trackCount} tracks',
+                        style: LyraTypography.small(
+                          tokens,
+                        ).copyWith(color: tokens.textMuted, fontSize: 11.0),
+                      ),
+                    ],
+                  ),
+                );
+
+                if (!enableHoverScale) {
+                  return card;
+                }
+                return AnimatedScale(
+                  scale: _isHovered ? 1.02 : 1.0,
+                  duration: perf.duration(
+                    const Duration(milliseconds: 150),
+                    systemDisableAnimations: systemDisableAnimations,
+                  ),
+                  child: card,
+                );
+              },
             ),
           ),
         ),

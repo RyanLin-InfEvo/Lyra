@@ -64,6 +64,7 @@ class _CasViewState extends State<CasView> {
   BackendSettingsController? _internalBackendSettingsController;
   bool _showPruneDialog = false;
   bool _showClearWaveformsDialog = false;
+  final Set<CasTab> _visitedTabs = {};
 
   CasController get _effectiveController =>
       widget.controller ?? _internalController!;
@@ -184,29 +185,70 @@ class _CasViewState extends State<CasView> {
 
                 // Active Tab Content (Navigation driven by Left Sidebar)
                 Expanded(
-                  child: IndexedStack(
-                    index: switch (controller.activeTab) {
-                      CasTab.storageOverview => 0,
-                      CasTab.databaseExplorer => 1,
-                      CasTab.backendSettings => 2,
+                  child: Builder(
+                    builder: (context) {
+                      final activeTab = controller.activeTab;
+                      _visitedTabs.add(activeTab);
+                      return IndexedStack(
+                        index: switch (activeTab) {
+                          CasTab.storageOverview => 0,
+                          CasTab.databaseExplorer => 1,
+                          CasTab.backendSettings => 2,
+                        },
+                        children: [
+                          _visitedTabs.contains(CasTab.storageOverview)
+                              ? ExcludeFocus(
+                                  excluding:
+                                      activeTab != CasTab.storageOverview,
+                                  child: TickerMode(
+                                    enabled:
+                                        activeTab == CasTab.storageOverview,
+                                    child: CasStorageTab(
+                                      controller: controller,
+                                      onInspectAsset: widget.onInspectAsset,
+                                      onVerifyAll: widget.onVerifyAll,
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                          _visitedTabs.contains(CasTab.databaseExplorer)
+                              ? ExcludeFocus(
+                                  excluding:
+                                      activeTab != CasTab.databaseExplorer,
+                                  child: TickerMode(
+                                    enabled:
+                                        activeTab == CasTab.databaseExplorer,
+                                    child: DatabaseExplorerTab(
+                                      controller: _effectiveDbController,
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                          _visitedTabs.contains(CasTab.backendSettings)
+                              ? ExcludeFocus(
+                                  excluding:
+                                      activeTab != CasTab.backendSettings,
+                                  child: TickerMode(
+                                    enabled:
+                                        activeTab == CasTab.backendSettings,
+                                    child: BackendSettingsTab(
+                                      controller:
+                                          _effectiveBackendSettingsController,
+                                      casController: controller,
+                                      onVerifyAll: widget.onVerifyAll,
+                                      onRequestPrune: () => setState(
+                                        () => _showPruneDialog = true,
+                                      ),
+                                      onRequestClearWaveforms: () => setState(
+                                        () => _showClearWaveformsDialog = true,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                        ],
+                      );
                     },
-                    children: [
-                      CasStorageTab(
-                        controller: controller,
-                        onInspectAsset: widget.onInspectAsset,
-                        onVerifyAll: widget.onVerifyAll,
-                      ),
-                      DatabaseExplorerTab(controller: _effectiveDbController),
-                      BackendSettingsTab(
-                        controller: _effectiveBackendSettingsController,
-                        casController: controller,
-                        onVerifyAll: widget.onVerifyAll,
-                        onRequestPrune: () =>
-                            setState(() => _showPruneDialog = true),
-                        onRequestClearWaveforms: () =>
-                            setState(() => _showClearWaveformsDialog = true),
-                      ),
-                    ],
                   ),
                 ),
               ],

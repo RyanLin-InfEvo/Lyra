@@ -577,7 +577,14 @@ class _NowPlayingViewState extends State<NowPlayingView> {
         // Tab Content
         Expanded(
           child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
+            duration:
+                (LyraDesignSystemScope.maybeOf(context)?.performance ??
+                        const LyraPerformanceConfig.high())
+                    .duration(
+                      const Duration(milliseconds: 200),
+                      systemDisableAnimations:
+                          MediaQuery.maybeDisableAnimationsOf(context) ?? false,
+                    ),
             layoutBuilder: (currentChild, previousChildren) => Stack(
               fit: StackFit.expand,
               alignment: Alignment.topCenter,

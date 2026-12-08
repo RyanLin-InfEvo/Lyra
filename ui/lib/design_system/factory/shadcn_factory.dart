@@ -180,9 +180,16 @@ class ShadcnFactory extends LyraDesignSystemFactory {
       return Builder(
         key: key,
         builder: (context) {
-          final tokens =
-              LyraDesignSystemScope.maybeOf(context)?.tokens ??
-              LyraThemeTokens.dark();
+          final scope = LyraDesignSystemScope.maybeOf(context);
+          final tokens = scope?.tokens ?? LyraThemeTokens.dark();
+          final perf = scope?.performance ?? const LyraPerformanceConfig.high();
+          final cardShadows = perf.shadows([
+            BoxShadow(
+              color: tokens.text.withValues(alpha: 0.08),
+              blurRadius: 16,
+              offset: const Offset(0, 4),
+            ),
+          ]);
           return ShadCard(
             title: title,
             description: description,
@@ -199,13 +206,7 @@ class ShadcnFactory extends LyraDesignSystemFactory {
                     width: border.top.width,
                   )
                 : null,
-            shadows: [
-              BoxShadow(
-                color: tokens.text.withValues(alpha: 0.08),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
-              ),
-            ],
+            shadows: cardShadows.isEmpty ? null : cardShadows,
             child: child,
           );
         },

@@ -984,6 +984,7 @@ class _TracksViewState extends State<TracksView> {
     }
 
     if (!mounted ||
+        !TickerMode.valuesOf(context).enabled ||
         ModalRoute.of(context)?.isCurrent != true ||
         widget.isNowPlayingExpanded) {
       return false;
@@ -2499,8 +2500,7 @@ class _TrackRow extends StatefulWidget {
 
 class _TrackRowState extends State<_TrackRow> {
   bool _isHovered = false;
-  late final ShadContextMenuController _contextMenuController =
-      ShadContextMenuController();
+  bool _isContextMenuOpen = false;
   DateTime? _lastTapTime;
 
   void _handleTap() {
@@ -2515,31 +2515,6 @@ class _TrackRowState extends State<_TrackRow> {
       _lastTapTime = now;
       widget.onTap();
     }
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _contextMenuController.addListener(_handleContextMenuChanged);
-  }
-
-  void _handleContextMenuChanged() {
-    if (_contextMenuController.isOpen) {
-      LyraContextMenuCoordinator.setActive(_contextMenuController);
-    } else if (LyraContextMenuCoordinator.isActive(_contextMenuController)) {
-      LyraContextMenuCoordinator.hideActive();
-    }
-    if (mounted) {
-      setState(() {});
-    }
-  }
-
-  @override
-  void dispose() {
-    _contextMenuController.removeListener(_handleContextMenuChanged);
-    LyraContextMenuCoordinator.onDisposed(_contextMenuController);
-    _contextMenuController.dispose();
-    super.dispose();
   }
 
   Widget _wrapRowCell({required TrackColumn col, required Widget content}) {
@@ -3033,7 +3008,7 @@ class _TrackRowState extends State<_TrackRow> {
     final tokens = widget.tokens;
     final track = widget.track;
     final isSelected = widget.isSelected;
-    final isHoverOrMenu = _isHovered || _contextMenuController.isOpen;
+    final isHoverOrMenu = _isHovered || _isContextMenuOpen;
 
     Color? rowBackgroundColor;
     if (isSelected) {
@@ -3047,12 +3022,14 @@ class _TrackRowState extends State<_TrackRow> {
     }
 
     return RepaintBoundary(
-      child: ShadContextMenuRegion(
-        controller: _contextMenuController,
-        tapEnabled: false,
+      child: LyraEntityContextMenu(
         constraints: const BoxConstraints(minWidth: 180),
-        popoverReverseDuration: const Duration(milliseconds: 50),
-        items: [
+        onOpenChanged: (isOpen) {
+          if (mounted && _isContextMenuOpen != isOpen) {
+            setState(() => _isContextMenuOpen = isOpen);
+          }
+        },
+        itemsBuilder: (context) => [
           ShadContextMenuItem(
             leading: const Icon(LucideIcons.play, size: 16.0),
             onPressed: widget.onPlayNow ?? widget.onTap,

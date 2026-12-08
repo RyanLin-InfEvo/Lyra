@@ -363,8 +363,9 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
     _syncControllersFromTrack(_track);
     _fetchDetails();
-    _fetchAutocompleteSuggestions();
-    _loadWaveform();
+    if (!hasEntityToFetch) {
+      _loadWaveform();
+    }
     _loadTrackTags();
   }
 
