@@ -46,7 +46,10 @@ enum TrackListViewMode {
   list,
 
   /// Multi-column file-manager-style table row.
-  detail;
+  detail,
+
+  /// Responsive visual card grid layout.
+  card;
 
   /// Parses a [TrackListViewMode] from a raw string, defaulting to [fallback].
   static TrackListViewMode fromString(
@@ -69,7 +72,50 @@ enum TrackListViewMode {
         normalized == 'table') {
       return TrackListViewMode.detail;
     }
+    if (normalized == 'card' || normalized == 'cards' || normalized == 'grid') {
+      return TrackListViewMode.card;
+    }
     for (final mode in TrackListViewMode.values) {
+      if (mode.name.toLowerCase() == normalized) {
+        return mode;
+      }
+    }
+    return fallback;
+  }
+}
+
+/// Display layout mode for library views that switch between List and Card layouts
+/// (Works, Albums, Playlists, Artists).
+enum LibraryViewMode {
+  /// Row/table-based vertical list layout.
+  list,
+
+  /// Responsive card grid layout.
+  card;
+
+  /// Parses a [LibraryViewMode] from a raw string, defaulting to [fallback].
+  static LibraryViewMode fromString(
+    String? value, {
+    LibraryViewMode fallback = LibraryViewMode.card,
+  }) {
+    if (value == null || value.isEmpty) {
+      return fallback;
+    }
+    final normalized = value
+        .trim()
+        .toLowerCase()
+        .replaceAll('_', '')
+        .replaceAll('-', '');
+    if (normalized == 'list' ||
+        normalized == 'table' ||
+        normalized == 'detail' ||
+        normalized == 'details') {
+      return LibraryViewMode.list;
+    }
+    if (normalized == 'card' || normalized == 'cards' || normalized == 'grid') {
+      return LibraryViewMode.card;
+    }
+    for (final mode in LibraryViewMode.values) {
       if (mode.name.toLowerCase() == normalized) {
         return mode;
       }
@@ -177,6 +223,12 @@ abstract class PreferencesService extends ChangeNotifier {
   Set<String>? getTrackVisibleColumns();
   Future<void> setTrackVisibleColumns(Set<String> columns);
 
+  List<String>? getTrackListColumnOrder();
+  Future<void> setTrackListColumnOrder(List<String> columns);
+
+  Set<String>? getTrackListVisibleColumns();
+  Future<void> setTrackListVisibleColumns(Set<String> columns);
+
   Map<String, double> get trackColumnWidths;
   Future<void> setTrackColumnWidths(Map<String, double> widths);
 
@@ -185,6 +237,24 @@ abstract class PreferencesService extends ChangeNotifier {
 
   Set<String>? getWorkVisibleColumns();
   Future<void> setWorkVisibleColumns(Set<String> columns);
+
+  List<String>? getAlbumColumnOrder();
+  Future<void> setAlbumColumnOrder(List<String> columns);
+
+  Set<String>? getAlbumVisibleColumns();
+  Future<void> setAlbumVisibleColumns(Set<String> columns);
+
+  List<String>? getArtistColumnOrder();
+  Future<void> setArtistColumnOrder(List<String> columns);
+
+  Set<String>? getArtistVisibleColumns();
+  Future<void> setArtistVisibleColumns(Set<String> columns);
+
+  List<String>? getPlaylistListColumnOrder();
+  Future<void> setPlaylistListColumnOrder(List<String> columns);
+
+  Set<String>? getPlaylistListVisibleColumns();
+  Future<void> setPlaylistListVisibleColumns(Set<String> columns);
 
   List<String>? getPlaylistColumnOrder();
   Future<void> setPlaylistColumnOrder(List<String> columns);
@@ -206,6 +276,18 @@ abstract class PreferencesService extends ChangeNotifier {
 
   TrackListViewMode get upNextViewMode;
   Future<void> setUpNextViewMode(TrackListViewMode mode);
+
+  LibraryViewMode get worksViewMode;
+  Future<void> setWorksViewMode(LibraryViewMode mode);
+
+  LibraryViewMode get albumsViewMode;
+  Future<void> setAlbumsViewMode(LibraryViewMode mode);
+
+  LibraryViewMode get playlistsViewMode;
+  Future<void> setPlaylistsViewMode(LibraryViewMode mode);
+
+  LibraryViewMode get artistsViewMode;
+  Future<void> setArtistsViewMode(LibraryViewMode mode);
 
   bool get showTrackHeader;
   Future<void> setShowTrackHeader(bool show);
@@ -327,9 +409,20 @@ class SharedPreferencesService extends PreferencesService {
   static const String keyVolume = 'lyra_volume';
   static const String keyTrackColumnOrder = 'lyra_track_column_order';
   static const String keyTrackVisibleColumns = 'lyra_track_visible_columns';
+  static const String keyTrackListColumnOrder = 'lyra_track_list_column_order';
+  static const String keyTrackListVisibleColumns =
+      'lyra_track_list_visible_columns';
   static const String keyTrackColumnWidths = 'lyra_track_column_widths';
   static const String keyWorkColumnOrder = 'lyra_work_column_order';
   static const String keyWorkVisibleColumns = 'lyra_work_visible_columns';
+  static const String keyAlbumColumnOrder = 'lyra_album_column_order';
+  static const String keyAlbumVisibleColumns = 'lyra_album_visible_columns';
+  static const String keyArtistColumnOrder = 'lyra_artist_column_order';
+  static const String keyArtistVisibleColumns = 'lyra_artist_visible_columns';
+  static const String keyPlaylistListColumnOrder =
+      'lyra_playlist_list_column_order';
+  static const String keyPlaylistListVisibleColumns =
+      'lyra_playlist_list_visible_columns';
   static const String keyPlaylistColumnOrder = 'lyra_playlist_column_order';
   static const String keyPlaylistVisibleColumns =
       'lyra_playlist_visible_columns';
@@ -338,6 +431,10 @@ class SharedPreferencesService extends PreferencesService {
   static const String keyTrackViewMode = 'lyra_track_view_mode';
   static const String keyPlaylistViewMode = 'lyra_playlist_view_mode';
   static const String keyUpNextViewMode = 'lyra_up_next_view_mode';
+  static const String keyWorksViewMode = 'lyra_works_view_mode';
+  static const String keyAlbumsViewMode = 'lyra_albums_view_mode';
+  static const String keyPlaylistsViewMode = 'lyra_playlists_view_mode';
+  static const String keyArtistsViewMode = 'lyra_artists_view_mode';
   static const String keyShowTrackHeader = 'lyra_show_track_header';
   static const String keyShowPlaylistHeader = 'lyra_show_playlist_header';
   static const String keyShowUpNextHeader = 'lyra_show_up_next_header';
@@ -581,6 +678,30 @@ class SharedPreferencesService extends PreferencesService {
   }
 
   @override
+  List<String>? getTrackListColumnOrder() =>
+      _getStringListSafe(keyTrackListColumnOrder);
+
+  @override
+  Future<void> setTrackListColumnOrder(List<String> columns) async {
+    try {
+      await _prefs.setStringList(keyTrackListColumnOrder, columns);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getTrackListVisibleColumns() =>
+      _getStringListSafe(keyTrackListVisibleColumns)?.toSet();
+
+  @override
+  Future<void> setTrackListVisibleColumns(Set<String> columns) async {
+    try {
+      await _prefs.setStringList(keyTrackListVisibleColumns, columns.toList());
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
   Map<String, double> get trackColumnWidths {
     try {
       final val = _prefs.getString(keyTrackColumnWidths);
@@ -632,6 +753,81 @@ class SharedPreferencesService extends PreferencesService {
   Future<void> setWorkVisibleColumns(Set<String> columns) async {
     try {
       await _prefs.setStringList(keyWorkVisibleColumns, columns.toList());
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  List<String>? getAlbumColumnOrder() =>
+      _getStringListSafe(keyAlbumColumnOrder);
+
+  @override
+  Future<void> setAlbumColumnOrder(List<String> columns) async {
+    try {
+      await _prefs.setStringList(keyAlbumColumnOrder, columns);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getAlbumVisibleColumns() =>
+      _getStringListSafe(keyAlbumVisibleColumns)?.toSet();
+
+  @override
+  Future<void> setAlbumVisibleColumns(Set<String> columns) async {
+    try {
+      await _prefs.setStringList(keyAlbumVisibleColumns, columns.toList());
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  List<String>? getArtistColumnOrder() =>
+      _getStringListSafe(keyArtistColumnOrder);
+
+  @override
+  Future<void> setArtistColumnOrder(List<String> columns) async {
+    try {
+      await _prefs.setStringList(keyArtistColumnOrder, columns);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getArtistVisibleColumns() =>
+      _getStringListSafe(keyArtistVisibleColumns)?.toSet();
+
+  @override
+  Future<void> setArtistVisibleColumns(Set<String> columns) async {
+    try {
+      await _prefs.setStringList(keyArtistVisibleColumns, columns.toList());
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  List<String>? getPlaylistListColumnOrder() =>
+      _getStringListSafe(keyPlaylistListColumnOrder);
+
+  @override
+  Future<void> setPlaylistListColumnOrder(List<String> columns) async {
+    try {
+      await _prefs.setStringList(keyPlaylistListColumnOrder, columns);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getPlaylistListVisibleColumns() =>
+      _getStringListSafe(keyPlaylistListVisibleColumns)?.toSet();
+
+  @override
+  Future<void> setPlaylistListVisibleColumns(Set<String> columns) async {
+    try {
+      await _prefs.setStringList(
+        keyPlaylistListVisibleColumns,
+        columns.toList(),
+      );
     } catch (_) {}
     notifyListeners();
   }
@@ -711,26 +907,112 @@ class SharedPreferencesService extends PreferencesService {
     notifyListeners();
   }
 
+  static TrackListViewMode _normalizeTableOnlyViewMode(
+    TrackListViewMode mode, {
+    required TrackListViewMode fallback,
+  }) => mode == TrackListViewMode.card ? fallback : mode;
+
   @override
-  TrackListViewMode get playlistViewMode =>
-      _getViewModeSafe(keyPlaylistViewMode, fallback: TrackListViewMode.detail);
+  TrackListViewMode get playlistViewMode => _normalizeTableOnlyViewMode(
+    _getViewModeSafe(keyPlaylistViewMode, fallback: TrackListViewMode.detail),
+    fallback: TrackListViewMode.detail,
+  );
 
   @override
   Future<void> setPlaylistViewMode(TrackListViewMode mode) async {
+    final effective = _normalizeTableOnlyViewMode(
+      mode,
+      fallback: TrackListViewMode.detail,
+    );
     try {
-      await _prefs.setString(keyPlaylistViewMode, mode.name);
+      await _prefs.setString(keyPlaylistViewMode, effective.name);
     } catch (_) {}
     notifyListeners();
   }
 
   @override
-  TrackListViewMode get upNextViewMode =>
-      _getViewModeSafe(keyUpNextViewMode, fallback: TrackListViewMode.list);
+  TrackListViewMode get upNextViewMode => _normalizeTableOnlyViewMode(
+    _getViewModeSafe(keyUpNextViewMode, fallback: TrackListViewMode.list),
+    fallback: TrackListViewMode.list,
+  );
 
   @override
   Future<void> setUpNextViewMode(TrackListViewMode mode) async {
+    final effective = _normalizeTableOnlyViewMode(
+      mode,
+      fallback: TrackListViewMode.list,
+    );
     try {
-      await _prefs.setString(keyUpNextViewMode, mode.name);
+      await _prefs.setString(keyUpNextViewMode, effective.name);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  LibraryViewMode _getLibraryViewModeSafe(
+    String key, {
+    LibraryViewMode fallback = LibraryViewMode.card,
+  }) {
+    try {
+      final val = _prefs.get(key);
+      if (val is String) {
+        return LibraryViewMode.fromString(val, fallback: fallback);
+      }
+      return fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  @override
+  LibraryViewMode get worksViewMode =>
+      _getLibraryViewModeSafe(keyWorksViewMode, fallback: LibraryViewMode.list);
+
+  @override
+  Future<void> setWorksViewMode(LibraryViewMode mode) async {
+    try {
+      await _prefs.setString(keyWorksViewMode, mode.name);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  LibraryViewMode get albumsViewMode => _getLibraryViewModeSafe(
+    keyAlbumsViewMode,
+    fallback: LibraryViewMode.card,
+  );
+
+  @override
+  Future<void> setAlbumsViewMode(LibraryViewMode mode) async {
+    try {
+      await _prefs.setString(keyAlbumsViewMode, mode.name);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  LibraryViewMode get playlistsViewMode => _getLibraryViewModeSafe(
+    keyPlaylistsViewMode,
+    fallback: LibraryViewMode.card,
+  );
+
+  @override
+  Future<void> setPlaylistsViewMode(LibraryViewMode mode) async {
+    try {
+      await _prefs.setString(keyPlaylistsViewMode, mode.name);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  LibraryViewMode get artistsViewMode => _getLibraryViewModeSafe(
+    keyArtistsViewMode,
+    fallback: LibraryViewMode.card,
+  );
+
+  @override
+  Future<void> setArtistsViewMode(LibraryViewMode mode) async {
+    try {
+      await _prefs.setString(keyArtistsViewMode, mode.name);
     } catch (_) {}
     notifyListeners();
   }
@@ -800,9 +1082,17 @@ class SharedPreferencesService extends PreferencesService {
     try {
       await _prefs.remove(keyTrackColumnOrder);
       await _prefs.remove(keyTrackVisibleColumns);
+      await _prefs.remove(keyTrackListColumnOrder);
+      await _prefs.remove(keyTrackListVisibleColumns);
       await _prefs.remove(keyTrackColumnWidths);
       await _prefs.remove(keyWorkColumnOrder);
       await _prefs.remove(keyWorkVisibleColumns);
+      await _prefs.remove(keyAlbumColumnOrder);
+      await _prefs.remove(keyAlbumVisibleColumns);
+      await _prefs.remove(keyArtistColumnOrder);
+      await _prefs.remove(keyArtistVisibleColumns);
+      await _prefs.remove(keyPlaylistListColumnOrder);
+      await _prefs.remove(keyPlaylistListVisibleColumns);
       await _prefs.remove(keyPlaylistColumnOrder);
       await _prefs.remove(keyPlaylistVisibleColumns);
       await _prefs.remove(keyUpNextColumnOrder);
@@ -1443,9 +1733,17 @@ class InMemoryPreferencesService extends PreferencesService {
   double _volume;
   List<String>? _trackColumnOrder;
   Set<String>? _trackVisibleColumns;
+  List<String>? _trackListColumnOrder;
+  Set<String>? _trackListVisibleColumns;
   Map<String, double> _trackColumnWidths;
   List<String>? _workColumnOrder;
   Set<String>? _workVisibleColumns;
+  List<String>? _albumColumnOrder;
+  Set<String>? _albumVisibleColumns;
+  List<String>? _artistColumnOrder;
+  Set<String>? _artistVisibleColumns;
+  List<String>? _playlistListColumnOrder;
+  Set<String>? _playlistListVisibleColumns;
   List<String>? _playlistColumnOrder;
   Set<String>? _playlistVisibleColumns;
   List<String>? _upNextColumnOrder;
@@ -1453,6 +1751,10 @@ class InMemoryPreferencesService extends PreferencesService {
   TrackListViewMode _trackViewMode;
   TrackListViewMode _playlistViewMode;
   TrackListViewMode _upNextViewMode;
+  LibraryViewMode _worksViewMode;
+  LibraryViewMode _albumsViewMode;
+  LibraryViewMode _playlistsViewMode;
+  LibraryViewMode _artistsViewMode;
   bool _showTrackHeader;
   bool _showPlaylistHeader;
   bool _showUpNextHeader;
@@ -1491,9 +1793,17 @@ class InMemoryPreferencesService extends PreferencesService {
     double volume = 0.85,
     List<String>? trackColumnOrder,
     Set<String>? trackVisibleColumns,
+    List<String>? trackListColumnOrder,
+    Set<String>? trackListVisibleColumns,
     Map<String, double>? trackColumnWidths,
     List<String>? workColumnOrder,
     Set<String>? workVisibleColumns,
+    List<String>? albumColumnOrder,
+    Set<String>? albumVisibleColumns,
+    List<String>? artistColumnOrder,
+    Set<String>? artistVisibleColumns,
+    List<String>? playlistListColumnOrder,
+    Set<String>? playlistListVisibleColumns,
     List<String>? playlistColumnOrder,
     Set<String>? playlistVisibleColumns,
     List<String>? upNextColumnOrder,
@@ -1501,6 +1811,10 @@ class InMemoryPreferencesService extends PreferencesService {
     TrackListViewMode trackViewMode = TrackListViewMode.detail,
     TrackListViewMode playlistViewMode = TrackListViewMode.detail,
     TrackListViewMode upNextViewMode = TrackListViewMode.list,
+    LibraryViewMode worksViewMode = LibraryViewMode.list,
+    LibraryViewMode albumsViewMode = LibraryViewMode.card,
+    LibraryViewMode playlistsViewMode = LibraryViewMode.card,
+    LibraryViewMode artistsViewMode = LibraryViewMode.card,
     bool showTrackHeader = true,
     bool showPlaylistHeader = true,
     bool showUpNextHeader = true,
@@ -1543,6 +1857,12 @@ class InMemoryPreferencesService extends PreferencesService {
        _trackVisibleColumns = trackVisibleColumns != null
            ? Set<String>.from(trackVisibleColumns)
            : null,
+       _trackListColumnOrder = trackListColumnOrder != null
+           ? List<String>.from(trackListColumnOrder)
+           : null,
+       _trackListVisibleColumns = trackListVisibleColumns != null
+           ? Set<String>.from(trackListVisibleColumns)
+           : null,
        _trackColumnWidths = trackColumnWidths != null
            ? Map<String, double>.from(trackColumnWidths)
            : {},
@@ -1551,6 +1871,24 @@ class InMemoryPreferencesService extends PreferencesService {
            : null,
        _workVisibleColumns = workVisibleColumns != null
            ? Set<String>.from(workVisibleColumns)
+           : null,
+       _albumColumnOrder = albumColumnOrder != null
+           ? List<String>.from(albumColumnOrder)
+           : null,
+       _albumVisibleColumns = albumVisibleColumns != null
+           ? Set<String>.from(albumVisibleColumns)
+           : null,
+       _artistColumnOrder = artistColumnOrder != null
+           ? List<String>.from(artistColumnOrder)
+           : null,
+       _artistVisibleColumns = artistVisibleColumns != null
+           ? Set<String>.from(artistVisibleColumns)
+           : null,
+       _playlistListColumnOrder = playlistListColumnOrder != null
+           ? List<String>.from(playlistListColumnOrder)
+           : null,
+       _playlistListVisibleColumns = playlistListVisibleColumns != null
+           ? Set<String>.from(playlistListVisibleColumns)
            : null,
        _playlistColumnOrder = playlistColumnOrder != null
            ? List<String>.from(playlistColumnOrder)
@@ -1565,8 +1903,16 @@ class InMemoryPreferencesService extends PreferencesService {
            ? Set<String>.from(upNextVisibleColumns)
            : null,
        _trackViewMode = trackViewMode,
-       _playlistViewMode = playlistViewMode,
-       _upNextViewMode = upNextViewMode,
+       _playlistViewMode = playlistViewMode == TrackListViewMode.card
+           ? TrackListViewMode.detail
+           : playlistViewMode,
+       _upNextViewMode = upNextViewMode == TrackListViewMode.card
+           ? TrackListViewMode.list
+           : upNextViewMode,
+       _worksViewMode = worksViewMode,
+       _albumsViewMode = albumsViewMode,
+       _playlistsViewMode = playlistsViewMode,
+       _artistsViewMode = artistsViewMode,
        _showTrackHeader = showTrackHeader,
        _showPlaylistHeader = showPlaylistHeader,
        _showUpNextHeader = showUpNextHeader,
@@ -1702,6 +2048,28 @@ class InMemoryPreferencesService extends PreferencesService {
   }
 
   @override
+  List<String>? getTrackListColumnOrder() => _trackListColumnOrder != null
+      ? List<String>.from(_trackListColumnOrder!)
+      : null;
+
+  @override
+  Future<void> setTrackListColumnOrder(List<String> columns) async {
+    _trackListColumnOrder = List<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getTrackListVisibleColumns() => _trackListVisibleColumns != null
+      ? Set<String>.from(_trackListVisibleColumns!)
+      : null;
+
+  @override
+  Future<void> setTrackListVisibleColumns(Set<String> columns) async {
+    _trackListVisibleColumns = Set<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
   Map<String, double> get trackColumnWidths =>
       Map<String, double>.from(_trackColumnWidths);
 
@@ -1730,6 +2098,72 @@ class InMemoryPreferencesService extends PreferencesService {
   @override
   Future<void> setWorkVisibleColumns(Set<String> columns) async {
     _workVisibleColumns = Set<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
+  List<String>? getAlbumColumnOrder() =>
+      _albumColumnOrder != null ? List<String>.from(_albumColumnOrder!) : null;
+
+  @override
+  Future<void> setAlbumColumnOrder(List<String> columns) async {
+    _albumColumnOrder = List<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getAlbumVisibleColumns() => _albumVisibleColumns != null
+      ? Set<String>.from(_albumVisibleColumns!)
+      : null;
+
+  @override
+  Future<void> setAlbumVisibleColumns(Set<String> columns) async {
+    _albumVisibleColumns = Set<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
+  List<String>? getArtistColumnOrder() => _artistColumnOrder != null
+      ? List<String>.from(_artistColumnOrder!)
+      : null;
+
+  @override
+  Future<void> setArtistColumnOrder(List<String> columns) async {
+    _artistColumnOrder = List<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getArtistVisibleColumns() => _artistVisibleColumns != null
+      ? Set<String>.from(_artistVisibleColumns!)
+      : null;
+
+  @override
+  Future<void> setArtistVisibleColumns(Set<String> columns) async {
+    _artistVisibleColumns = Set<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
+  List<String>? getPlaylistListColumnOrder() => _playlistListColumnOrder != null
+      ? List<String>.from(_playlistListColumnOrder!)
+      : null;
+
+  @override
+  Future<void> setPlaylistListColumnOrder(List<String> columns) async {
+    _playlistListColumnOrder = List<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getPlaylistListVisibleColumns() =>
+      _playlistListVisibleColumns != null
+      ? Set<String>.from(_playlistListVisibleColumns!)
+      : null;
+
+  @override
+  Future<void> setPlaylistListVisibleColumns(Set<String> columns) async {
+    _playlistListVisibleColumns = Set<String>.from(columns);
     notifyListeners();
   }
 
@@ -1791,7 +2225,9 @@ class InMemoryPreferencesService extends PreferencesService {
 
   @override
   Future<void> setPlaylistViewMode(TrackListViewMode mode) async {
-    _playlistViewMode = mode;
+    _playlistViewMode = mode == TrackListViewMode.card
+        ? TrackListViewMode.detail
+        : mode;
     notifyListeners();
   }
 
@@ -1800,7 +2236,45 @@ class InMemoryPreferencesService extends PreferencesService {
 
   @override
   Future<void> setUpNextViewMode(TrackListViewMode mode) async {
-    _upNextViewMode = mode;
+    _upNextViewMode = mode == TrackListViewMode.card
+        ? TrackListViewMode.list
+        : mode;
+    notifyListeners();
+  }
+
+  @override
+  LibraryViewMode get worksViewMode => _worksViewMode;
+
+  @override
+  Future<void> setWorksViewMode(LibraryViewMode mode) async {
+    _worksViewMode = mode;
+    notifyListeners();
+  }
+
+  @override
+  LibraryViewMode get albumsViewMode => _albumsViewMode;
+
+  @override
+  Future<void> setAlbumsViewMode(LibraryViewMode mode) async {
+    _albumsViewMode = mode;
+    notifyListeners();
+  }
+
+  @override
+  LibraryViewMode get playlistsViewMode => _playlistsViewMode;
+
+  @override
+  Future<void> setPlaylistsViewMode(LibraryViewMode mode) async {
+    _playlistsViewMode = mode;
+    notifyListeners();
+  }
+
+  @override
+  LibraryViewMode get artistsViewMode => _artistsViewMode;
+
+  @override
+  Future<void> setArtistsViewMode(LibraryViewMode mode) async {
+    _artistsViewMode = mode;
     notifyListeners();
   }
 
@@ -1835,9 +2309,17 @@ class InMemoryPreferencesService extends PreferencesService {
   Future<void> resetTableColumns() async {
     _trackColumnOrder = null;
     _trackVisibleColumns = null;
+    _trackListColumnOrder = null;
+    _trackListVisibleColumns = null;
     _trackColumnWidths = {};
     _workColumnOrder = null;
     _workVisibleColumns = null;
+    _albumColumnOrder = null;
+    _albumVisibleColumns = null;
+    _artistColumnOrder = null;
+    _artistVisibleColumns = null;
+    _playlistListColumnOrder = null;
+    _playlistListVisibleColumns = null;
     _playlistColumnOrder = null;
     _playlistVisibleColumns = null;
     _upNextColumnOrder = null;

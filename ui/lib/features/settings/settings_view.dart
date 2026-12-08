@@ -140,6 +140,8 @@ class _SettingsViewState extends State<SettingsView>
   late bool _showUpNextHeader;
   late List<TrackColumn> _trackColumnOrder;
   late Set<TrackColumn> _trackVisibleColumns;
+  late List<TrackColumn> _trackListColumnOrder;
+  late Set<TrackColumn> _trackListVisibleColumns;
   late List<TrackColumn> _playlistColumnOrder;
   late Set<TrackColumn> _playlistVisibleColumns;
   late List<TrackColumn> _upNextColumnOrder;
@@ -302,6 +304,13 @@ class _SettingsViewState extends State<SettingsView>
       parseVisible(prefs?.getTrackVisibleColumns()),
       defaults: TrackColumn.defaultVisibleColumns,
     );
+    _trackListColumnOrder = normalizeTrackColumnOrder(
+      parseOrder(prefs?.getTrackListColumnOrder()),
+    );
+    _trackListVisibleColumns = normalizeTrackVisibleColumns(
+      parseVisible(prefs?.getTrackListVisibleColumns()),
+      defaults: TrackColumn.defaultVisibleColumns,
+    );
     _playlistColumnOrder = normalizeTrackColumnOrder(
       parseOrder(prefs?.getPlaylistColumnOrder()),
     );
@@ -376,6 +385,13 @@ class _SettingsViewState extends State<SettingsView>
       parseVisible(prefs.getTrackVisibleColumns()),
       defaults: TrackColumn.defaultVisibleColumns,
     );
+    final newTrackListOrder = normalizeTrackColumnOrder(
+      parseOrder(prefs.getTrackListColumnOrder()),
+    );
+    final newTrackListVisible = normalizeTrackVisibleColumns(
+      parseVisible(prefs.getTrackListVisibleColumns()),
+      defaults: TrackColumn.defaultVisibleColumns,
+    );
     final newPlaylistOrder = normalizeTrackColumnOrder(
       parseOrder(prefs.getPlaylistColumnOrder()),
     );
@@ -422,6 +438,8 @@ class _SettingsViewState extends State<SettingsView>
         _showUpNextHeader != newShowUpNextHeader ||
         !listEquals(_trackColumnOrder, newTrackOrder) ||
         !setEquals(_trackVisibleColumns, newTrackVisible) ||
+        !listEquals(_trackListColumnOrder, newTrackListOrder) ||
+        !setEquals(_trackListVisibleColumns, newTrackListVisible) ||
         !listEquals(_playlistColumnOrder, newPlaylistOrder) ||
         !setEquals(_playlistVisibleColumns, newPlaylistVisible) ||
         !listEquals(_upNextColumnOrder, newUpNextOrder) ||
@@ -470,6 +488,8 @@ class _SettingsViewState extends State<SettingsView>
         _showUpNextHeader = newShowUpNextHeader;
         _trackColumnOrder = newTrackOrder;
         _trackVisibleColumns = newTrackVisible;
+        _trackListColumnOrder = newTrackListOrder;
+        _trackListVisibleColumns = newTrackListVisible;
         _playlistColumnOrder = newPlaylistOrder;
         _playlistVisibleColumns = newPlaylistVisible;
         _upNextColumnOrder = newUpNextOrder;
@@ -1627,10 +1647,16 @@ class _SettingsViewState extends State<SettingsView>
     }
   }
 
+  bool _isTracksListMode(ViewSettingsTarget target) =>
+      target == ViewSettingsTarget.tracks &&
+      _trackViewMode == TrackListViewMode.list;
+
   List<TrackColumn> _columnOrderForTarget(ViewSettingsTarget target) {
     switch (target) {
       case ViewSettingsTarget.tracks:
-        return _trackColumnOrder;
+        return _isTracksListMode(target)
+            ? _trackListColumnOrder
+            : _trackColumnOrder;
       case ViewSettingsTarget.playlist:
         return _playlistColumnOrder;
       case ViewSettingsTarget.upNext:
@@ -1642,10 +1668,15 @@ class _SettingsViewState extends State<SettingsView>
     ViewSettingsTarget target,
     List<TrackColumn> order,
   ) {
+    final isTracksList = _isTracksListMode(target);
     setState(() {
       switch (target) {
         case ViewSettingsTarget.tracks:
-          _trackColumnOrder = order;
+          if (isTracksList) {
+            _trackListColumnOrder = order;
+          } else {
+            _trackColumnOrder = order;
+          }
           break;
         case ViewSettingsTarget.playlist:
           _playlistColumnOrder = order;
@@ -1658,7 +1689,11 @@ class _SettingsViewState extends State<SettingsView>
     final names = order.map((c) => c.name).toList();
     switch (target) {
       case ViewSettingsTarget.tracks:
-        widget.preferencesService?.setTrackColumnOrder(names);
+        if (isTracksList) {
+          widget.preferencesService?.setTrackListColumnOrder(names);
+        } else {
+          widget.preferencesService?.setTrackColumnOrder(names);
+        }
         break;
       case ViewSettingsTarget.playlist:
         widget.preferencesService?.setPlaylistColumnOrder(names);
@@ -1672,7 +1707,9 @@ class _SettingsViewState extends State<SettingsView>
   Set<TrackColumn> _visibleColumnsForTarget(ViewSettingsTarget target) {
     switch (target) {
       case ViewSettingsTarget.tracks:
-        return _trackVisibleColumns;
+        return _isTracksListMode(target)
+            ? _trackListVisibleColumns
+            : _trackVisibleColumns;
       case ViewSettingsTarget.playlist:
         return _playlistVisibleColumns;
       case ViewSettingsTarget.upNext:
@@ -1695,10 +1732,15 @@ class _SettingsViewState extends State<SettingsView>
     ViewSettingsTarget target,
     Set<TrackColumn> visible,
   ) {
+    final isTracksList = _isTracksListMode(target);
     setState(() {
       switch (target) {
         case ViewSettingsTarget.tracks:
-          _trackVisibleColumns = visible;
+          if (isTracksList) {
+            _trackListVisibleColumns = visible;
+          } else {
+            _trackVisibleColumns = visible;
+          }
           break;
         case ViewSettingsTarget.playlist:
           _playlistVisibleColumns = visible;
@@ -1711,7 +1753,11 @@ class _SettingsViewState extends State<SettingsView>
     final names = visible.map((c) => c.name).toSet();
     switch (target) {
       case ViewSettingsTarget.tracks:
-        widget.preferencesService?.setTrackVisibleColumns(names);
+        if (isTracksList) {
+          widget.preferencesService?.setTrackListVisibleColumns(names);
+        } else {
+          widget.preferencesService?.setTrackVisibleColumns(names);
+        }
         break;
       case ViewSettingsTarget.playlist:
         widget.preferencesService?.setPlaylistVisibleColumns(names);
@@ -1730,7 +1776,8 @@ class _SettingsViewState extends State<SettingsView>
     );
     _setColumnOrderForTarget(target, defaultOrder);
     _setVisibleColumnsForTarget(target, defaultVisible);
-    if (target == ViewSettingsTarget.tracks) {
+    if (target == ViewSettingsTarget.tracks &&
+        _trackViewMode == TrackListViewMode.detail) {
       widget.preferencesService?.setTrackColumnWidths(const {});
     }
   }
@@ -1755,102 +1802,107 @@ class _SettingsViewState extends State<SettingsView>
             onModeChanged: (mode) => _setViewModeForTarget(target, mode),
             listButtonKey: const Key('settings_view_mode_list'),
             detailButtonKey: const Key('settings_view_mode_detail'),
+            cardButtonKey: target == ViewSettingsTarget.tracks
+                ? const Key('settings_view_mode_card')
+                : null,
           ),
           tokens: tokens,
         ),
 
-        const SizedBox(height: LyraSpacing.md),
-        _SettingRow(
-          title: 'Show Header Bar',
-          trailing: LyraSwitch(
-            key: _showHeaderSwitchKeyForTarget(target),
-            value: showHeader,
-            onChanged: (val) => _setShowHeaderForTarget(target, val),
-          ),
-          tokens: tokens,
-        ),
-
-        const SizedBox(height: LyraSpacing.lg),
-
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Displayed Attributes & Order',
-                style: LyraTypography.p(
-                  tokens,
-                ).copyWith(fontWeight: FontWeight.w600),
-              ),
+        if (viewMode != TrackListViewMode.card) ...[
+          const SizedBox(height: LyraSpacing.md),
+          _SettingRow(
+            title: 'Show Header Bar',
+            trailing: LyraSwitch(
+              key: _showHeaderSwitchKeyForTarget(target),
+              value: showHeader,
+              onChanged: (val) => _setShowHeaderForTarget(target, val),
             ),
-            KeyedSubtree(
-              key: const Key('settings_views_reset_columns_button'),
-              child: LyraButton.ghost(
-                size: LyraButtonSize.sm,
-                onPressed: _resetCurrentTargetColumns,
+            tokens: tokens,
+          ),
+
+          const SizedBox(height: LyraSpacing.lg),
+
+          Row(
+            children: [
+              Expanded(
                 child: Text(
-                  'Reset',
-                  style: LyraTypography.small(
+                  'Displayed Attributes & Order',
+                  style: LyraTypography.p(
                     tokens,
-                  ).copyWith(color: tokens.textMuted),
+                  ).copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: LyraSpacing.sm),
-
-        Container(
-          height: 320.0,
-          decoration: BoxDecoration(
-            color: tokens.isDark ? LyraColors.charcoal900 : LyraColors.zinc50,
-            borderRadius: LyraRadius.mdRadius,
-            border: Border.all(color: tokens.border, width: 1.0),
-          ),
-          child: ReorderableListView.builder(
-            buildDefaultDragHandles: false,
-            padding: const EdgeInsets.all(LyraSpacing.xs),
-            itemCount: columnOrder.length,
-            onReorder: (oldIndex, newIndex) {
-              if (newIndex > oldIndex) {
-                newIndex -= 1;
-              }
-              final next = List<TrackColumn>.from(columnOrder);
-              final moved = next.removeAt(oldIndex);
-              next.insert(newIndex, moved);
-              _setColumnOrderForTarget(target, next);
-            },
-            proxyDecorator: (child, index, animation) =>
-                DraggableColumnsOverlay.proxyDecorator(
-                  child,
-                  index,
-                  animation,
-                  tokens,
+              KeyedSubtree(
+                key: const Key('settings_views_reset_columns_button'),
+                child: LyraButton.ghost(
+                  size: LyraButtonSize.sm,
+                  onPressed: _resetCurrentTargetColumns,
+                  child: Text(
+                    'Reset',
+                    style: LyraTypography.small(
+                      tokens,
+                    ).copyWith(color: tokens.textMuted),
+                  ),
                 ),
-            itemBuilder: (context, index) {
-              final col = columnOrder[index];
-              final isVisible = visibleColumns.contains(col);
-              final canToggle = !col.isMandatory;
-              return _ViewAttributeItem(
-                key: ValueKey('settings_col_item_${col.name}'),
-                index: index,
-                col: col,
-                isChecked: isVisible,
-                canToggle: canToggle,
-                onToggle: () {
-                  if (!canToggle) return;
-                  final next = Set<TrackColumn>.from(visibleColumns);
-                  if (next.contains(col)) {
-                    next.remove(col);
-                  } else {
-                    next.add(col);
-                  }
-                  _setVisibleColumnsForTarget(target, next);
-                },
-                tokens: tokens,
-              );
-            },
+              ),
+            ],
           ),
-        ),
+          const SizedBox(height: LyraSpacing.sm),
+
+          Container(
+            height: 320.0,
+            decoration: BoxDecoration(
+              color: tokens.isDark ? LyraColors.charcoal900 : LyraColors.zinc50,
+              borderRadius: LyraRadius.mdRadius,
+              border: Border.all(color: tokens.border, width: 1.0),
+            ),
+            child: ReorderableListView.builder(
+              buildDefaultDragHandles: false,
+              padding: const EdgeInsets.all(LyraSpacing.xs),
+              itemCount: columnOrder.length,
+              onReorder: (oldIndex, newIndex) {
+                if (newIndex > oldIndex) {
+                  newIndex -= 1;
+                }
+                final next = List<TrackColumn>.from(columnOrder);
+                final moved = next.removeAt(oldIndex);
+                next.insert(newIndex, moved);
+                _setColumnOrderForTarget(target, next);
+              },
+              proxyDecorator: (child, index, animation) =>
+                  DraggableColumnsOverlay.proxyDecorator(
+                    child,
+                    index,
+                    animation,
+                    tokens,
+                  ),
+              itemBuilder: (context, index) {
+                final col = columnOrder[index];
+                final isVisible = visibleColumns.contains(col);
+                final canToggle = !col.isMandatory;
+                return _ViewAttributeItem(
+                  key: ValueKey('settings_col_item_${col.name}'),
+                  index: index,
+                  col: col,
+                  isChecked: isVisible,
+                  canToggle: canToggle,
+                  onToggle: () {
+                    if (!canToggle) return;
+                    final next = Set<TrackColumn>.from(visibleColumns);
+                    if (next.contains(col)) {
+                      next.remove(col);
+                    } else {
+                      next.add(col);
+                    }
+                    _setVisibleColumnsForTarget(target, next);
+                  },
+                  tokens: tokens,
+                );
+              },
+            ),
+          ),
+        ],
       ],
     );
 
@@ -4697,6 +4749,81 @@ class ViewLayoutPreviewCard extends StatelessWidget {
             ),
             child: LayoutBuilder(
               builder: (context, constraints) {
+                if (viewMode == TrackListViewMode.card) {
+                  return Padding(
+                    padding: const EdgeInsets.all(LyraSpacing.md),
+                    child: Wrap(
+                      spacing: LyraSpacing.md,
+                      runSpacing: LyraSpacing.md,
+                      children: [
+                        for (final sample in _sampleTracks.take(3))
+                          SizedBox(
+                            width: math.min(
+                              160.0,
+                              math.max(
+                                120.0,
+                                (constraints.maxWidth - 48.0) / 3,
+                              ),
+                            ),
+                            child: Container(
+                              padding: const EdgeInsets.all(LyraSpacing.sm),
+                              decoration: BoxDecoration(
+                                color: tokens.card,
+                                borderRadius: LyraRadius.mdRadius,
+                                border: Border.all(
+                                  color: tokens.border,
+                                  width: 1.0,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  AspectRatio(
+                                    aspectRatio: 1.0,
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        color: tokens.secondary,
+                                        borderRadius: LyraRadius.smRadius,
+                                      ),
+                                      child: Center(
+                                        child: Icon(
+                                          LucideIcons.music,
+                                          size: 24.0,
+                                          color: tokens.textMuted,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: LyraSpacing.xs),
+                                  Text(
+                                    sample.displayTitle,
+                                    style: LyraTypography.small(tokens)
+                                        .copyWith(
+                                          fontWeight: FontWeight.w600,
+                                          color: tokens.text,
+                                        ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  Text(
+                                    sample.artist,
+                                    style: LyraTypography.small(tokens)
+                                        .copyWith(
+                                          color: tokens.textMuted,
+                                          fontSize: 11.0,
+                                        ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                }
                 final isDetail = viewMode == TrackListViewMode.detail;
                 final textScale = math.max(
                   1.0,

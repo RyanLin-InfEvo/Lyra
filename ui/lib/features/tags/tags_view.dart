@@ -498,36 +498,11 @@ class _TagCardState extends State<_TagCard> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: LyraSpacing.xs),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              '${widget.trackCount} ${widget.trackCount == 1 ? 'track' : 'tracks'}',
-                              style: LyraTypography.small(
-                                tokens,
-                              ).copyWith(color: tokens.textMuted),
-                            ),
-                            if (widget.onDelete != null)
-                              MouseRegion(
-                                cursor: SystemMouseCursors.click,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: widget.onDelete,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(4.0),
-                                    child: Icon(
-                                      LucideIcons.trash2,
-                                      size: 14.0,
-                                      color: _isHovered
-                                          ? tokens.destructive
-                                          : tokens.textMuted.withValues(
-                                              alpha: 0.5,
-                                            ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
+                        Text(
+                          '${widget.trackCount} ${widget.trackCount == 1 ? 'track' : 'tracks'}',
+                          style: LyraTypography.small(
+                            tokens,
+                          ).copyWith(color: tokens.textMuted),
                         ),
                       ],
                     ),

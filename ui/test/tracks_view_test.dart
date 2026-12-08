@@ -2928,15 +2928,17 @@ void main() {
         expect(find.text('Blue in Green'), findsOneWidget);
         expect(find.text('Miles Davis · Kind of Blue'), findsOneWidget);
 
-        // Enable Genre attribute and verify it renders in List mode
-        await prefs.setTrackVisibleColumns({
+        // Enable Genre attribute in List mode and verify it renders
+        final colsWithGenre = {
           TrackColumn.index.name,
           TrackColumn.cover.name,
           TrackColumn.title.name,
           TrackColumn.album.name,
           TrackColumn.genre.name,
           TrackColumn.duration.name,
-        });
+        };
+        await prefs.setTrackListVisibleColumns(colsWithGenre);
+        await prefs.setTrackVisibleColumns(colsWithGenre);
         await tester.pumpAndSettle();
 
         expect(
@@ -3001,9 +3003,9 @@ void main() {
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
         await prefs.setTrackViewMode(TrackListViewMode.detail);
-        await prefs.setTrackVisibleColumns(
-          TrackColumn.values.map((c) => c.name).toSet(),
-        );
+        final allCols = TrackColumn.values.map((c) => c.name).toSet();
+        await prefs.setTrackVisibleColumns(allCols);
+        await prefs.setTrackListVisibleColumns(allCols);
         await prefs.setTrackColumnWidths({'title': 380.0});
 
         const richTracks = [

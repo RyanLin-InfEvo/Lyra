@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../design_system/tokens/lyra_tokens.dart';
+import '../design_system/widgets/lyra_checkbox.dart';
 
 /// A desktop-grade draggable floating window overlay for column customization.
 ///
@@ -306,6 +307,142 @@ class DraggableColumnsOverlay extends StatelessWidget {
               _show(details.globalPosition, context),
           onLongPressStart: (details) => _show(details.globalPosition, context),
           child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Reusable draggable checkbox item for [DraggableColumnsOverlay] column lists.
+class DraggableColumnMenuItem extends StatefulWidget {
+  final int index;
+  final String label;
+  final bool isVisible;
+  final bool canToggle;
+  final bool isMandatory;
+  final Key? checkboxKey;
+  final LyraThemeTokens tokens;
+  final VoidCallback onToggle;
+
+  const DraggableColumnMenuItem({
+    super.key,
+    required this.index,
+    required this.label,
+    required this.isVisible,
+    this.canToggle = true,
+    this.isMandatory = false,
+    this.checkboxKey,
+    required this.tokens,
+    required this.onToggle,
+  });
+
+  @override
+  State<DraggableColumnMenuItem> createState() =>
+      _DraggableColumnMenuItemState();
+}
+
+class _DraggableColumnMenuItemState extends State<DraggableColumnMenuItem> {
+  bool _isHovered = false;
+  late bool _isChecked;
+
+  @override
+  void initState() {
+    super.initState();
+    _isChecked = widget.isVisible;
+  }
+
+  @override
+  void didUpdateWidget(covariant DraggableColumnMenuItem oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_isChecked != widget.isVisible) {
+      _isChecked = widget.isVisible;
+    }
+  }
+
+  void _handleToggle() {
+    if (!widget.canToggle) return;
+    setState(() {
+      _isChecked = !_isChecked;
+    });
+    widget.onToggle();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _isHovered = true),
+      onExit: (_) => setState(() => _isHovered = false),
+      cursor: widget.canToggle
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      child: Container(
+        height: 36.0,
+        padding: const EdgeInsets.symmetric(horizontal: 4.0),
+        decoration: BoxDecoration(
+          color: _isHovered ? tokens.secondary.withValues(alpha: 0.5) : null,
+          borderRadius: BorderRadius.circular(6.0),
+        ),
+        child: Row(
+          children: [
+            ReorderableDragStartListener(
+              index: widget.index,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4.0,
+                    vertical: 8.0,
+                  ),
+                  child: Icon(
+                    LucideIcons.gripVertical,
+                    size: 14.0,
+                    color: tokens.textMuted,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4.0),
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.canToggle ? _handleToggle : null,
+                child: Row(
+                  children: [
+                    LyraCheckbox(
+                      key: widget.checkboxKey,
+                      value: _isChecked,
+                      enabled: widget.canToggle,
+                      onChanged: widget.canToggle
+                          ? (_) => _handleToggle()
+                          : null,
+                    ),
+                    const SizedBox(width: 8.0),
+                    Expanded(
+                      child: Text(
+                        widget.label,
+                        style: LyraTypography.small(tokens).copyWith(
+                          color: widget.isMandatory
+                              ? tokens.textMuted
+                              : tokens.text,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (widget.isMandatory) ...[
+                      const SizedBox(width: 4.0),
+                      Icon(
+                        LucideIcons.lock,
+                        size: 12.0,
+                        color: tokens.textMuted,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

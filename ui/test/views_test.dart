@@ -1059,8 +1059,8 @@ void main() {
           findsNothing,
         );
 
-        // Card format badge should still be present
-        expect(find.text('FLAC 24/192'), findsOneWidget);
+        // Albums do not display format badges
+        expect(find.text('FLAC 24/192'), findsNothing);
       },
     );
 

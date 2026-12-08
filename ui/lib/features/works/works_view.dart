@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart'
     show
         ClampingScrollPhysics,
@@ -14,12 +16,15 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
 import '../../design_system/widgets/lyra_badge.dart';
+import '../../design_system/widgets/lyra_card.dart';
 import '../../design_system/widgets/lyra_checkbox.dart';
 import '../../design_system/widgets/lyra_table.dart';
 import '../../widgets/draggable_columns_overlay.dart';
 import '../common/context_menu_coordinator.dart';
 import '../common/entity_context_menu.dart';
+import '../common/library_view_mode_toggle.dart';
 import '../models/work.dart';
+import '../settings/services/preferences_service.dart';
 
 /// Columns available in the Musical Works table.
 class WorkColumn {
@@ -145,6 +150,9 @@ class WorksView extends StatefulWidget {
   final ValueChanged<Set<WorkColumn>>? onVisibleColumnsChanged;
   final List<WorkColumn>? columnOrder;
   final ValueChanged<List<WorkColumn>>? onColumnOrderChanged;
+  final LibraryViewMode? viewMode;
+  final ValueChanged<LibraryViewMode>? onViewModeChanged;
+  final PreferencesService? preferencesService;
 
   const WorksView({
     super.key,
@@ -157,6 +165,9 @@ class WorksView extends StatefulWidget {
     this.onVisibleColumnsChanged,
     this.columnOrder,
     this.onColumnOrderChanged,
+    this.viewMode,
+    this.onViewModeChanged,
+    this.preferencesService,
   });
 
   @override
@@ -166,21 +177,107 @@ class WorksView extends StatefulWidget {
 class _WorksViewState extends State<WorksView> {
   late List<WorkColumn> _internalColumnOrder;
   late Set<WorkColumn> _internalVisibleColumns;
+  late LibraryViewMode _localViewMode;
   late final OverlayPortalController _columnsOverlayController;
   late final ValueNotifier<Offset> _columnsPositionNotifier;
+
+  LibraryViewMode get _effectiveViewMode => widget.viewMode ?? _localViewMode;
+
+  void _syncColumnsFromPreferences() {
+    final prefs = widget.preferencesService;
+    if (prefs == null) return;
+    final colMap = {for (final c in WorkColumn.values) c.name: c};
+    if (widget.columnOrder == null) {
+      final savedOrder = prefs.getWorkColumnOrder();
+      _internalColumnOrder = savedOrder != null
+          ? _normalizeColumnOrder(
+              savedOrder.map((n) => colMap[n]).whereType<WorkColumn>().toList(),
+            )
+          : List<WorkColumn>.from(WorkColumn.values);
+    }
+    if (widget.visibleColumns == null) {
+      final savedVisible = prefs.getWorkVisibleColumns();
+      _internalVisibleColumns = savedVisible != null
+          ? _normalizeVisibleColumns(
+              savedVisible
+                  .map((n) => colMap[n])
+                  .whereType<WorkColumn>()
+                  .toSet(),
+            )
+          : Set<WorkColumn>.from(WorkColumn.defaultVisibleColumns);
+    }
+  }
+
+  void _scheduleHideColumnsOverlayIfNeeded() {
+    if ((_effectiveViewMode == LibraryViewMode.card || widget.works.isEmpty) &&
+        _columnsOverlayController.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            (_effectiveViewMode == LibraryViewMode.card ||
+                widget.works.isEmpty) &&
+            _columnsOverlayController.isShowing) {
+          _columnsOverlayController.hide();
+        }
+      });
+    }
+  }
+
+  void _onPreferencesChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (widget.viewMode == null && widget.preferencesService != null) {
+        _localViewMode = widget.preferencesService!.worksViewMode;
+      }
+      _syncColumnsFromPreferences();
+    });
+    _scheduleHideColumnsOverlayIfNeeded();
+  }
+
+  void _handleViewModeChanged(LibraryViewMode mode) {
+    if (_effectiveViewMode == mode) return;
+    if (_columnsOverlayController.isShowing) {
+      _columnsOverlayController.hide();
+    }
+    setState(() {
+      _localViewMode = mode;
+    });
+    if (widget.onViewModeChanged != null) {
+      widget.onViewModeChanged!(mode);
+    } else {
+      widget.preferencesService?.setWorksViewMode(mode);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    widget.preferencesService?.addListener(_onPreferencesChanged);
+    _localViewMode =
+        widget.viewMode ??
+        widget.preferencesService?.worksViewMode ??
+        LibraryViewMode.list;
     _columnsOverlayController = OverlayPortalController();
     _columnsPositionNotifier = ValueNotifier<Offset>(Offset.zero);
     _internalColumnOrder = _normalizeColumnOrder(widget.columnOrder);
     _internalVisibleColumns = _normalizeVisibleColumns(widget.visibleColumns);
+    _syncColumnsFromPreferences();
   }
 
   @override
   void didUpdateWidget(covariant WorksView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.preferencesService != oldWidget.preferencesService) {
+      oldWidget.preferencesService?.removeListener(_onPreferencesChanged);
+      widget.preferencesService?.addListener(_onPreferencesChanged);
+      if (widget.viewMode == null && widget.preferencesService != null) {
+        _localViewMode = widget.preferencesService!.worksViewMode;
+      }
+      _syncColumnsFromPreferences();
+    }
+    if (widget.viewMode != null && widget.viewMode != oldWidget.viewMode) {
+      _localViewMode = widget.viewMode!;
+    }
+    _scheduleHideColumnsOverlayIfNeeded();
     if (widget.columnOrder != null &&
         widget.columnOrder != oldWidget.columnOrder) {
       _internalColumnOrder = _normalizeColumnOrder(widget.columnOrder);
@@ -193,6 +290,7 @@ class _WorksViewState extends State<WorksView> {
 
   @override
   void dispose() {
+    widget.preferencesService?.removeListener(_onPreferencesChanged);
     _columnsPositionNotifier.dispose();
     super.dispose();
   }
@@ -244,6 +342,11 @@ class _WorksViewState extends State<WorksView> {
       current.add(column);
     }
     widget.onVisibleColumnsChanged?.call(current);
+    if (widget.onVisibleColumnsChanged == null) {
+      widget.preferencesService?.setWorkVisibleColumns(
+        current.map((c) => c.name).toSet(),
+      );
+    }
     setState(() {
       _internalVisibleColumns = current;
     });
@@ -257,6 +360,11 @@ class _WorksViewState extends State<WorksView> {
     final item = newOrder.removeAt(oldIndex);
     newOrder.insert(newIndex, item);
     widget.onColumnOrderChanged?.call(newOrder);
+    if (widget.onColumnOrderChanged == null) {
+      widget.preferencesService?.setWorkColumnOrder(
+        newOrder.map((c) => c.name).toList(),
+      );
+    }
     setState(() {
       _internalColumnOrder = newOrder;
     });
@@ -269,6 +377,16 @@ class _WorksViewState extends State<WorksView> {
     );
     widget.onColumnOrderChanged?.call(defaultOrder);
     widget.onVisibleColumnsChanged?.call(defaultVisible);
+    if (widget.onColumnOrderChanged == null) {
+      widget.preferencesService?.setWorkColumnOrder(
+        defaultOrder.map((c) => c.name).toList(),
+      );
+    }
+    if (widget.onVisibleColumnsChanged == null) {
+      widget.preferencesService?.setWorkVisibleColumns(
+        defaultVisible.map((c) => c.name).toSet(),
+      );
+    }
     setState(() {
       _internalColumnOrder = defaultOrder;
       _internalVisibleColumns = defaultVisible;
@@ -388,105 +506,178 @@ class _WorksViewState extends State<WorksView> {
           ),
           child: Row(
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Musical Works', style: LyraTypography.h2(tokens)),
-                  const SizedBox(height: LyraSpacing.xs),
-                  Text(
-                    '${widget.works.length} compositions',
-                    style: LyraTypography.muted(tokens),
-                  ),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Musical Works',
+                      style: LyraTypography.h2(tokens),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: LyraSpacing.xs),
+                    Text(
+                      '${widget.works.length} compositions',
+                      style: LyraTypography.muted(tokens),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: LyraSpacing.md),
+              LibraryViewModeToggle(
+                key: const Key('works_view_mode_toggle'),
+                mode: _effectiveViewMode,
+                onModeChanged: _handleViewModeChanged,
+                listButtonKey: const Key('works_view_mode_list'),
+                cardButtonKey: const Key('works_view_mode_card'),
               ),
             ],
           ),
         ),
 
-        // Table Header and Virtual Rows rendered via LyraTable.builder
-        Expanded(
-          child: LyraTable.builder(
-            header: DraggableColumnsOverlay(
-              key: const Key('works_table_header_context_menu'),
-              controller: _columnsOverlayController,
-              positionNotifier: _columnsPositionNotifier,
-              estimatedCardHeight: 60.0 + _effectiveColumnOrder.length * 36.0,
-              onReset: _resetColumns,
-              cardKey: const Key('works_columns_window'),
-              headerKey: const Key('works_columns_window_header'),
-              resetKey: const Key('works_columns_reset_button'),
-              closeKey: const Key('works_columns_close_button'),
-              tokens: tokens,
-              content: ReorderableListView.builder(
-                shrinkWrap: true,
-                physics: const ClampingScrollPhysics(),
-                buildDefaultDragHandles: false,
-                proxyDecorator: (child, index, animation) =>
-                    _proxyDecorator(child, index, animation, tokens),
-                itemCount: _effectiveColumnOrder.length,
-                onReorder: _onReorder,
-                itemBuilder: (context, index) {
-                  final col = _effectiveColumnOrder[index];
-                  final isVisible = _effectiveVisibleColumns.contains(col);
-                  final canToggle =
-                      !col.isMandatory &&
-                      (!isVisible || _effectiveVisibleColumns.length > 1);
-                  return _WorkColumnMenuItem(
-                    key: Key('work_col_menu_${col.name}'),
-                    index: index,
-                    col: col,
-                    isVisible: isVisible,
-                    canToggle: canToggle,
-                    tokens: tokens,
-                    onToggle: () => _toggleColumn(col),
+        if (_effectiveViewMode == LibraryViewMode.card)
+          Expanded(
+            child: NotificationListener<ScrollStartNotification>(
+              onNotification: (_) {
+                LyraContextMenuCoordinator.hideActive();
+                return false;
+              },
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final double width = constraints.maxWidth;
+                  int crossAxisCount = 1;
+                  if (width > 1200) {
+                    crossAxisCount = 4;
+                  } else if (width > 900) {
+                    crossAxisCount = 3;
+                  } else if (width > 560) {
+                    crossAxisCount = 2;
+                  }
+
+                  final cardHeight = math.max(176.0, 176.0 * textScale);
+
+                  return GridView.builder(
+                    key: const Key('works_card_grid'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: LyraSpacing.xl,
+                      vertical: LyraSpacing.sm,
+                    ),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: crossAxisCount,
+                      crossAxisSpacing: LyraSpacing.lg,
+                      mainAxisSpacing: LyraSpacing.lg,
+                      mainAxisExtent: cardHeight,
+                    ),
+                    itemCount: widget.works.length,
+                    itemBuilder: (context, index) {
+                      final work = widget.works[index];
+                      return _WorkCard(
+                        key: ValueKey('work_card_${work.id}'),
+                        work: work,
+                        onTap: () => widget.onWorkSelected?.call(work),
+                        onManageTags: widget.onManageTags != null
+                            ? () => widget.onManageTags!(work)
+                            : null,
+                        onRename: widget.onRenameWork != null
+                            ? () => widget.onRenameWork!(work)
+                            : null,
+                        onDelete: widget.onDeleteWork != null
+                            ? () => widget.onDeleteWork!(work)
+                            : null,
+                        tokens: tokens,
+                      );
+                    },
                   );
                 },
               ),
-              child: Container(
-                key: const Key('works_table_header'),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: LyraSpacing.xl,
-                  vertical: LyraSpacing.sm,
+            ),
+          )
+        else
+          // Table Header and Virtual Rows rendered via LyraTable.builder
+          Expanded(
+            child: LyraTable.builder(
+              header: DraggableColumnsOverlay(
+                key: const Key('works_table_header_context_menu'),
+                controller: _columnsOverlayController,
+                positionNotifier: _columnsPositionNotifier,
+                estimatedCardHeight: 60.0 + _effectiveColumnOrder.length * 36.0,
+                onReset: _resetColumns,
+                cardKey: const Key('works_columns_window'),
+                headerKey: const Key('works_columns_window_header'),
+                resetKey: const Key('works_columns_reset_button'),
+                closeKey: const Key('works_columns_close_button'),
+                tokens: tokens,
+                content: ReorderableListView.builder(
+                  shrinkWrap: true,
+                  physics: const ClampingScrollPhysics(),
+                  buildDefaultDragHandles: false,
+                  proxyDecorator: (child, index, animation) =>
+                      _proxyDecorator(child, index, animation, tokens),
+                  itemCount: _effectiveColumnOrder.length,
+                  onReorder: _onReorder,
+                  itemBuilder: (context, index) {
+                    final col = _effectiveColumnOrder[index];
+                    final isVisible = _effectiveVisibleColumns.contains(col);
+                    final canToggle =
+                        !col.isMandatory &&
+                        (!isVisible || _effectiveVisibleColumns.length > 1);
+                    return _WorkColumnMenuItem(
+                      key: Key('work_col_menu_${col.name}'),
+                      index: index,
+                      col: col,
+                      isVisible: isVisible,
+                      canToggle: canToggle,
+                      tokens: tokens,
+                      onToggle: () => _toggleColumn(col),
+                    );
+                  },
                 ),
-                decoration: BoxDecoration(
-                  color: tokens.background,
-                  border: Border(
-                    bottom: BorderSide(color: tokens.border, width: 1.0),
+                child: Container(
+                  key: const Key('works_table_header'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: LyraSpacing.xl,
+                    vertical: LyraSpacing.sm,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.background,
+                    border: Border(
+                      bottom: BorderSide(color: tokens.border, width: 1.0),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      for (final col in _effectiveColumnOrder)
+                        if (_effectiveVisibleColumns.contains(col))
+                          _buildHeaderCell(col, tokens),
+                    ],
                   ),
                 ),
-                child: Row(
-                  children: [
-                    for (final col in _effectiveColumnOrder)
-                      if (_effectiveVisibleColumns.contains(col))
-                        _buildHeaderCell(col, tokens),
-                  ],
-                ),
               ),
+              itemCount: widget.works.length,
+              itemExtent: 60.0 * textScale,
+              itemBuilder: (context, index) {
+                final work = widget.works[index];
+                return _WorkRow(
+                  index: index + 1,
+                  work: work,
+                  columnOrder: _effectiveColumnOrder,
+                  visibleColumns: _effectiveVisibleColumns,
+                  onTap: () => widget.onWorkSelected?.call(work),
+                  onManageTags: widget.onManageTags != null
+                      ? () => widget.onManageTags!(work)
+                      : null,
+                  onRename: widget.onRenameWork != null
+                      ? () => widget.onRenameWork!(work)
+                      : null,
+                  onDelete: widget.onDeleteWork != null
+                      ? () => widget.onDeleteWork!(work)
+                      : null,
+                  tokens: tokens,
+                );
+              },
             ),
-            itemCount: widget.works.length,
-            itemExtent: 60.0 * textScale,
-            itemBuilder: (context, index) {
-              final work = widget.works[index];
-              return _WorkRow(
-                index: index + 1,
-                work: work,
-                columnOrder: _effectiveColumnOrder,
-                visibleColumns: _effectiveVisibleColumns,
-                onTap: () => widget.onWorkSelected?.call(work),
-                onManageTags: widget.onManageTags != null
-                    ? () => widget.onManageTags!(work)
-                    : null,
-                onRename: widget.onRenameWork != null
-                    ? () => widget.onRenameWork!(work)
-                    : null,
-                onDelete: widget.onDeleteWork != null
-                    ? () => widget.onDeleteWork!(work)
-                    : null,
-                tokens: tokens,
-              );
-            },
           ),
-        ),
       ],
     );
   }
@@ -867,6 +1058,222 @@ class _WorkRowState extends State<_WorkRow> {
                       _buildCell(col, tokens, dateText),
                 ],
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkCard extends StatefulWidget {
+  final Work work;
+  final VoidCallback onTap;
+  final VoidCallback? onManageTags;
+  final VoidCallback? onRename;
+  final VoidCallback? onDelete;
+  final LyraThemeTokens tokens;
+
+  const _WorkCard({
+    super.key,
+    required this.work,
+    required this.onTap,
+    this.onManageTags,
+    this.onRename,
+    this.onDelete,
+    required this.tokens,
+  });
+
+  @override
+  State<_WorkCard> createState() => _WorkCardState();
+}
+
+class _WorkCardState extends State<_WorkCard> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    final work = widget.work;
+    final dateText = work.displayDate;
+    final subtitleParts = <String>[
+      if (work.composer != null && work.composer!.trim().isNotEmpty)
+        work.composer!
+      else if (work.lyricist != null && work.lyricist!.trim().isNotEmpty)
+        work.lyricist!,
+      if (work.movement != null && work.movement!.trim().isNotEmpty)
+        work.movement!,
+    ];
+
+    return RepaintBoundary(
+      child: LyraEntityContextMenu(
+        items: [
+          if (widget.onManageTags != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.tag, size: 16.0),
+              onPressed: widget.onManageTags,
+              child: const Text('Manage Tags...'),
+            ),
+          if (work.id.isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.copy, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: work.id,
+                label: 'Work Hash',
+              ),
+              child: Text('Copy Hash (${shortEntityHash(work.id)})'),
+            ),
+          if (widget.onRename != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.pencil, size: 16.0),
+              onPressed: widget.onRename,
+              child: const Text('Rename...'),
+            ),
+          if (widget.onDelete != null) ...[
+            buildContextMenuDivider(tokens),
+            ShadContextMenuItem(
+              leading: Icon(
+                LucideIcons.trash2,
+                size: 16.0,
+                color: tokens.destructive,
+              ),
+              onPressed: widget.onDelete,
+              child: Text(
+                'Delete...',
+                style: TextStyle(color: tokens.destructive),
+              ),
+            ),
+          ],
+        ],
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _isHovered = true),
+          onExit: (_) => setState(() => _isHovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: Builder(
+              builder: (context) {
+                final perf =
+                    LyraDesignSystemScope.maybeOf(context)?.performance ??
+                    const LyraPerformanceConfig.high();
+                final systemDisable =
+                    MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+                final enableHoverScale =
+                    perf.hoverAnimationsEnabled && !systemDisable;
+
+                final card = LyraCard(
+                  padding: const EdgeInsets.all(LyraSpacing.lg),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 44.0,
+                            height: 44.0,
+                            decoration: BoxDecoration(
+                              color: tokens.secondary,
+                              borderRadius: LyraRadius.mdRadius,
+                            ),
+                            child: Center(
+                              child: Icon(
+                                LucideIcons.layers,
+                                size: 22.0,
+                                color: tokens.primary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: LyraSpacing.sm),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child:
+                                  work.iswc != null &&
+                                      work.iswc!.trim().isNotEmpty
+                                  ? LyraBadge.outline(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6.0,
+                                        vertical: 2.0,
+                                      ),
+                                      child: Text(
+                                        work.iswc!,
+                                        style: LyraTypography.mono(
+                                          tokens,
+                                          fontSize: 10.0,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    )
+                                  : (dateText != '-'
+                                        ? Text(
+                                            dateText,
+                                            style: LyraTypography.small(tokens)
+                                                .copyWith(
+                                                  color: tokens.textMuted,
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          )
+                                        : const SizedBox.shrink()),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Spacer(),
+                      Text(
+                        work.title,
+                        style: LyraTypography.h4(tokens),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2.0),
+                      Text(
+                        subtitleParts.isNotEmpty
+                            ? subtitleParts.join(' · ')
+                            : 'Musical Composition',
+                        style: LyraTypography.small(
+                          tokens,
+                        ).copyWith(color: tokens.textMuted),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (work.iswc != null &&
+                          work.iswc!.trim().isNotEmpty &&
+                          dateText != '-') ...[
+                        const SizedBox(height: LyraSpacing.xs),
+                        Text(
+                          dateText,
+                          style: LyraTypography.small(tokens).copyWith(
+                            color: tokens.textMuted,
+                            fontSize: 11.0,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+
+                if (!enableHoverScale) {
+                  return card;
+                }
+                return AnimatedScale(
+                  scale: _isHovered ? 1.02 : 1.0,
+                  duration: perf.duration(
+                    const Duration(milliseconds: 150),
+                    systemDisableAnimations: systemDisable,
+                  ),
+                  child: card,
+                );
+              },
             ),
           ),
         ),

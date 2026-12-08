@@ -726,9 +726,7 @@ class _UpNextTabState extends State<UpNextTab> {
                                         scrollController: _scrollController,
                                         itemCount: queue.length,
                                         itemExtent:
-                                            (_viewMode == TrackListViewMode.list
-                                                ? 64.0
-                                                : 58.0) *
+                                            (isDetail ? 58.0 : 64.0) *
                                             textScale,
                                         buildDefaultDragHandles: false,
                                         proxyDecorator:
@@ -795,13 +793,13 @@ class _UpNextTabState extends State<UpNextTab> {
                           ),
                         );
 
-                        if (needsHorizontalScroll) {
-                          return SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: content,
-                          );
-                        }
-                        return content;
+                        return SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          physics: needsHorizontalScroll
+                              ? const ClampingScrollPhysics()
+                              : const NeverScrollableScrollPhysics(),
+                          child: content,
+                        );
                       },
                     ),
             ),
@@ -1387,9 +1385,9 @@ class _QueueItemRowState extends State<_QueueItemRow> {
                 duration: const Duration(milliseconds: 120),
                 padding: EdgeInsets.symmetric(
                   horizontal: LyraSpacing.md,
-                  vertical: widget.viewMode == TrackListViewMode.list
-                      ? 8.0
-                      : 6.0,
+                  vertical: widget.viewMode == TrackListViewMode.detail
+                      ? 6.0
+                      : 8.0,
                 ),
                 margin: const EdgeInsets.symmetric(vertical: 2.0),
                 decoration: BoxDecoration(
@@ -1405,9 +1403,9 @@ class _QueueItemRowState extends State<_QueueItemRow> {
                       ? Border.all(color: tokens.border, width: 1.0)
                       : null,
                 ),
-                child: widget.viewMode == TrackListViewMode.list
-                    ? _buildListRowContent(tokens)
-                    : _buildDetailRowContent(tokens),
+                child: widget.viewMode == TrackListViewMode.detail
+                    ? _buildDetailRowContent(tokens)
+                    : _buildListRowContent(tokens),
               ),
             ),
           ),

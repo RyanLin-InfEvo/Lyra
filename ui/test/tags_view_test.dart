@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -284,10 +285,18 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Click trash icon on first tag
-    final trashIcons = find.byIcon(LucideIcons.trash2);
-    expect(trashIcons, findsWidgets);
-    await tester.tap(trashIcons.first);
+    // Cards should not show inline trash icons; open Delete via right-click context menu
+    expect(find.byIcon(LucideIcons.trash2), findsNothing);
+    final firstTagCenter = tester.getCenter(find.text('Audiophile Master'));
+    final gesture = await tester.startGesture(
+      firstTagCenter,
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Delete...'));
     await tester.pumpAndSettle();
 
     // Confirmation dialog appears
@@ -395,8 +404,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final trashIcons = find.byIcon(LucideIcons.trash2);
-      await tester.tap(trashIcons.first);
+      final firstTagCenter = tester.getCenter(find.text('Audiophile Master'));
+      final gesture = await tester.startGesture(
+        firstTagCenter,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Delete...'));
       await tester.pumpAndSettle();
 
       expect(find.byType(LyraDialog), findsOneWidget);
@@ -456,8 +473,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final trashIcons = find.byIcon(LucideIcons.trash2);
-      await tester.tap(trashIcons.first);
+      final firstTagCenter = tester.getCenter(find.text('Audiophile Master'));
+      final gesture = await tester.startGesture(
+        firstTagCenter,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Delete...'));
       await tester.pumpAndSettle();
 
       expect(find.byType(LyraDialog), findsOneWidget);

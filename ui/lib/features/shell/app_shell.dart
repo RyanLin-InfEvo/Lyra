@@ -2667,6 +2667,12 @@ class AppShellState extends State<AppShell> {
             columnOrder: _trackColumnOrder,
             columnWidths: _trackColumnWidths,
             viewMode: _trackViewMode,
+            onViewModeChanged: (mode) {
+              setState(() {
+                _trackViewMode = mode;
+              });
+              widget.preferencesService?.setTrackViewMode(mode);
+            },
             showHeader: _showTrackHeader,
             onVisibleColumnsChanged: (columns) {
               setState(() {
@@ -2729,6 +2735,7 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: WorksView(
             works: _works,
+            preferencesService: widget.preferencesService,
             onManageTags: (work) => _showManageEntityTagsDialog(
               entityId: work.id,
               entityType: 'work',
@@ -2864,6 +2871,7 @@ class AppShellState extends State<AppShell> {
           child: AlbumsView(
             albums: _albums,
             musicService: widget.musicService,
+            preferencesService: widget.preferencesService,
             onAlbumSelected: (album) => _openAlbumDetail(album),
             onPlayNextAlbum: (album) {
               final tracks = _tracksForAlbums([album]);
@@ -2997,6 +3005,7 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: ArtistsView(
             artists: _artists,
+            preferencesService: widget.preferencesService,
             onArtistSelected: (artist) => _openArtistDetail(artist),
             onPlayNextArtist: (artist) {
               final tracks = _tracksForArtists([artist]);
@@ -3120,6 +3129,7 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: PlaylistsView(
             playlists: _playlists,
+            preferencesService: widget.preferencesService,
             onNewPlaylist: _handleNewPlaylist,
             onPlaylistSelected: (playlist) {
               setState(() {

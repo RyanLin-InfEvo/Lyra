@@ -20,6 +20,7 @@ import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
 import '../../design_system/widgets/lyra_badge.dart';
 import '../../design_system/widgets/lyra_button.dart';
+import '../../design_system/widgets/lyra_card.dart';
 import '../../design_system/widgets/lyra_checkbox.dart';
 import '../../design_system/widgets/lyra_copy_button.dart';
 import '../../design_system/widgets/lyra_tooltip.dart';
@@ -28,6 +29,7 @@ import '../../widgets/lyra_local_image.dart';
 import '../common/batch_action_toolbar.dart';
 import '../common/context_menu_coordinator.dart';
 import '../common/entity_context_menu.dart';
+import '../common/library_view_mode_toggle.dart';
 import '../models/track.dart';
 import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
@@ -313,12 +315,13 @@ class TrackCoverThumbnail extends StatelessWidget {
   }
 }
 
-/// Compact segmented icon toggle for switching between List and Detail view modes.
+/// Compact segmented icon toggle for switching between Detail, List, and optional Card view modes.
 class TrackViewModeToggle extends StatelessWidget {
   final TrackListViewMode mode;
   final ValueChanged<TrackListViewMode> onModeChanged;
   final Key listButtonKey;
   final Key detailButtonKey;
+  final Key? cardButtonKey;
 
   const TrackViewModeToggle({
     super.key,
@@ -326,109 +329,35 @@ class TrackViewModeToggle extends StatelessWidget {
     required this.onModeChanged,
     required this.listButtonKey,
     required this.detailButtonKey,
+    this.cardButtonKey,
   });
 
   @override
   Widget build(BuildContext context) {
-    final tokens = LyraDesignSystemScope.of(context).tokens;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: tokens.isDark ? LyraColors.charcoal950 : LyraColors.zinc100,
-        borderRadius: BorderRadius.circular(7.0),
-        border: Border.all(color: tokens.border, width: 1.0),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(2.0),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _ViewModeSegmentButton(
-              key: listButtonKey,
-              tooltip: 'List View',
-              icon: LucideIcons.list,
-              isSelected: mode == TrackListViewMode.list,
-              tokens: tokens,
-              onTap: () => onModeChanged(TrackListViewMode.list),
-            ),
-            const SizedBox(width: 2.0),
-            _ViewModeSegmentButton(
-              key: detailButtonKey,
-              tooltip: 'Detail View',
-              icon: LucideIcons.table2,
-              isSelected: mode == TrackListViewMode.detail,
-              tokens: tokens,
-              onTap: () => onModeChanged(TrackListViewMode.detail),
-            ),
-          ],
+    return LyraSegmentedViewToggle<TrackListViewMode>(
+      selected: mode,
+      onChanged: onModeChanged,
+      options: [
+        LyraViewModeOption<TrackListViewMode>(
+          value: TrackListViewMode.detail,
+          tooltip: 'Detail View',
+          icon: LucideIcons.table2,
+          buttonKey: detailButtonKey,
         ),
-      ),
-    );
-  }
-}
-
-class _ViewModeSegmentButton extends StatefulWidget {
-  final String tooltip;
-  final IconData icon;
-  final bool isSelected;
-  final LyraThemeTokens tokens;
-  final VoidCallback onTap;
-
-  const _ViewModeSegmentButton({
-    super.key,
-    required this.tooltip,
-    required this.icon,
-    required this.isSelected,
-    required this.tokens,
-    required this.onTap,
-  });
-
-  @override
-  State<_ViewModeSegmentButton> createState() => _ViewModeSegmentButtonState();
-}
-
-class _ViewModeSegmentButtonState extends State<_ViewModeSegmentButton> {
-  bool _isHovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = widget.tokens;
-    final bgColor = widget.isSelected
-        ? (tokens.isDark ? LyraColors.charcoal750 : const Color(0xFFFFFFFF))
-        : (_isHovered
-              ? (tokens.isDark
-                    ? LyraColors.charcoal850
-                    : LyraColors.zinc200.withValues(alpha: 0.6))
-              : (tokens.isDark
-                    ? LyraColors.charcoal950.withValues(alpha: 0.0)
-                    : const Color(0x00FFFFFF)));
-    final borderColor = widget.isSelected
-        ? (tokens.isDark ? LyraColors.charcoal700 : tokens.border)
-        : const Color(0x00000000);
-    final fgColor = widget.isSelected || _isHovered
-        ? tokens.text
-        : tokens.textMuted;
-
-    return LyraTooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: Container(
-            width: 28.0,
-            height: 24.0,
-            decoration: BoxDecoration(
-              color: bgColor,
-              borderRadius: BorderRadius.circular(5.0),
-              border: Border.all(color: borderColor, width: 1.0),
-            ),
-            child: Icon(widget.icon, size: 14.0, color: fgColor),
+        LyraViewModeOption<TrackListViewMode>(
+          value: TrackListViewMode.list,
+          tooltip: 'List View',
+          icon: LucideIcons.list,
+          buttonKey: listButtonKey,
+        ),
+        if (cardButtonKey != null)
+          LyraViewModeOption<TrackListViewMode>(
+            value: TrackListViewMode.card,
+            tooltip: 'Card View',
+            icon: LucideIcons.layoutGrid,
+            buttonKey: cardButtonKey,
           ),
-        ),
-      ),
+      ],
     );
   }
 }
@@ -621,17 +550,24 @@ List<Widget> buildTrackListTrailingChildren({
           ),
         ),
       );
+      final interactiveBadge = onInspectAudio != null
+          ? MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onInspectAudio,
+                child: badge,
+              ),
+            )
+          : badge;
       children.add(
-        onInspectAudio != null
-            ? MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onInspectAudio,
-                  child: badge,
-                ),
-              )
-            : badge,
+        SizedBox(
+          width: maxBadgeWidth,
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: interactiveBadge,
+          ),
+        ),
       );
     } else if (col == TrackColumn.duration &&
         (durationWidth == null || durationWidth > 0)) {
@@ -679,16 +615,20 @@ List<Widget> buildTrackListTrailingHeaderLabels({
         labels.add(const SizedBox(width: 10.0));
       }
       labels.add(
-        ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: metrics.maxBadgeWidth),
-          child:
-              labelBuilder?.call(col, false) ??
-              Text(
-                col.headerLabel,
-                style: style,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+        SizedBox(
+          width: metrics.maxBadgeWidth,
+          child: Align(
+            alignment: Alignment.centerRight,
+            child:
+                labelBuilder?.call(col, true) ??
+                Text(
+                  col.headerLabel,
+                  style: style,
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+          ),
         ),
       );
     } else if (col == TrackColumn.duration && metrics.durationWidth > 0) {
@@ -747,6 +687,10 @@ class TracksView extends StatefulWidget {
   final ValueChanged<Set<TrackColumn>>? onVisibleColumnsChanged;
   final List<TrackColumn>? columnOrder;
   final ValueChanged<List<TrackColumn>>? onColumnOrderChanged;
+  final Set<TrackColumn>? listVisibleColumns;
+  final ValueChanged<Set<TrackColumn>>? onListVisibleColumnsChanged;
+  final List<TrackColumn>? listColumnOrder;
+  final ValueChanged<List<TrackColumn>>? onListColumnOrderChanged;
   final VoidCallback? onImport;
   final MusicService? musicService;
   final PreferencesService? preferencesService;
@@ -755,6 +699,7 @@ class TracksView extends StatefulWidget {
   final Map<String, double>? columnWidths;
   final ValueChanged<Map<String, double>>? onColumnWidthsChanged;
   final TrackListViewMode? viewMode;
+  final ValueChanged<TrackListViewMode>? onViewModeChanged;
   final bool? showHeader;
 
   const TracksView({
@@ -790,6 +735,10 @@ class TracksView extends StatefulWidget {
     this.onVisibleColumnsChanged,
     this.columnOrder,
     this.onColumnOrderChanged,
+    this.listVisibleColumns,
+    this.onListVisibleColumnsChanged,
+    this.listColumnOrder,
+    this.onListColumnOrderChanged,
     this.onImport,
     this.musicService,
     this.preferencesService,
@@ -798,6 +747,7 @@ class TracksView extends StatefulWidget {
     this.columnWidths,
     this.onColumnWidthsChanged,
     this.viewMode,
+    this.onViewModeChanged,
     this.showHeader,
   });
 
@@ -808,6 +758,8 @@ class TracksView extends StatefulWidget {
 class _TracksViewState extends State<TracksView> {
   late List<TrackColumn> _internalColumnOrder;
   late Set<TrackColumn> _internalVisibleColumns;
+  late List<TrackColumn> _internalListColumnOrder;
+  late Set<TrackColumn> _internalListVisibleColumns;
   late Map<String, double> _columnWidths;
   late Map<String, double> _committedColumnWidths;
   late TrackListViewMode _localViewMode;
@@ -831,6 +783,21 @@ class _TracksViewState extends State<TracksView> {
   bool get _effectiveShowHeader => widget.showHeader ?? _localShowHeader;
   bool get _effectiveFilterBuilderExpanded =>
       widget.isFilterBuilderExpanded ?? _isFilterBuilderExpanded;
+
+  void _handleViewModeChanged(TrackListViewMode mode) {
+    if (_effectiveViewMode == mode) return;
+    if (_columnsOverlayController.isShowing) {
+      _columnsOverlayController.hide();
+    }
+    setState(() {
+      _localViewMode = mode;
+    });
+    if (widget.onViewModeChanged != null) {
+      widget.onViewModeChanged!(mode);
+    } else {
+      widget.preferencesService?.setTrackViewMode(mode);
+    }
+  }
 
   void _handleSort(TrackColumn col) {
     if (col == TrackColumn.index || col == TrackColumn.cover) return;
@@ -875,6 +842,28 @@ class _TracksViewState extends State<TracksView> {
             )
           : Set<TrackColumn>.from(TrackColumn.defaultVisibleColumns);
     }
+    if (widget.listColumnOrder == null) {
+      final savedListOrder = prefs.getTrackListColumnOrder();
+      _internalListColumnOrder = savedListOrder != null
+          ? normalizeTrackColumnOrder(
+              savedListOrder
+                  .map((n) => colMap[n])
+                  .whereType<TrackColumn>()
+                  .toList(),
+            )
+          : List<TrackColumn>.from(TrackColumn.values);
+    }
+    if (widget.listVisibleColumns == null) {
+      final savedListVisible = prefs.getTrackListVisibleColumns();
+      _internalListVisibleColumns = savedListVisible != null
+          ? normalizeTrackVisibleColumns(
+              savedListVisible
+                  .map((n) => colMap[n])
+                  .whereType<TrackColumn>()
+                  .toSet(),
+            )
+          : Set<TrackColumn>.from(TrackColumn.defaultVisibleColumns);
+    }
     if (widget.columnWidths == null) {
       _columnWidths = Map<String, double>.from(prefs.trackColumnWidths);
       _committedColumnWidths = Map<String, double>.from(_columnWidths);
@@ -896,6 +885,10 @@ class _TracksViewState extends State<TracksView> {
         widget.showHeader ?? widget.preferencesService?.showTrackHeader ?? true;
     _internalColumnOrder = _normalizeColumnOrder(widget.columnOrder);
     _internalVisibleColumns = _normalizeVisibleColumns(widget.visibleColumns);
+    _internalListColumnOrder = _normalizeColumnOrder(widget.listColumnOrder);
+    _internalListVisibleColumns = _normalizeVisibleColumns(
+      widget.listVisibleColumns,
+    );
     _syncColumnsFromPreferences();
     _columnWidths = Map<String, double>.from(
       widget.columnWidths ?? widget.preferencesService?.trackColumnWidths ?? {},
@@ -914,6 +907,18 @@ class _TracksViewState extends State<TracksView> {
       }
       _syncColumnsFromPreferences();
     });
+    if ((_effectiveViewMode == TrackListViewMode.card ||
+            widget.tracks.isEmpty) &&
+        _columnsOverlayController.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            (_effectiveViewMode == TrackListViewMode.card ||
+                widget.tracks.isEmpty) &&
+            _columnsOverlayController.isShowing) {
+          _columnsOverlayController.hide();
+        }
+      });
+    }
   }
 
   @override
@@ -943,6 +948,18 @@ class _TracksViewState extends State<TracksView> {
     if (widget.viewMode != null && widget.viewMode != oldWidget.viewMode) {
       _localViewMode = widget.viewMode!;
     }
+    if ((_effectiveViewMode == TrackListViewMode.card ||
+            widget.tracks.isEmpty) &&
+        _columnsOverlayController.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            (_effectiveViewMode == TrackListViewMode.card ||
+                widget.tracks.isEmpty) &&
+            _columnsOverlayController.isShowing) {
+          _columnsOverlayController.hide();
+        }
+      });
+    }
     if (widget.showHeader != null &&
         widget.showHeader != oldWidget.showHeader) {
       _localShowHeader = widget.showHeader!;
@@ -954,6 +971,16 @@ class _TracksViewState extends State<TracksView> {
     if (widget.visibleColumns != null &&
         widget.visibleColumns != oldWidget.visibleColumns) {
       _internalVisibleColumns = _normalizeVisibleColumns(widget.visibleColumns);
+    }
+    if (widget.listColumnOrder != null &&
+        widget.listColumnOrder != oldWidget.listColumnOrder) {
+      _internalListColumnOrder = _normalizeColumnOrder(widget.listColumnOrder);
+    }
+    if (widget.listVisibleColumns != null &&
+        widget.listVisibleColumns != oldWidget.listVisibleColumns) {
+      _internalListVisibleColumns = _normalizeVisibleColumns(
+        widget.listVisibleColumns,
+      );
     }
     if (widget.columnWidths != null &&
         widget.columnWidths != oldWidget.columnWidths) {
@@ -991,6 +1018,7 @@ class _TracksViewState extends State<TracksView> {
     }
 
     final primaryFocusContext = FocusManager.instance.primaryFocus?.context;
+    bool isActionableButton = false;
     if (primaryFocusContext != null) {
       final isEditingText =
           primaryFocusContext.findAncestorWidgetOfExactType<EditableText>() !=
@@ -998,17 +1026,19 @@ class _TracksViewState extends State<TracksView> {
       if (isEditingText) {
         return false;
       }
-      final isActionableButton =
+      isActionableButton =
           primaryFocusContext.findAncestorWidgetOfExactType<LyraButton>() !=
               null ||
           primaryFocusContext.findAncestorWidgetOfExactType<ShadButton>() !=
-              null;
-      if (isActionableButton) {
-        return false;
-      }
+              null ||
+          Actions.maybeFind<ActivateIntent>(primaryFocusContext) != null;
     }
 
     if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_columnsOverlayController.isShowing) {
+        _columnsOverlayController.hide();
+        return true;
+      }
       if (LyraContextMenuCoordinator.hideActive()) {
         return true;
       }
@@ -1062,6 +1092,9 @@ class _TracksViewState extends State<TracksView> {
 
     if (event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+      if (isActionableButton) {
+        return false;
+      }
       if (_selectedTrackIds.isNotEmpty) {
         final displayTracks = _getDisplayTracks();
         Track? trackToPlay;
@@ -1263,12 +1296,19 @@ class _TracksViewState extends State<TracksView> {
   static Set<TrackColumn> _normalizeVisibleColumns(Set<TrackColumn>? visible) =>
       normalizeTrackVisibleColumns(visible);
 
-  List<TrackColumn> get _effectiveColumnOrder => _internalColumnOrder;
-  Set<TrackColumn> get _effectiveVisibleColumns => _internalVisibleColumns;
+  bool get _isListMode => _effectiveViewMode == TrackListViewMode.list;
+
+  List<TrackColumn> get _effectiveColumnOrder =>
+      _isListMode ? _internalListColumnOrder : _internalColumnOrder;
+  Set<TrackColumn> get _effectiveVisibleColumns =>
+      _isListMode ? _internalListVisibleColumns : _internalVisibleColumns;
 
   void _toggleColumn(TrackColumn column) {
     if (column.isMandatory) return;
-    final current = Set<TrackColumn>.from(_internalVisibleColumns);
+    final isList = _isListMode;
+    final current = Set<TrackColumn>.from(
+      isList ? _internalListVisibleColumns : _internalVisibleColumns,
+    );
     if (current.contains(column)) {
       if (current.length > 1) {
         current.remove(column);
@@ -1278,33 +1318,60 @@ class _TracksViewState extends State<TracksView> {
     } else {
       current.add(column);
     }
-    widget.onVisibleColumnsChanged?.call(current);
-    if (widget.onVisibleColumnsChanged == null) {
-      widget.preferencesService?.setTrackVisibleColumns(
-        current.map((c) => c.name).toSet(),
-      );
+    if (isList) {
+      widget.onListVisibleColumnsChanged?.call(current);
+      if (widget.onListVisibleColumnsChanged == null) {
+        widget.preferencesService?.setTrackListVisibleColumns(
+          current.map((c) => c.name).toSet(),
+        );
+      }
+      setState(() {
+        _internalListVisibleColumns = current;
+      });
+    } else {
+      widget.onVisibleColumnsChanged?.call(current);
+      if (widget.onVisibleColumnsChanged == null) {
+        widget.preferencesService?.setTrackVisibleColumns(
+          current.map((c) => c.name).toSet(),
+        );
+      }
+      setState(() {
+        _internalVisibleColumns = current;
+      });
     }
-    setState(() {
-      _internalVisibleColumns = current;
-    });
   }
 
   void _onReorder(int oldIndex, int newIndex) {
     if (newIndex > oldIndex) {
       newIndex -= 1;
     }
-    final newOrder = List<TrackColumn>.from(_internalColumnOrder);
+    final isList = _isListMode;
+    final newOrder = List<TrackColumn>.from(
+      isList ? _internalListColumnOrder : _internalColumnOrder,
+    );
     final item = newOrder.removeAt(oldIndex);
     newOrder.insert(newIndex, item);
-    widget.onColumnOrderChanged?.call(newOrder);
-    if (widget.onColumnOrderChanged == null) {
-      widget.preferencesService?.setTrackColumnOrder(
-        newOrder.map((c) => c.name).toList(),
-      );
+    if (isList) {
+      widget.onListColumnOrderChanged?.call(newOrder);
+      if (widget.onListColumnOrderChanged == null) {
+        widget.preferencesService?.setTrackListColumnOrder(
+          newOrder.map((c) => c.name).toList(),
+        );
+      }
+      setState(() {
+        _internalListColumnOrder = newOrder;
+      });
+    } else {
+      widget.onColumnOrderChanged?.call(newOrder);
+      if (widget.onColumnOrderChanged == null) {
+        widget.preferencesService?.setTrackColumnOrder(
+          newOrder.map((c) => c.name).toList(),
+        );
+      }
+      setState(() {
+        _internalColumnOrder = newOrder;
+      });
     }
-    setState(() {
-      _internalColumnOrder = newOrder;
-    });
   }
 
   void _updateColumnWidth(String colName, double newWidth) {
@@ -1337,6 +1404,25 @@ class _TracksViewState extends State<TracksView> {
     final defaultVisible = Set<TrackColumn>.from(
       TrackColumn.defaultVisibleColumns,
     );
+    if (_isListMode) {
+      widget.onListColumnOrderChanged?.call(defaultOrder);
+      widget.onListVisibleColumnsChanged?.call(defaultVisible);
+      if (widget.onListColumnOrderChanged == null) {
+        widget.preferencesService?.setTrackListColumnOrder(
+          defaultOrder.map((c) => c.name).toList(),
+        );
+      }
+      if (widget.onListVisibleColumnsChanged == null) {
+        widget.preferencesService?.setTrackListVisibleColumns(
+          defaultVisible.map((c) => c.name).toSet(),
+        );
+      }
+      setState(() {
+        _internalListColumnOrder = defaultOrder;
+        _internalListVisibleColumns = defaultVisible;
+      });
+      return;
+    }
     final hadCustomWidths = _columnWidths.isNotEmpty;
     widget.onColumnOrderChanged?.call(defaultOrder);
     widget.onVisibleColumnsChanged?.call(defaultVisible);
@@ -1594,9 +1680,10 @@ class _TracksViewState extends State<TracksView> {
           ),
         );
 
-        return Row(
-          children: [
-            if (showIndex)
+        final leadingHeaderCells = <Widget>[];
+        for (final col in orderedVisible) {
+          if (col == TrackColumn.index) {
+            leadingHeaderCells.add(
               SizedBox(
                 width: indexWidth,
                 child: Align(
@@ -1609,7 +1696,9 @@ class _TracksViewState extends State<TracksView> {
                   ),
                 ),
               ),
-            if (showCover)
+            );
+          } else if (col == TrackColumn.cover) {
+            leadingHeaderCells.add(
               SizedBox(
                 width: 52.0,
                 child: Padding(
@@ -1622,6 +1711,13 @@ class _TracksViewState extends State<TracksView> {
                   ),
                 ),
               ),
+            );
+          }
+        }
+
+        return Row(
+          children: [
+            ...leadingHeaderCells,
             Expanded(
               child: _buildSortableListHeaderLabel(
                 col: TrackColumn.title,
@@ -1764,13 +1860,18 @@ class _TracksViewState extends State<TracksView> {
             GestureDetector(
               key: const Key('tracks_view_header'),
               behavior: HitTestBehavior.opaque,
-              onSecondaryTapDown: (details) => DraggableColumnsOverlay.showAt(
-                controller: _columnsOverlayController,
-                positionNotifier: _columnsPositionNotifier,
-                globalPosition: details.globalPosition,
-                context: context,
-                estimatedCardHeight: 60.0 + _effectiveColumnOrder.length * 36.0,
-              ),
+              onSecondaryTapDown:
+                  _effectiveViewMode == TrackListViewMode.card ||
+                      widget.tracks.isEmpty
+                  ? null
+                  : (details) => DraggableColumnsOverlay.showAt(
+                      controller: _columnsOverlayController,
+                      positionNotifier: _columnsPositionNotifier,
+                      globalPosition: details.globalPosition,
+                      context: context,
+                      estimatedCardHeight:
+                          60.0 + _effectiveColumnOrder.length * 36.0,
+                    ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: LyraSpacing.xl,
@@ -1876,6 +1977,15 @@ class _TracksViewState extends State<TracksView> {
                         },
                       ),
                     ],
+                    const SizedBox(width: LyraSpacing.sm),
+                    TrackViewModeToggle(
+                      key: const Key('tracks_view_mode_toggle'),
+                      mode: _effectiveViewMode,
+                      onModeChanged: _handleViewModeChanged,
+                      detailButtonKey: const Key('tracks_view_mode_detail'),
+                      listButtonKey: const Key('tracks_view_mode_list'),
+                      cardButtonKey: const Key('tracks_view_mode_card'),
+                    ),
                   ],
                 ),
               ),
@@ -1913,6 +2023,109 @@ class _TracksViewState extends State<TracksView> {
                   tokens,
                   effectiveFilterLabel,
                   effectiveClearFilter: effectiveClearFilter,
+                ),
+              )
+            else if (_effectiveViewMode == TrackListViewMode.card)
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () {
+                    if (_hasSelection) {
+                      setState(() {
+                        _clearSelection();
+                      });
+                    }
+                  },
+                  child: NotificationListener<ScrollStartNotification>(
+                    onNotification: (notification) {
+                      LyraContextMenuCoordinator.hideActive();
+                      return false;
+                    },
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final double width = constraints.maxWidth;
+                        int crossAxisCount = 2;
+                        if (width > 1200) {
+                          crossAxisCount = 5;
+                        } else if (width > 900) {
+                          crossAxisCount = 4;
+                        } else if (width > 600) {
+                          crossAxisCount = 3;
+                        }
+
+                        return GridView.builder(
+                          key: const Key('tracks_card_grid'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: LyraSpacing.xl,
+                            vertical: LyraSpacing.sm,
+                          ),
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: crossAxisCount,
+                                crossAxisSpacing: LyraSpacing.lg,
+                                mainAxisSpacing: LyraSpacing.lg,
+                                childAspectRatio: 0.78,
+                              ),
+                          itemCount: displayTracks.length,
+                          itemBuilder: (context, index) {
+                            final track = displayTracks[index];
+                            final isCurrent =
+                                widget.currentTrack?.id == track.id;
+                            final isSelected = _selectedTrackIds.contains(
+                              track.id,
+                            );
+                            final versionCount =
+                                widget.audioVersionCounts?[track.id] ??
+                                widget.audioVersionCounts?[track.pcmHash] ??
+                                1;
+                            final onInspectAudio = widget.onInspectAudio != null
+                                ? () => widget.onInspectAudio!(track)
+                                : (widget.onInspectTrack != null
+                                      ? () => widget.onInspectTrack!(track)
+                                      : null);
+
+                            return _TrackCard(
+                              key: ValueKey('track_card_${track.id}'),
+                              track: track,
+                              musicService: widget.musicService,
+                              isCurrent: isCurrent,
+                              isPlaying: isCurrent && widget.isPlaying,
+                              isSelected: isSelected,
+                              versionCount: versionCount,
+                              onTap: () =>
+                                  _handleTrackTap(track, displayTracks),
+                              onDoubleTap:
+                                  _effectiveActivationMode ==
+                                      TrackActivationMode.doubleClick
+                                  ? () => widget.onTrackSelected(track)
+                                  : null,
+                              onPlayNow: () => widget.onTrackSelected(track),
+                              onTogglePlay: widget.onTogglePlay,
+                              onPlayNext: widget.onPlayNext != null
+                                  ? () => widget.onPlayNext!(track)
+                                  : null,
+                              onAddToQueue: widget.onAddToQueue != null
+                                  ? () => widget.onAddToQueue!(track)
+                                  : null,
+                              onAddToPlaylist: widget.onAddToPlaylist != null
+                                  ? () => widget.onAddToPlaylist!(track)
+                                  : null,
+                              onInspectAudio: onInspectAudio,
+                              onManageTags: widget.onManageTrackTags != null
+                                  ? () => widget.onManageTrackTags!(track)
+                                  : null,
+                              onAssignWork: widget.onAssignTrackWork != null
+                                  ? () => widget.onAssignTrackWork!(track)
+                                  : null,
+                              onGoToAlbum: widget.onGoToAlbum,
+                              onGoToArtist: widget.onGoToArtist,
+                              tokens: tokens,
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
                 ),
               )
             else
@@ -2151,13 +2364,13 @@ class _TracksViewState extends State<TracksView> {
                       ),
                     );
 
-                    if (needsHorizontalScroll) {
-                      return SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: content,
-                      );
-                    }
-                    return content;
+                    return SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: needsHorizontalScroll
+                          ? const ClampingScrollPhysics()
+                          : const NeverScrollableScrollPhysics(),
+                      child: content,
+                    );
                   },
                 ),
               ),
@@ -2927,9 +3140,10 @@ class _TrackRowState extends State<_TrackRow> {
           durationWidth: metrics.durationWidth,
         );
 
-        return Row(
-          children: [
-            if (showIndex)
+        final leadingCells = <Widget>[];
+        for (final col in orderedVisible) {
+          if (col == TrackColumn.index) {
+            leadingCells.add(
               SizedBox(
                 width: indexWidth,
                 child: Align(
@@ -2960,7 +3174,9 @@ class _TrackRowState extends State<_TrackRow> {
                         ),
                 ),
               ),
-            if (showCover)
+            );
+          } else if (col == TrackColumn.cover) {
+            leadingCells.add(
               Padding(
                 padding: const EdgeInsets.only(right: 12.0),
                 child: TrackCoverThumbnail(
@@ -2970,6 +3186,13 @@ class _TrackRowState extends State<_TrackRow> {
                   size: 40.0,
                 ),
               ),
+            );
+          }
+        }
+
+        return Row(
+          children: [
+            ...leadingCells,
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -3136,6 +3359,398 @@ class _TrackRowState extends State<_TrackRow> {
                             _buildCell(col, tokens),
                       ],
                     ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TrackCard extends StatefulWidget {
+  final Track track;
+  final MusicService? musicService;
+  final bool isCurrent;
+  final bool isPlaying;
+  final bool isSelected;
+  final int versionCount;
+  final VoidCallback onTap;
+  final VoidCallback? onDoubleTap;
+  final VoidCallback? onPlayNow;
+  final VoidCallback? onTogglePlay;
+  final VoidCallback? onPlayNext;
+  final VoidCallback? onAddToQueue;
+  final VoidCallback? onAddToPlaylist;
+  final VoidCallback? onInspectAudio;
+  final VoidCallback? onManageTags;
+  final VoidCallback? onAssignWork;
+  final ValueChanged<String>? onGoToAlbum;
+  final ValueChanged<String>? onGoToArtist;
+  final LyraThemeTokens tokens;
+
+  const _TrackCard({
+    super.key,
+    required this.track,
+    this.musicService,
+    required this.isCurrent,
+    required this.isPlaying,
+    required this.isSelected,
+    this.versionCount = 1,
+    required this.onTap,
+    this.onDoubleTap,
+    this.onPlayNow,
+    this.onTogglePlay,
+    this.onPlayNext,
+    this.onAddToQueue,
+    this.onAddToPlaylist,
+    this.onInspectAudio,
+    this.onManageTags,
+    this.onAssignWork,
+    this.onGoToAlbum,
+    this.onGoToArtist,
+    required this.tokens,
+  });
+
+  @override
+  State<_TrackCard> createState() => _TrackCardState();
+}
+
+class _TrackCardState extends State<_TrackCard> {
+  bool _isHovered = false;
+  DateTime? _lastTapTime;
+
+  void _handleTap() {
+    LyraContextMenuCoordinator.hideActive();
+    final now = DateTime.now();
+    if (widget.onDoubleTap != null &&
+        _lastTapTime != null &&
+        now.difference(_lastTapTime!).inMilliseconds < 350) {
+      _lastTapTime = null;
+      widget.onDoubleTap!();
+      return;
+    }
+    _lastTapTime = now;
+    widget.onTap();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    final track = widget.track;
+    final isSelected = widget.isSelected;
+    final subtitleParts = <String>[
+      track.artist.trim().isNotEmpty ? track.artist : 'Unknown Artist',
+      if (track.album.trim().isNotEmpty) track.album,
+    ];
+
+    return RepaintBoundary(
+      child: LyraEntityContextMenu(
+        constraints: const BoxConstraints(minWidth: 180),
+        itemsBuilder: (context) => [
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.play, size: 16.0),
+            onPressed: widget.onPlayNow ?? widget.onTap,
+            child: const Text('Play Now'),
+          ),
+          if (widget.onPlayNext != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.listStart, size: 16.0),
+              onPressed: widget.onPlayNext,
+              child: const Text('Play Next'),
+            ),
+          if (widget.onAddToQueue != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.listEnd, size: 16.0),
+              onPressed: widget.onAddToQueue,
+              child: const Text('Add to Queue'),
+            ),
+          if (widget.onAddToPlaylist != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.folderPlus, size: 16.0),
+              onPressed: widget.onAddToPlaylist,
+              child: const Text('Add to Playlist...'),
+            ),
+          if (widget.onGoToAlbum != null && track.album.trim().isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.disc, size: 16.0),
+              onPressed: () => widget.onGoToAlbum!(track.album),
+              child: const Text('Go to Album'),
+            ),
+          if (widget.onGoToArtist != null && track.artist.trim().isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.mic2, size: 16.0),
+              onPressed: () => widget.onGoToArtist!(track.artist),
+              child: const Text('Go to Artist'),
+            ),
+          if (widget.onManageTags != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.tag, size: 16.0),
+              onPressed: widget.onManageTags,
+              child: const Text('Manage Tags...'),
+            ),
+          if (widget.onAssignWork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.layers, size: 16.0),
+              onPressed: widget.onAssignWork,
+              child: const Text('Assign Work...'),
+            ),
+          if (track.id.isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.copy, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: track.id,
+                label: 'Track ID',
+              ),
+              child: Text('Copy Track ID (${shortEntityHash(track.id)})'),
+            ),
+          if (track.pcmHash.trim().isNotEmpty)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.fingerprintPattern, size: 16.0),
+              onPressed: () => copyEntityHashToClipboard(
+                context,
+                value: track.pcmHash,
+                label: 'PCM Hash',
+              ),
+              child: Text('Copy PCM Hash (${shortEntityHash(track.pcmHash)})'),
+            ),
+          if (widget.onInspectAudio != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.info, size: 16.0),
+              onPressed: widget.onInspectAudio,
+              child: const Text('Inspect Audio'),
+            ),
+        ],
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _isHovered = true),
+          onExit: (_) => setState(() => _isHovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _handleTap,
+            child: Builder(
+              builder: (context) {
+                final perf =
+                    LyraDesignSystemScope.maybeOf(context)?.performance ??
+                    const LyraPerformanceConfig.high();
+                final systemDisable =
+                    MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+                final enableHoverScale =
+                    perf.hoverAnimationsEnabled && !systemDisable;
+
+                final qualityBadge = LyraBadge.secondary(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6.0,
+                    vertical: 2.0,
+                  ),
+                  child: Text(
+                    widget.versionCount > 1
+                        ? '${track.formattedQuality} · ${widget.versionCount}v'
+                        : track.formattedQuality,
+                    style: LyraTypography.small(tokens).copyWith(
+                      fontSize: 10.0,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                );
+
+                final card = LyraCard(
+                  padding: const EdgeInsets.all(LyraSpacing.md),
+                  border: isSelected
+                      ? Border.all(color: tokens.primary, width: 2.0)
+                      : (widget.isCurrent
+                            ? Border.all(
+                                color: tokens.primary.withValues(alpha: 0.5),
+                                width: 1.5,
+                              )
+                            : null),
+                  backgroundColor: isSelected
+                      ? tokens.primary.withValues(alpha: 0.12)
+                      : (widget.isCurrent ? tokens.surfaceSecondary : null),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: tokens.secondary,
+                            borderRadius: LyraRadius.mdRadius,
+                            border: Border.all(
+                              color: tokens.border.withValues(alpha: 0.5),
+                              width: 1.0,
+                            ),
+                          ),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              LyraCoverImage(
+                                entityKey: track.id.isNotEmpty
+                                    ? 'track:${track.id}:${track.albumTitle ?? ''}'
+                                    : null,
+                                loader:
+                                    widget.musicService != null &&
+                                        track.id.isNotEmpty
+                                    ? () => widget.musicService!.getTrackCover(
+                                        track.id,
+                                      )
+                                    : null,
+                                borderRadius: LyraRadius.mdRadius,
+                                fallback: Center(
+                                  child: Icon(
+                                    LucideIcons.music,
+                                    size: 40.0,
+                                    color: widget.isCurrent
+                                        ? tokens.primary
+                                        : tokens.textMuted,
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                top: LyraSpacing.sm,
+                                left: LyraSpacing.sm,
+                                right: LyraSpacing.sm,
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    Flexible(
+                                      child: widget.onInspectAudio != null
+                                          ? Semantics(
+                                              button: true,
+                                              label: 'Inspect Audio',
+                                              onTap: widget.onInspectAudio,
+                                              child: LyraTooltip(
+                                                message: 'Inspect Audio',
+                                                child: GestureDetector(
+                                                  behavior:
+                                                      HitTestBehavior.opaque,
+                                                  onTap: widget.onInspectAudio,
+                                                  child: qualityBadge,
+                                                ),
+                                              ),
+                                            )
+                                          : qualityBadge,
+                                    ),
+                                    if (isSelected) ...[
+                                      const SizedBox(width: 4.0),
+                                      Container(
+                                        padding: const EdgeInsets.all(3.0),
+                                        decoration: BoxDecoration(
+                                          color: tokens.primary,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(
+                                          LucideIcons.check,
+                                          size: 12.0,
+                                          color: tokens.primaryForeground,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              if (widget.isCurrent || _isHovered)
+                                Positioned(
+                                  bottom: LyraSpacing.sm,
+                                  right: LyraSpacing.sm,
+                                  child: Builder(
+                                    builder: (context) {
+                                      final VoidCallback playAction =
+                                          widget.isCurrent
+                                          ? (widget.onTogglePlay ??
+                                                widget.onPlayNow ??
+                                                widget.onTap)
+                                          : (widget.onPlayNow ?? widget.onTap);
+                                      final String playLabel =
+                                          widget.isCurrent && widget.isPlaying
+                                          ? 'Pause'
+                                          : 'Play';
+                                      final IconData playIcon = widget.isPlaying
+                                          ? (_isHovered
+                                                ? LucideIcons.pause
+                                                : LucideIcons.volume2)
+                                          : LucideIcons.play;
+                                      return Semantics(
+                                        button: true,
+                                        label: playLabel,
+                                        onTap: playAction,
+                                        child: LyraTooltip(
+                                          message: playLabel,
+                                          child: GestureDetector(
+                                            key: ValueKey(
+                                              'track_card_play_btn_${track.id}',
+                                            ),
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: playAction,
+                                            child: Container(
+                                              width: 28.0,
+                                              height: 28.0,
+                                              decoration: BoxDecoration(
+                                                color: tokens.primary,
+                                                shape: BoxShape.circle,
+                                              ),
+                                              child: Icon(
+                                                playIcon,
+                                                size: 14.0,
+                                                color: tokens.primaryForeground,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: LyraSpacing.md),
+                      Text(
+                        track.displayTitle,
+                        style: LyraTypography.h4(tokens).copyWith(
+                          color: widget.isCurrent ? tokens.primary : null,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2.0),
+                      Text(
+                        subtitleParts.join(' · '),
+                        style: LyraTypography.small(
+                          tokens,
+                        ).copyWith(color: tokens.textMuted),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: LyraSpacing.xs),
+                      Text(
+                        track.formattedDuration,
+                        style: LyraTypography.small(tokens).copyWith(
+                          color: tokens.textMuted,
+                          fontSize: 11.0,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+
+                if (!enableHoverScale) {
+                  return card;
+                }
+                return AnimatedScale(
+                  scale: _isHovered ? 1.02 : 1.0,
+                  duration: perf.duration(
+                    const Duration(milliseconds: 150),
+                    systemDisableAnimations: systemDisable,
+                  ),
+                  child: card,
+                );
+              },
             ),
           ),
         ),

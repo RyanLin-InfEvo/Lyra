@@ -701,13 +701,13 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
                         ),
                       );
 
-                      if (needsHorizontalScroll) {
-                        return SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: inner,
-                        );
-                      }
-                      return inner;
+                      return SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        physics: needsHorizontalScroll
+                            ? const ClampingScrollPhysics()
+                            : const NeverScrollableScrollPhysics(),
+                        child: inner,
+                      );
                     },
                   ),
                 ),
@@ -1244,7 +1244,7 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
       MediaQuery.textScalerOf(context).scale(1.0),
     );
     final itemExtent =
-        (_effectiveViewMode == TrackListViewMode.list ? 64.0 : 56.0) *
+        (_effectiveViewMode == TrackListViewMode.detail ? 56.0 : 64.0) *
         textScale;
     final itemKeys = <Key>[];
     final countMap = <String, int>{};
@@ -1936,15 +1936,15 @@ class _CollectionTrackRowState extends State<_CollectionTrackRow> {
                 ),
               ),
             ),
-            child: widget.viewMode == TrackListViewMode.list
-                ? _buildListRowContent(tokens)
-                : Row(
+            child: widget.viewMode == TrackListViewMode.detail
+                ? Row(
                     children: [
                       for (final col in widget.columnOrder)
                         if (widget.visibleColumns.contains(col))
                           _buildRowCell(col, tokens),
                     ],
-                  ),
+                  )
+                : _buildListRowContent(tokens),
           ),
         ),
       ),

@@ -1977,8 +1977,10 @@ void main() {
           LyraThemeTokens.dark().primaryForeground,
         );
 
-        // Reset restores defaults (including column widths) on Tracks target
+        // Reset restores defaults (including column widths) on Tracks target in Detail mode
         await tester.tap(find.text('Tracks Library'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('settings_view_mode_detail')));
         await tester.pumpAndSettle();
         await prefs.setTrackColumnWidths({'title': 280.0});
         expect(prefs.trackColumnWidths, {'title': 280.0});
