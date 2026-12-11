@@ -21,7 +21,9 @@ import '../../design_system/widgets/lyra_button.dart';
 import '../../design_system/widgets/lyra_checkbox.dart';
 import '../../design_system/widgets/lyra_copy_button.dart';
 import '../../widgets/draggable_columns_overlay.dart';
+import '../../widgets/lyra_local_image.dart';
 import '../../widgets/threshold_reorderable_drag_start_listener.dart';
+import '../models/image_asset.dart';
 import '../models/tag.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart';
@@ -76,6 +78,8 @@ class CollectionDetailView extends StatefulWidget {
   final VoidCallback? onManageEntityTags;
   final VoidCallback? onEditEntity;
   final VoidCallback? onDeleteEntity;
+  final VoidCallback? onManageArtwork;
+  final ImageAsset? heroBannerImage;
   final int entityTagsRevision;
   final String keyPrefix;
   final String backLabel;
@@ -136,6 +140,8 @@ class CollectionDetailView extends StatefulWidget {
     this.onManageEntityTags,
     this.onEditEntity,
     this.onDeleteEntity,
+    this.onManageArtwork,
+    this.heroBannerImage,
     this.entityTagsRevision = 0,
     required this.keyPrefix,
     required this.backLabel,
@@ -726,6 +732,222 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
         widget.subtitle != null && widget.subtitle!.trim().isNotEmpty;
     final metadataItems = _resolvedMetadataItems();
 
+    final hasBanner =
+        widget.heroBannerImage != null &&
+        (widget.heroBannerImage!.filePath?.trim().isNotEmpty ?? false);
+
+    final headerContent = Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: LyraSpacing.xl,
+        vertical: LyraSpacing.lg,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LyraButton.ghost(
+            key: Key('${prefix}_detail_back_button'),
+            size: LyraButtonSize.sm,
+            onPressed: widget.onBack,
+            padding: const EdgeInsets.symmetric(
+              horizontal: LyraSpacing.sm,
+              vertical: LyraSpacing.xs,
+            ),
+            leading: const Icon(LucideIcons.arrowLeft, size: 16.0),
+            child: Text(widget.backLabel),
+          ),
+          const SizedBox(height: LyraSpacing.md),
+          LayoutBuilder(
+            builder: (context, headerConstraints) {
+              final isCompactHeader = headerConstraints.maxWidth < 420.0;
+              final artworkSize = isCompactHeader ? 72.0 : 140.0;
+              final artworkShadows =
+                  (LyraDesignSystemScope.maybeOf(context)?.performance ??
+                          const LyraPerformanceConfig.high())
+                      .shadows(const [
+                        BoxShadow(
+                          color: Color(0x1A000000),
+                          blurRadius: 12.0,
+                          offset: Offset(0, 4),
+                        ),
+                      ]);
+              final artworkChild = widget.artworkBuilder != null
+                  ? widget.artworkBuilder!(context)
+                  : Center(
+                      child: Icon(
+                        widget.artworkIcon,
+                        size: isCompactHeader ? 32.0 : 56.0,
+                        color: widget.artworkAccentColor ?? tokens.primary,
+                      ),
+                    );
+              final artworkBox = _HeroArtworkFrame(
+                key: Key('${prefix}_hero_artwork'),
+                size: artworkSize,
+                isCompact: isCompactHeader,
+                tokens: tokens,
+                shadows: artworkShadows,
+                onManageArtwork: widget.onManageArtwork,
+                editLabel: widget.entityType == 'artist'
+                    ? 'Edit Images'
+                    : 'Edit Cover',
+                child: artworkChild,
+              );
+              final metadataColumn = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    widget.eyebrowLabel,
+                    style: LyraTypography.small(tokens).copyWith(
+                      fontSize: 11.0,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.2,
+                      color: tokens.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 4.0),
+                  Text(
+                    widget.title,
+                    style: LyraTypography.h2(tokens),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (hasSubtitle) ...[
+                    const SizedBox(height: 4.0),
+                    _buildSubtitle(tokens),
+                  ],
+                  if (hasDescription) ...[
+                    const SizedBox(height: 6.0),
+                    Text(
+                      widget.description!,
+                      style: LyraTypography.muted(tokens),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                  const SizedBox(height: 8.0),
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      for (var i = 0; i < metadataItems.length; i++) ...[
+                        if (i > 0)
+                          Text(
+                            ' • ',
+                            style: LyraTypography.small(
+                              tokens,
+                            ).copyWith(color: tokens.textMuted),
+                          ),
+                        Text(
+                          metadataItems[i],
+                          style: LyraTypography.small(tokens).copyWith(
+                            color: tokens.textMuted,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (_effectiveEntityTags.isNotEmpty) ...[
+                    const SizedBox(height: LyraSpacing.sm),
+                    Wrap(
+                      key: Key('${prefix}_detail_tags_wrap'),
+                      spacing: LyraSpacing.xs,
+                      runSpacing: LyraSpacing.xs,
+                      children: [
+                        for (final tag in _effectiveEntityTags)
+                          LyraBadge.outline(
+                            child: Text(
+                              tag.displayName,
+                              style: LyraTypography.small(
+                                tokens,
+                              ).copyWith(color: tokens.textMuted),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: LyraSpacing.md),
+                  Wrap(
+                    spacing: LyraSpacing.sm,
+                    runSpacing: LyraSpacing.sm,
+                    children: [
+                      LyraButton(
+                        key: Key('${prefix}_play_all_button'),
+                        size: LyraButtonSize.sm,
+                        onPressed: widget.tracks.isEmpty
+                            ? null
+                            : _handlePlayAll,
+                        leading: const Icon(LucideIcons.play, size: 16.0),
+                        child: const Text('Play All'),
+                      ),
+                      LyraButton.outline(
+                        key: Key('${prefix}_shuffle_all_button'),
+                        size: LyraButtonSize.sm,
+                        onPressed: widget.tracks.isEmpty
+                            ? null
+                            : _handleShuffleAll,
+                        leading: const Icon(LucideIcons.shuffle, size: 16.0),
+                        child: const Text('Shuffle All'),
+                      ),
+                      if (widget.onManageEntityTags != null)
+                        LyraButton.outline(
+                          key: Key('${prefix}_manage_tags_button'),
+                          size: LyraButtonSize.sm,
+                          onPressed: widget.onManageEntityTags,
+                          leading: const Icon(LucideIcons.tag, size: 14.0),
+                          child: const Text('Manage Tags'),
+                        ),
+                      if (widget.onEditEntity != null)
+                        LyraButton.outline(
+                          key: Key('${prefix}_edit_entity_button'),
+                          size: LyraButtonSize.sm,
+                          onPressed: widget.onEditEntity,
+                          leading: const Icon(LucideIcons.pencil, size: 14.0),
+                          child: const Text('Edit'),
+                        ),
+                      if (widget.onDeleteEntity != null)
+                        LyraButton.outline(
+                          key: Key('${prefix}_delete_entity_button'),
+                          size: LyraButtonSize.sm,
+                          onPressed: widget.onDeleteEntity,
+                          leading: Icon(
+                            LucideIcons.trash2,
+                            size: 14.0,
+                            color: tokens.destructive,
+                          ),
+                          child: Text(
+                            'Delete',
+                            style: TextStyle(color: tokens.destructive),
+                          ),
+                        ),
+                      ...widget.extraHeaderActions,
+                    ],
+                  ),
+                ],
+              );
+              if (isCompactHeader) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    artworkBox,
+                    const SizedBox(height: LyraSpacing.md),
+                    metadataColumn,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  artworkBox,
+                  const SizedBox(width: LyraSpacing.xl),
+                  Expanded(child: metadataColumn),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+
     return GestureDetector(
       key: Key('${prefix}_view_header'),
       behavior: HitTestBehavior.opaque,
@@ -736,216 +958,42 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
         context: context,
         estimatedCardHeight: 60.0 + _effectiveColumnOrder.length * 36.0,
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: LyraSpacing.xl,
-          vertical: LyraSpacing.lg,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            LyraButton.ghost(
-              key: Key('${prefix}_detail_back_button'),
-              size: LyraButtonSize.sm,
-              onPressed: widget.onBack,
-              padding: const EdgeInsets.symmetric(
-                horizontal: LyraSpacing.sm,
-                vertical: LyraSpacing.xs,
-              ),
-              leading: const Icon(LucideIcons.arrowLeft, size: 16.0),
-              child: Text(widget.backLabel),
-            ),
-            const SizedBox(height: LyraSpacing.md),
-            LayoutBuilder(
-              builder: (context, headerConstraints) {
-                final isCompactHeader = headerConstraints.maxWidth < 420.0;
-                final artworkSize = isCompactHeader ? 72.0 : 140.0;
-                final artworkShadows =
-                    (LyraDesignSystemScope.maybeOf(context)?.performance ??
-                            const LyraPerformanceConfig.high())
-                        .shadows(const [
-                          BoxShadow(
-                            color: Color(0x1A000000),
-                            blurRadius: 12.0,
-                            offset: Offset(0, 4),
-                          ),
-                        ]);
-                final artworkBox = Container(
-                  width: artworkSize,
-                  height: artworkSize,
-                  decoration: BoxDecoration(
-                    color: tokens.card,
-                    borderRadius: LyraRadius.lgRadius,
-                    border: Border.all(color: tokens.border, width: 1.0),
-                    boxShadow: artworkShadows.isEmpty ? null : artworkShadows,
+      child: hasBanner
+          ? ClipRect(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: RepaintBoundary(
+                      child: LyraLocalImage(
+                        key: Key('${prefix}_hero_banner_image'),
+                        filePath: widget.heroBannerImage!.filePath,
+                        fit: BoxFit.cover,
+                        opacity: 0.28,
+                        fallback: const SizedBox.shrink(),
+                      ),
+                    ),
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: widget.artworkBuilder != null
-                      ? widget.artworkBuilder!(context)
-                      : Center(
-                          child: Icon(
-                            widget.artworkIcon,
-                            size: isCompactHeader ? 32.0 : 56.0,
-                            color: widget.artworkAccentColor ?? tokens.primary,
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              tokens.background.withValues(alpha: 0.40),
+                              tokens.background,
+                            ],
                           ),
                         ),
-                );
-                final metadataColumn = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.eyebrowLabel,
-                      style: LyraTypography.small(tokens).copyWith(
-                        fontSize: 11.0,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2,
-                        color: tokens.textMuted,
                       ),
                     ),
-                    const SizedBox(height: 4.0),
-                    Text(
-                      widget.title,
-                      style: LyraTypography.h2(tokens),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (hasSubtitle) ...[
-                      const SizedBox(height: 4.0),
-                      _buildSubtitle(tokens),
-                    ],
-                    if (hasDescription) ...[
-                      const SizedBox(height: 6.0),
-                      Text(
-                        widget.description!,
-                        style: LyraTypography.muted(tokens),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                    const SizedBox(height: 8.0),
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        for (var i = 0; i < metadataItems.length; i++) ...[
-                          if (i > 0)
-                            Text(
-                              ' • ',
-                              style: LyraTypography.small(
-                                tokens,
-                              ).copyWith(color: tokens.textMuted),
-                            ),
-                          Text(
-                            metadataItems[i],
-                            style: LyraTypography.small(tokens).copyWith(
-                              color: tokens.textMuted,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    if (_effectiveEntityTags.isNotEmpty) ...[
-                      const SizedBox(height: LyraSpacing.sm),
-                      Wrap(
-                        key: Key('${prefix}_detail_tags_wrap'),
-                        spacing: LyraSpacing.xs,
-                        runSpacing: LyraSpacing.xs,
-                        children: [
-                          for (final tag in _effectiveEntityTags)
-                            LyraBadge.outline(
-                              child: Text(
-                                tag.displayName,
-                                style: LyraTypography.small(
-                                  tokens,
-                                ).copyWith(color: tokens.textMuted),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: LyraSpacing.md),
-                    Wrap(
-                      spacing: LyraSpacing.sm,
-                      runSpacing: LyraSpacing.sm,
-                      children: [
-                        LyraButton(
-                          key: Key('${prefix}_play_all_button'),
-                          size: LyraButtonSize.sm,
-                          onPressed: widget.tracks.isEmpty
-                              ? null
-                              : _handlePlayAll,
-                          leading: const Icon(LucideIcons.play, size: 16.0),
-                          child: const Text('Play All'),
-                        ),
-                        LyraButton.outline(
-                          key: Key('${prefix}_shuffle_all_button'),
-                          size: LyraButtonSize.sm,
-                          onPressed: widget.tracks.isEmpty
-                              ? null
-                              : _handleShuffleAll,
-                          leading: const Icon(LucideIcons.shuffle, size: 16.0),
-                          child: const Text('Shuffle All'),
-                        ),
-                        if (widget.onManageEntityTags != null)
-                          LyraButton.outline(
-                            key: Key('${prefix}_manage_tags_button'),
-                            size: LyraButtonSize.sm,
-                            onPressed: widget.onManageEntityTags,
-                            leading: const Icon(LucideIcons.tag, size: 14.0),
-                            child: const Text('Manage Tags'),
-                          ),
-                        if (widget.onEditEntity != null)
-                          LyraButton.outline(
-                            key: Key('${prefix}_edit_entity_button'),
-                            size: LyraButtonSize.sm,
-                            onPressed: widget.onEditEntity,
-                            leading: const Icon(LucideIcons.pencil, size: 14.0),
-                            child: const Text('Edit'),
-                          ),
-                        if (widget.onDeleteEntity != null)
-                          LyraButton.outline(
-                            key: Key('${prefix}_delete_entity_button'),
-                            size: LyraButtonSize.sm,
-                            onPressed: widget.onDeleteEntity,
-                            leading: Icon(
-                              LucideIcons.trash2,
-                              size: 14.0,
-                              color: tokens.destructive,
-                            ),
-                            child: Text(
-                              'Delete',
-                              style: TextStyle(color: tokens.destructive),
-                            ),
-                          ),
-                        ...widget.extraHeaderActions,
-                      ],
-                    ),
-                  ],
-                );
-                if (isCompactHeader) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      artworkBox,
-                      const SizedBox(height: LyraSpacing.md),
-                      metadataColumn,
-                    ],
-                  );
-                }
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    artworkBox,
-                    const SizedBox(width: LyraSpacing.xl),
-                    Expanded(child: metadataColumn),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
-      ),
+                  ),
+                  headerContent,
+                ],
+              ),
+            )
+          : headerContent,
     );
   }
 
@@ -2092,6 +2140,126 @@ class _CollectionColumnMenuItemState extends State<_CollectionColumnMenuItem> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroArtworkFrame extends StatefulWidget {
+  final double size;
+  final bool isCompact;
+  final LyraThemeTokens tokens;
+  final List<BoxShadow> shadows;
+  final VoidCallback? onManageArtwork;
+  final String editLabel;
+  final Widget child;
+
+  const _HeroArtworkFrame({
+    super.key,
+    required this.size,
+    required this.isCompact,
+    required this.tokens,
+    required this.shadows,
+    this.onManageArtwork,
+    this.editLabel = 'Edit Cover',
+    required this.child,
+  });
+
+  @override
+  State<_HeroArtworkFrame> createState() => _HeroArtworkFrameState();
+}
+
+class _HeroArtworkFrameState extends State<_HeroArtworkFrame> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    final canManage = widget.onManageArtwork != null;
+    final perf =
+        LyraDesignSystemScope.maybeOf(context)?.performance ??
+        const LyraPerformanceConfig.high();
+    final systemDisable = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
+    final frame = Container(
+      width: widget.size,
+      height: widget.size,
+      decoration: BoxDecoration(
+        color: tokens.card,
+        borderRadius: LyraRadius.lgRadius,
+        border: Border.all(
+          color: canManage && _isHovered ? tokens.primary : tokens.border,
+          width: 1.0,
+        ),
+        boxShadow: widget.shadows.isEmpty ? null : widget.shadows,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.child,
+          if (canManage)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: _isHovered ? 1.0 : 0.0,
+                  duration: perf.duration(
+                    const Duration(milliseconds: 160),
+                    systemDisableAnimations: systemDisable,
+                  ),
+                  curve: Curves.easeInOutCubic,
+                  child: Container(
+                    color: const Color(0x8A000000),
+                    alignment: Alignment.center,
+                    child: widget.isCompact
+                        ? const Icon(
+                            LucideIcons.camera,
+                            size: 20.0,
+                            color: Color(0xFFFFFFFF),
+                          )
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                LucideIcons.camera,
+                                size: 22.0,
+                                color: Color(0xFFFFFFFF),
+                              ),
+                              const SizedBox(height: 4.0),
+                              Text(
+                                widget.editLabel,
+                                style: LyraTypography.small(tokens).copyWith(
+                                  color: const Color(0xFFFFFFFF),
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (!canManage) {
+      return frame;
+    }
+
+    return Semantics(
+      button: true,
+      label: widget.editLabel,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _isHovered = true),
+        onExit: (_) => setState(() => _isHovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onManageArtwork,
+          child: frame,
         ),
       ),
     );

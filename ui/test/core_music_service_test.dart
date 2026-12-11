@@ -430,9 +430,9 @@ void main() {
     );
 
     test(
-      'getImageAsset passes search parameter to db.browse_table for Image and Entity_Images',
+      'getImageAsset enriches image metadata via ListImages without db.browse_table',
       () async {
-        final browseCalls = <Map<String, dynamic>>[];
+        final listImagesCalls = <Map<String, dynamic>>[];
         bridge.registerMockHandler('GetAsset', (params) {
           return {
             'code': 200,
@@ -454,46 +454,29 @@ void main() {
             'data': {'path': '/cas/img-hash-999.jpg'},
           };
         });
-        bridge.registerMockHandler('db.browse_table', (params) {
-          browseCalls.add(Map<String, dynamic>.from(params));
-          final table = params['table'];
-          final search = params['search'];
-          if (table == 'Image' && search == 'img-hash-999') {
-            return {
-              'code': 200,
-              'status': 'success',
-              'data': {
-                'rows': [
-                  {
-                    'image_hash': 'img-meta-999',
-                    'file_hash': 'img-hash-999',
-                    'width': 4000,
-                    'height': 4000,
-                    'dominant_color': '#223344',
-                  },
-                ],
-              },
-            };
-          }
-          if (table == 'Entity_Images' && search == 'img-meta-999') {
-            return {
-              'code': 200,
-              'status': 'success',
-              'data': {
-                'rows': [
-                  {
-                    'entity_id': 'alb-999',
-                    'image_hash': 'img-meta-999',
-                    'role': 'front',
-                  },
-                ],
-              },
-            };
-          }
+        bridge.registerMockHandler('ListImages', (params) {
+          listImagesCalls.add(Map<String, dynamic>.from(params));
           return {
             'code': 200,
             'status': 'success',
-            'data': {'rows': <dynamic>[]},
+            'data': {
+              'items': [
+                {
+                  'image_hash': 'img-meta-999',
+                  'file_hash': 'img-hash-999',
+                  'path': '/cas/img-hash-999.jpg',
+                  'mime_type': 'image/jpeg',
+                  'width': 4000,
+                  'height': 4000,
+                  'file_size': 102400,
+                  'dominant_color': '#223344',
+                  'reference_count': 2,
+                },
+              ],
+              'total': 1,
+              'offset': 0,
+              'limit': 200,
+            },
           };
         });
 
@@ -503,21 +486,9 @@ void main() {
         expect(img.width, 4000);
         expect(img.height, 4000);
         expect(img.dominantColor, '#223344');
-        expect(img.role, 'front');
+        expect(img.referenceCount, 2);
         expect(img.filePath, '/cas/img-hash-999.jpg');
-        expect(
-          browseCalls.any(
-            (c) => c['table'] == 'Image' && c['search'] == 'img-hash-999',
-          ),
-          isTrue,
-        );
-        expect(
-          browseCalls.any(
-            (c) =>
-                c['table'] == 'Entity_Images' && c['search'] == 'img-meta-999',
-          ),
-          isTrue,
-        );
+        expect(listImagesCalls, isNotEmpty);
       },
     );
 

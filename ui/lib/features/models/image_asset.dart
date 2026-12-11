@@ -39,6 +39,15 @@ class ImageAsset {
   /// Local filesystem path to the image blob in CAS storage, when resolved.
   final String? filePath;
 
+  /// Whether this cover was explicitly set on the entity (`true`) vs. inherited/fallback (`false`).
+  final bool? isCustom;
+
+  /// Number of entity links referencing this image asset (populated by `ListImages`).
+  final int? referenceCount;
+
+  /// Human-readable label describing the image's primary linked entity or source (populated by `ListImages`).
+  final String? sourceLabel;
+
   const ImageAsset({
     required this.imageHash,
     required this.fileHash,
@@ -50,6 +59,9 @@ class ImageAsset {
     this.fileSize,
     this.colorFormat,
     this.filePath,
+    this.isCustom,
+    this.referenceCount,
+    this.sourceLabel,
   });
 
   /// Formatted color depth or format (e.g. '24-bit RGB', '32-bit RGBA').
@@ -130,6 +142,11 @@ class ImageAsset {
       return null;
     }
 
+    bool? parseNullableBool(dynamic val) {
+      if (val is bool) return val;
+      return null;
+    }
+
     return ImageAsset(
       imageHash: (json['image_hash'] ?? json['imageHash'])?.toString() ?? '',
       fileHash: (json['file_hash'] ?? json['fileHash'])?.toString() ?? '',
@@ -143,6 +160,11 @@ class ImageAsset {
       colorFormat: (json['color_format'] ?? json['colorFormat'])?.toString(),
       filePath: (json['path'] ?? json['file_path'] ?? json['filePath'])
           ?.toString(),
+      isCustom: parseNullableBool(json['is_custom'] ?? json['isCustom']),
+      referenceCount: parseNullableInt(
+        json['reference_count'] ?? json['referenceCount'],
+      ),
+      sourceLabel: (json['source_label'] ?? json['sourceLabel'])?.toString(),
     );
   }
 
@@ -159,6 +181,9 @@ class ImageAsset {
       if (fileSize != null) 'file_size': fileSize,
       if (colorFormat != null) 'color_format': colorFormat,
       if (filePath != null) 'path': filePath,
+      if (isCustom != null) 'is_custom': isCustom,
+      if (referenceCount != null) 'reference_count': referenceCount,
+      if (sourceLabel != null) 'source_label': sourceLabel,
     };
   }
 
@@ -174,6 +199,9 @@ class ImageAsset {
     int? fileSize,
     String? colorFormat,
     String? filePath,
+    bool? isCustom,
+    int? referenceCount,
+    String? sourceLabel,
   }) {
     return ImageAsset(
       imageHash: imageHash ?? this.imageHash,
@@ -186,6 +214,9 @@ class ImageAsset {
       fileSize: fileSize ?? this.fileSize,
       colorFormat: colorFormat ?? this.colorFormat,
       filePath: filePath ?? this.filePath,
+      isCustom: isCustom ?? this.isCustom,
+      referenceCount: referenceCount ?? this.referenceCount,
+      sourceLabel: sourceLabel ?? this.sourceLabel,
     );
   }
 
@@ -202,7 +233,10 @@ class ImageAsset {
         other.mimeType == mimeType &&
         other.fileSize == fileSize &&
         other.colorFormat == colorFormat &&
-        other.filePath == filePath;
+        other.filePath == filePath &&
+        other.isCustom == isCustom &&
+        other.referenceCount == referenceCount &&
+        other.sourceLabel == sourceLabel;
   }
 
   @override
@@ -217,6 +251,9 @@ class ImageAsset {
     fileSize,
     colorFormat,
     filePath,
+    isCustom,
+    referenceCount,
+    sourceLabel,
   );
 
   @override
@@ -231,7 +268,10 @@ class ImageAsset {
         'mimeType: $mimeType, '
         'fileSize: $fileSize, '
         'colorFormat: $colorFormat, '
-        'filePath: $filePath'
+        'filePath: $filePath, '
+        'isCustom: $isCustom, '
+        'referenceCount: $referenceCount, '
+        'sourceLabel: $sourceLabel'
         ')';
   }
 }

@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'package:flutter/foundation.dart';
+
 import '../models/album.dart';
 import '../models/artist.dart';
 import '../models/audio.dart';
 import '../models/cas_object.dart';
+import '../models/cover_tile_set.dart';
 import '../models/image_asset.dart';
 import '../models/playlist.dart';
 import '../models/source_data.dart';
@@ -223,6 +226,56 @@ abstract class MusicService {
   /// Resolve cover art image asset (including local file path) for [playlistId].
   Future<ImageAsset?> getPlaylistCover(String playlistId);
 
+  /// Monotonically increasing revision counter that increments whenever cover art
+  /// or collection membership changes, allowing UI views to invalidate cached covers.
+  ValueListenable<int> get coverRevision => const _ZeroCoverRevision();
+
+  /// Resolve cover art image asset (including local file path) for [tagId].
+  Future<ImageAsset?> getTagCover(String tagId);
+
+  /// Resolve cover art image asset (including local file path) for [workId].
+  Future<ImageAsset?> getWorkCover(String workId);
+
+  /// Resolve a collection's cover tile set (`custom`, `mosaic`, or `empty`).
+  Future<CoverTileSet> getCollectionCoverTiles(
+    String entityId, {
+    int maxTiles = 9,
+  });
+
+  /// Fetch all images linked directly to [entityId], optionally filtered by [role].
+  Future<List<ImageAsset>> getEntityImages(String entityId, {String? role});
+
+  /// Ingest an image file at [sourcePath] into CAS storage.
+  Future<ImageAsset> ingestImage(
+    String sourcePath, {
+    String sourceType = 'local_import',
+    String? note,
+  });
+
+  /// Link an ingested [imageHash] to [entityId] with the specified semantic [role].
+  Future<ImageAsset> setEntityImage({
+    required String entityId,
+    required String imageHash,
+    required String role,
+    bool? replaceRole,
+  });
+
+  /// Unlink image association(s) from [entityId] filtered by [imageHash] and/or [role].
+  Future<int> unlinkEntityImage({
+    required String entityId,
+    String? imageHash,
+    String? role,
+  });
+
+  /// List CAS images with pagination, optionally scoped to candidates for [entityId]
+  /// or filtered by [search].
+  Future<ImagePage> listImages({
+    int offset = 0,
+    int limit = 50,
+    String? entityId,
+    String? search,
+  });
+
   /// Fetch all tracks belonging to [albumId].
   Future<List<Track>> getAlbumTracks(String albumId);
 
@@ -231,4 +284,17 @@ abstract class MusicService {
 
   /// Fetch all albums associated with [artistId].
   Future<List<Album>> getArtistAlbums(String artistId);
+}
+
+class _ZeroCoverRevision implements ValueListenable<int> {
+  const _ZeroCoverRevision();
+
+  @override
+  int get value => 0;
+
+  @override
+  void addListener(VoidCallback listener) {}
+
+  @override
+  void removeListener(VoidCallback listener) {}
 }

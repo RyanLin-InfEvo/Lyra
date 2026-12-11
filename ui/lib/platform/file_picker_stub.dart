@@ -20,6 +20,20 @@ const Set<String> kSupportedAudioExtensions = {
   '.webm',
 };
 
+/// Canonical supported image file extensions (stub for Web / non-IO targets).
+const Set<String> kSupportedImageExtensions = {
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.tiff',
+  '.tif',
+  '.avif',
+  '.heic',
+};
+
 /// Maximum nested subfolder levels allowed during recursive folder scanning.
 const int kDefaultMaxSubfolderDepth = 4;
 
@@ -51,6 +65,16 @@ bool isSupportedAudioFilePath(String filePath) {
   return kSupportedAudioExtensions.contains(ext);
 }
 
+/// Returns true if [filePath] has a non-dotfile basename with a supported image extension.
+bool isSupportedImageFilePath(String filePath) {
+  final segments = filePath.split(RegExp(r'[/\\]'));
+  final baseName = segments.isEmpty ? '' : segments.last;
+  final dotIndex = baseName.lastIndexOf('.');
+  if (dotIndex <= 0) return false;
+  final ext = baseName.substring(dotIndex).toLowerCase();
+  return kSupportedImageExtensions.contains(ext);
+}
+
 /// Web / non-IO stub for path kind inspection.
 Future<LocalPathKind> inspectLocalPathKind(String rawPath) async =>
     LocalPathKind.missing;
@@ -78,3 +102,10 @@ pickLocalAudioFilesWithStatus() async =>
 /// Directory picking stub for Web / non-IO targets.
 Future<({bool pickerAvailable, String? path})>
 pickLocalDirectoryWithStatus() async => (pickerAvailable: false, path: null);
+
+/// Web / non-IO stub for desktop image file picking.
+Future<String?> pickImageFile() async => null;
+
+/// Detailed image file-picking result for Web / non-IO targets.
+Future<({bool pickerAvailable, String? path})>
+pickImageFileWithStatus() async => (pickerAvailable: false, path: null);

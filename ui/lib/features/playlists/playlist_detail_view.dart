@@ -5,7 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../../design_system/factory/lyra_design_system_scope.dart';
-import '../../widgets/lyra_local_image.dart';
+import '../../widgets/lyra_cover_mosaic.dart';
 import '../common/collection_detail_view.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
@@ -36,6 +36,7 @@ class PlaylistDetailView extends StatelessWidget {
   final ValueChanged<Track>? onManageTrackTags;
   final ValueChanged<Track>? onAssignTrackWork;
   final VoidCallback? onManageEntityTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEditEntity;
   final VoidCallback? onDeleteEntity;
   final int entityTagsRevision;
@@ -81,6 +82,7 @@ class PlaylistDetailView extends StatelessWidget {
     this.onManageTrackTags,
     this.onAssignTrackWork,
     this.onManageEntityTags,
+    this.onManageArtwork,
     this.onEditEntity,
     this.onDeleteEntity,
     this.entityTagsRevision = 0,
@@ -114,6 +116,7 @@ class PlaylistDetailView extends StatelessWidget {
       entityId: playlist.id,
       entityType: 'playlist',
       onManageEntityTags: onManageEntityTags,
+      onManageArtwork: onManageArtwork,
       onEditEntity: onEditEntity,
       onDeleteEntity: onDeleteEntity,
       entityTagsRevision: entityTagsRevision,
@@ -128,9 +131,11 @@ class PlaylistDetailView extends StatelessWidget {
       artworkBuilder: musicService != null && playlist.id.isNotEmpty
           ? (context) {
               final tokens = LyraDesignSystemScope.of(context).tokens;
-              return LyraCoverImage(
+              return LyraCoverMosaic(
                 entityKey: 'playlist:${playlist.id}',
-                loader: () => musicService!.getPlaylistCover(playlist.id),
+                loader: () =>
+                    musicService!.getCollectionCoverTiles(playlist.id),
+                revisionListenable: musicService!.coverRevision,
                 fallback: Center(
                   child: Icon(
                     LucideIcons.listMusic,

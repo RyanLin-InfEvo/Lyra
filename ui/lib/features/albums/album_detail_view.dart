@@ -33,6 +33,7 @@ class AlbumDetailView extends StatelessWidget {
   final ValueChanged<Track>? onManageTrackTags;
   final ValueChanged<Track>? onAssignTrackWork;
   final VoidCallback? onManageEntityTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEditEntity;
   final VoidCallback? onDeleteEntity;
   final int entityTagsRevision;
@@ -78,6 +79,7 @@ class AlbumDetailView extends StatelessWidget {
     this.onManageTrackTags,
     this.onAssignTrackWork,
     this.onManageEntityTags,
+    this.onManageArtwork,
     this.onEditEntity,
     this.onDeleteEntity,
     this.entityTagsRevision = 0,
@@ -131,6 +133,7 @@ class AlbumDetailView extends StatelessWidget {
       entityId: album.id,
       entityType: 'album',
       onManageEntityTags: onManageEntityTags,
+      onManageArtwork: onManageArtwork,
       onEditEntity: onEditEntity,
       onDeleteEntity: onDeleteEntity,
       entityTagsRevision: entityTagsRevision,
@@ -154,6 +157,7 @@ class AlbumDetailView extends StatelessWidget {
             loader: musicService != null && album.id.isNotEmpty
                 ? () => musicService!.getAlbumCover(album.id)
                 : null,
+            revisionListenable: musicService?.coverRevision,
             fallback: Center(
               child: Icon(LucideIcons.disc, size: 52.0, color: tokens.primary),
             ),

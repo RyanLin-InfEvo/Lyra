@@ -303,6 +303,8 @@ class _LyraPlayerBarState extends State<LyraPlayerBar> {
                                         ? () => widget.musicService!
                                               .getTrackCover(currentTrack!.id)
                                         : null,
+                                    revisionListenable:
+                                        widget.musicService?.coverRevision,
                                     width: 42.0,
                                     height: 42.0,
                                     borderRadius: LyraRadius.mdRadius,

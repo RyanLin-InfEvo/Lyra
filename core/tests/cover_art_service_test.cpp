@@ -54,7 +54,7 @@ bool test_album_cover(const std::string &temp_dir) {
     // 1. Non-existent album
     auto res_err = service.get_album_cover("non-existent-album-id");
     assert(!res_err.has_value());
-    assert(res_err.error().type == ErrorType::NotFound);
+    assert(res_err.error().type == ErrorType::AlbumNotFound);
 
     // 2. Create album
     Album album;
@@ -122,7 +122,7 @@ bool test_track_cover_and_fallback(const std::string &temp_dir) {
     // 1. Non-existent track
     auto res_err = service.get_track_cover("non-existent-track-id");
     assert(!res_err.has_value());
-    assert(res_err.error().type == ErrorType::NotFound);
+    assert(res_err.error().type == ErrorType::TrackNotFound);
 
     // 2. Create Album & Album cover
     Album album;

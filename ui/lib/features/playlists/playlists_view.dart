@@ -15,11 +15,13 @@ import '../../design_system/widgets/lyra_badge.dart';
 import '../../design_system/widgets/lyra_button.dart';
 import '../../design_system/widgets/lyra_card.dart';
 import '../../widgets/draggable_columns_overlay.dart';
+import '../../widgets/lyra_cover_mosaic.dart';
 import '../common/batch_action_toolbar.dart';
 import '../common/context_menu_coordinator.dart';
 import '../common/entity_context_menu.dart';
 import '../common/library_view_mode_toggle.dart';
 import '../models/playlist.dart';
+import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 
 /// Columns available in the Playlists list view.
@@ -125,6 +127,7 @@ class PlaylistColumn {
 /// Responsive grid view of curated and user playlists with multi-selection support.
 class PlaylistsView extends StatefulWidget {
   final List<Playlist> playlists;
+  final MusicService? musicService;
   final ValueChanged<Playlist>? onPlaylistSelected;
   final VoidCallback? onNewPlaylist;
   final ValueChanged<List<Playlist>>? onBatchPlayNext;
@@ -134,6 +137,7 @@ class PlaylistsView extends StatefulWidget {
   final ValueChanged<Playlist>? onPlayNextPlaylist;
   final ValueChanged<Playlist>? onAddToQueuePlaylist;
   final ValueChanged<Playlist>? onManageTags;
+  final ValueChanged<Playlist>? onManageArtwork;
   final ValueChanged<Playlist>? onEditPlaylist;
   final ValueChanged<Playlist>? onDeletePlaylist;
   final LibraryViewMode? viewMode;
@@ -143,6 +147,7 @@ class PlaylistsView extends StatefulWidget {
   const PlaylistsView({
     super.key,
     required this.playlists,
+    this.musicService,
     this.onPlaylistSelected,
     this.onNewPlaylist,
     this.onBatchPlayNext,
@@ -152,6 +157,7 @@ class PlaylistsView extends StatefulWidget {
     this.onPlayNextPlaylist,
     this.onAddToQueuePlaylist,
     this.onManageTags,
+    this.onManageArtwork,
     this.onEditPlaylist,
     this.onDeletePlaylist,
     this.viewMode,
@@ -722,6 +728,7 @@ class _PlaylistsViewState extends State<PlaylistsView> {
                         return _PlaylistListRow(
                           key: ValueKey('playlist_row_${playlist.id}'),
                           playlist: playlist,
+                          musicService: widget.musicService,
                           isSelected: isSelected,
                           orderedVisibleColumns: orderedVisible,
                           textScale: textScale,
@@ -734,6 +741,9 @@ class _PlaylistsViewState extends State<PlaylistsView> {
                               : null,
                           onManageTags: widget.onManageTags != null
                               ? () => widget.onManageTags!(playlist)
+                              : null,
+                          onManageArtwork: widget.onManageArtwork != null
+                              ? () => widget.onManageArtwork!(playlist)
                               : null,
                           onEdit: widget.onEditPlaylist != null
                               ? () => widget.onEditPlaylist!(playlist)
@@ -931,6 +941,7 @@ class _PlaylistsViewState extends State<PlaylistsView> {
                               );
                               return _PlaylistCard(
                                 playlist: playlist,
+                                musicService: widget.musicService,
                                 isSelected: isSelected,
                                 onTap: () => _handlePlaylistTap(playlist),
                                 onPlayNext: widget.onPlayNextPlaylist != null
@@ -943,6 +954,9 @@ class _PlaylistsViewState extends State<PlaylistsView> {
                                     : null,
                                 onManageTags: widget.onManageTags != null
                                     ? () => widget.onManageTags!(playlist)
+                                    : null,
+                                onManageArtwork: widget.onManageArtwork != null
+                                    ? () => widget.onManageArtwork!(playlist)
                                     : null,
                                 onEdit: widget.onEditPlaylist != null
                                     ? () => widget.onEditPlaylist!(playlist)
@@ -993,10 +1007,12 @@ class _PlaylistsViewState extends State<PlaylistsView> {
 
 class _PlaylistCard extends StatefulWidget {
   final Playlist playlist;
+  final MusicService? musicService;
   final VoidCallback onTap;
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onManageTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
@@ -1004,10 +1020,12 @@ class _PlaylistCard extends StatefulWidget {
 
   const _PlaylistCard({
     required this.playlist,
+    this.musicService,
     required this.onTap,
     this.onPlayNext,
     this.onAddToQueue,
     this.onManageTags,
+    this.onManageArtwork,
     this.onEdit,
     this.onDelete,
     required this.tokens,
@@ -1047,6 +1065,12 @@ class _PlaylistCardState extends State<_PlaylistCard> {
               leading: const Icon(LucideIcons.tag, size: 16.0),
               onPressed: widget.onManageTags,
               child: const Text('Manage Tags...'),
+            ),
+          if (widget.onManageArtwork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.image, size: 16.0),
+              onPressed: widget.onManageArtwork,
+              child: const Text('Edit Cover...'),
             ),
           if (playlist.id.isNotEmpty)
             ShadContextMenuItem(
@@ -1112,50 +1136,80 @@ class _PlaylistCardState extends State<_PlaylistCard> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 44.0,
-                              height: 44.0,
-                              decoration: BoxDecoration(
-                                color: tokens.secondary,
-                                borderRadius: LyraRadius.mdRadius,
-                              ),
-                              child: Center(
-                                child: Icon(
-                                  LucideIcons.listMusic,
-                                  size: 22.0,
-                                  color: tokens.primary,
-                                ),
+                        Expanded(
+                          child: Container(
+                            width: double.infinity,
+                            decoration: BoxDecoration(
+                              color: tokens.secondary,
+                              borderRadius: LyraRadius.mdRadius,
+                              border: Border.all(
+                                color: tokens.borderSubtle,
+                                width: 1.0,
                               ),
                             ),
-                            const Spacer(),
+                            clipBehavior: Clip.antiAlias,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                LyraCoverMosaic(
+                                  entityKey: playlist.id.isNotEmpty
+                                      ? 'playlist:${playlist.id}'
+                                      : null,
+                                  loader:
+                                      widget.musicService != null &&
+                                          playlist.id.isNotEmpty
+                                      ? () => widget.musicService!
+                                            .getCollectionCoverTiles(
+                                              playlist.id,
+                                            )
+                                      : null,
+                                  revisionListenable:
+                                      widget.musicService?.coverRevision,
+                                  fallback: Center(
+                                    child: Icon(
+                                      LucideIcons.listMusic,
+                                      size: 32.0,
+                                      color: tokens.primary,
+                                    ),
+                                  ),
+                                ),
+                                if (isSelected)
+                                  Positioned(
+                                    top: LyraSpacing.sm,
+                                    right: LyraSpacing.sm,
+                                    child: Container(
+                                      padding: const EdgeInsets.all(3.0),
+                                      decoration: BoxDecoration(
+                                        color: tokens.primary,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: Icon(
+                                        LucideIcons.check,
+                                        size: 12.0,
+                                        color: tokens.primaryForeground,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: LyraSpacing.md),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                playlist.displayTitle,
+                                style: LyraTypography.h4(tokens),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: LyraSpacing.xs),
                             LyraBadge.secondary(
                               child: Text('${playlist.trackCount} tracks'),
                             ),
-                            if (isSelected) ...[
-                              const SizedBox(width: 8.0),
-                              Container(
-                                padding: const EdgeInsets.all(3.0),
-                                decoration: BoxDecoration(
-                                  color: tokens.primary,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  LucideIcons.check,
-                                  size: 12.0,
-                                  color: Color(0xFFFFFFFF),
-                                ),
-                              ),
-                            ],
                           ],
-                        ),
-                        const Spacer(),
-                        Text(
-                          playlist.displayTitle,
-                          style: LyraTypography.h4(tokens),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 2.0),
                         Text(
@@ -1163,7 +1217,7 @@ class _PlaylistCardState extends State<_PlaylistCard> {
                           style: LyraTypography.small(
                             tokens,
                           ).copyWith(color: tokens.textMuted),
-                          maxLines: 2,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ],
@@ -1181,6 +1235,7 @@ class _PlaylistCardState extends State<_PlaylistCard> {
 
 class _PlaylistListRow extends StatefulWidget {
   final Playlist playlist;
+  final MusicService? musicService;
   final bool isSelected;
   final List<PlaylistColumn> orderedVisibleColumns;
   final double textScale;
@@ -1188,6 +1243,7 @@ class _PlaylistListRow extends StatefulWidget {
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onManageTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
@@ -1195,6 +1251,7 @@ class _PlaylistListRow extends StatefulWidget {
   const _PlaylistListRow({
     super.key,
     required this.playlist,
+    this.musicService,
     required this.isSelected,
     required this.orderedVisibleColumns,
     required this.textScale,
@@ -1202,6 +1259,7 @@ class _PlaylistListRow extends StatefulWidget {
     this.onPlayNext,
     this.onAddToQueue,
     this.onManageTags,
+    this.onManageArtwork,
     this.onEdit,
     this.onDelete,
     required this.tokens,
@@ -1237,11 +1295,27 @@ class _PlaylistListRowState extends State<_PlaylistListRow> {
                 color: tokens.secondary,
                 borderRadius: LyraRadius.smRadius,
               ),
-              child: Center(
-                child: Icon(
-                  LucideIcons.listMusic,
-                  size: 18.0,
-                  color: tokens.primary,
+              clipBehavior: Clip.antiAlias,
+              child: LyraCoverMosaic(
+                entityKey: playlist.id.isNotEmpty
+                    ? 'playlist:${playlist.id}'
+                    : null,
+                loader: widget.musicService != null && playlist.id.isNotEmpty
+                    ? () => widget.musicService!.getCollectionCoverTiles(
+                        playlist.id,
+                      )
+                    : null,
+                revisionListenable: widget.musicService?.coverRevision,
+                width: 40.0,
+                height: 40.0,
+                minTileExtent: 18.0,
+                borderRadius: LyraRadius.smRadius,
+                fallback: Center(
+                  child: Icon(
+                    LucideIcons.listMusic,
+                    size: 18.0,
+                    color: tokens.primary,
+                  ),
                 ),
               ),
             ),
@@ -1356,6 +1430,12 @@ class _PlaylistListRowState extends State<_PlaylistListRow> {
               leading: const Icon(LucideIcons.tag, size: 16.0),
               onPressed: widget.onManageTags,
               child: const Text('Manage Tags...'),
+            ),
+          if (widget.onManageArtwork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.image, size: 16.0),
+              onPressed: widget.onManageArtwork,
+              child: const Text('Edit Cover...'),
             ),
           if (playlist.id.isNotEmpty)
             ShadContextMenuItem(

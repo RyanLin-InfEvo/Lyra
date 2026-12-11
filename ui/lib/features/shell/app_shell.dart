@@ -1868,6 +1868,20 @@ class AppShellState extends State<AppShell> {
     );
   }
 
+  Future<void> _showManageArtworkDialog({
+    required String entityId,
+    required String entityType,
+    required String entityTitle,
+  }) async {
+    await showCoverManagerDialog(
+      context: context,
+      musicService: widget.musicService,
+      entityId: entityId,
+      entityType: entityType,
+      entityTitle: entityTitle,
+    );
+  }
+
   Future<void> _showEditPlaylistDialog(Playlist playlist) async {
     final scope = LyraDesignSystemScope.of(context);
     final result = await showDialog<EntityEditResult>(
@@ -1881,6 +1895,11 @@ class AppShellState extends State<AppShell> {
           kind: EntityEditKind.playlist,
           initialName: playlist.title,
           initialDescription: playlist.description,
+          onManageArtwork: () => _showManageArtworkDialog(
+            entityId: playlist.id,
+            entityType: 'playlist',
+            entityTitle: playlist.displayTitle,
+          ),
         ),
       ),
     );
@@ -1949,6 +1968,11 @@ class AppShellState extends State<AppShell> {
           kind: EntityEditKind.album,
           initialName: album.title,
           initialReleaseYear: album.releaseYear,
+          onManageArtwork: () => _showManageArtworkDialog(
+            entityId: album.id,
+            entityType: 'album',
+            entityTitle: album.displayTitle,
+          ),
         ),
       ),
     );
@@ -2019,6 +2043,11 @@ class AppShellState extends State<AppShell> {
         child: EntityEditDialog(
           kind: EntityEditKind.artist,
           initialName: artist.name,
+          onManageArtwork: () => _showManageArtworkDialog(
+            entityId: artist.id,
+            entityType: 'artist',
+            entityTitle: artist.displayName,
+          ),
         ),
       ),
     );
@@ -2086,6 +2115,11 @@ class AppShellState extends State<AppShell> {
           kind: EntityEditKind.tag,
           initialName: tag.name,
           initialCategory: tag.category,
+          onManageArtwork: () => _showManageArtworkDialog(
+            entityId: tag.id,
+            entityType: 'tag',
+            entityTitle: tag.displayName,
+          ),
         ),
       ),
     );
@@ -2174,6 +2208,11 @@ class AppShellState extends State<AppShell> {
         child: EntityEditDialog(
           kind: EntityEditKind.work,
           initialName: work.title,
+          onManageArtwork: () => _showManageArtworkDialog(
+            entityId: work.id,
+            entityType: 'work',
+            entityTitle: work.title,
+          ),
         ),
       ),
     );
@@ -2735,7 +2774,13 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: WorksView(
             works: _works,
+            musicService: widget.musicService,
             preferencesService: widget.preferencesService,
+            onManageArtwork: (work) => _showManageArtworkDialog(
+              entityId: work.id,
+              entityType: 'work',
+              entityTitle: work.title,
+            ),
             onManageTags: (work) => _showManageEntityTagsDialog(
               entityId: work.id,
               entityType: 'work',
@@ -2858,6 +2903,11 @@ class AppShellState extends State<AppShell> {
                   entityName: album.displayTitle,
                 ),
                 onEditEntity: () => _showEditAlbumDialog(album),
+                onManageArtwork: () => _showManageArtworkDialog(
+                  entityId: album.id,
+                  entityType: 'album',
+                  entityTitle: album.displayTitle,
+                ),
                 onDeleteEntity: () => _showDeleteAlbumDialog(album),
                 entityTagsRevision: _entityTagsRevision,
                 onTrackFocus: _handleInspectorTrackFocus,
@@ -2891,6 +2941,11 @@ class AppShellState extends State<AppShell> {
               entityName: album.displayTitle,
             ),
             onEditAlbum: _showEditAlbumDialog,
+            onManageArtwork: (album) => _showManageArtworkDialog(
+              entityId: album.id,
+              entityType: 'album',
+              entityTitle: album.displayTitle,
+            ),
             onDeleteAlbum: _showDeleteAlbumDialog,
             onBatchPlayNext: (albums) {
               final tracks = _tracksForAlbums(albums);
@@ -2962,6 +3017,11 @@ class AppShellState extends State<AppShell> {
                   entityName: album.displayTitle,
                 ),
                 onEditAlbum: _showEditAlbumDialog,
+                onManageAlbumArtwork: (album) => _showManageArtworkDialog(
+                  entityId: album.id,
+                  entityType: 'album',
+                  entityTitle: album.displayTitle,
+                ),
                 onDeleteAlbum: _showDeleteAlbumDialog,
                 playbackController: _playbackController,
                 currentTrack: _currentTrack,
@@ -2993,6 +3053,11 @@ class AppShellState extends State<AppShell> {
                   entityName: artist.displayName,
                 ),
                 onEditEntity: () => _showRenameArtistDialog(artist),
+                onManageArtwork: () => _showManageArtworkDialog(
+                  entityId: artist.id,
+                  entityType: 'artist',
+                  entityTitle: artist.displayName,
+                ),
                 onDeleteEntity: () => _showDeleteArtistDialog(artist),
                 entityTagsRevision: _entityTagsRevision,
                 onTrackFocus: _handleInspectorTrackFocus,
@@ -3005,8 +3070,14 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: ArtistsView(
             artists: _artists,
+            musicService: widget.musicService,
             preferencesService: widget.preferencesService,
             onArtistSelected: (artist) => _openArtistDetail(artist),
+            onManageArtwork: (artist) => _showManageArtworkDialog(
+              entityId: artist.id,
+              entityType: 'artist',
+              entityTitle: artist.displayName,
+            ),
             onPlayNextArtist: (artist) {
               final tracks = _tracksForArtists([artist]);
               if (tracks.isNotEmpty) {
@@ -3117,6 +3188,11 @@ class AppShellState extends State<AppShell> {
                   entityName: playlist.displayTitle,
                 ),
                 onEditEntity: () => _showEditPlaylistDialog(playlist),
+                onManageArtwork: () => _showManageArtworkDialog(
+                  entityId: playlist.id,
+                  entityType: 'playlist',
+                  entityTitle: playlist.displayTitle,
+                ),
                 onDeleteEntity: () => _showDeletePlaylistDialog(playlist),
                 entityTagsRevision: _entityTagsRevision,
                 onTrackFocus: _handleInspectorTrackFocus,
@@ -3129,8 +3205,14 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: PlaylistsView(
             playlists: _playlists,
+            musicService: widget.musicService,
             preferencesService: widget.preferencesService,
             onNewPlaylist: _handleNewPlaylist,
+            onManageArtwork: (playlist) => _showManageArtworkDialog(
+              entityId: playlist.id,
+              entityType: 'playlist',
+              entityTitle: playlist.displayTitle,
+            ),
             onPlaylistSelected: (playlist) {
               setState(() {
                 _selectedPlaylistId = playlist.id;
@@ -3215,6 +3297,11 @@ class AppShellState extends State<AppShell> {
                   });
                 },
                 onEditTag: () => _showEditTagDialog(tag),
+                onManageArtwork: () => _showManageArtworkDialog(
+                  entityId: tag.id,
+                  entityType: 'tag',
+                  entityTitle: tag.displayName,
+                ),
                 onDeleteTag: () => _showDeleteTagDialog(tag),
                 entityTagsRevision: _entityTagsRevision,
                 onBack: () => setState(() => _selectedTagDetailId = null),
@@ -3253,8 +3340,14 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: TagsView(
             tags: _tags,
+            musicService: widget.musicService,
             tagTrackCounts: _tagTrackCounts,
             onTagSelected: _openTagDetail,
+            onManageArtwork: (tag) => _showManageArtworkDialog(
+              entityId: tag.id,
+              entityType: 'tag',
+              entityTitle: tag.displayName,
+            ),
             onCreateTag:
                 ({required String name, required String category}) async {
                   await widget.musicService.createTag(
@@ -3686,6 +3779,23 @@ class AppShellState extends State<AppShell> {
                                                                               _handleTrackUpdated,
                                                                           onTagsChanged:
                                                                               _handleTagsChanged,
+                                                                          onManageArtwork: () {
+                                                                            final targetTrack =
+                                                                                _inspectedTrack ??
+                                                                                (_inspectedAsset !=
+                                                                                        null
+                                                                                    ? null
+                                                                                    : _currentTrack);
+                                                                            if (targetTrack !=
+                                                                                    null &&
+                                                                                targetTrack.id.isNotEmpty) {
+                                                                              _showManageArtworkDialog(
+                                                                                entityId: targetTrack.id,
+                                                                                entityType: 'track',
+                                                                                entityTitle: targetTrack.displayTitle,
+                                                                              );
+                                                                            }
+                                                                          },
                                                                           onResizeStart: () {
                                                                             setState(() {
                                                                               _isInspectorResizing = true;
@@ -3816,6 +3926,26 @@ class AppShellState extends State<AppShell> {
                                                                 ),
                                                             onAssignTrackWork:
                                                                 _showAssignWorkDialog,
+                                                            onManageArtwork: () {
+                                                              final activeTrack =
+                                                                  _currentTrack;
+                                                              if (activeTrack !=
+                                                                      null &&
+                                                                  activeTrack
+                                                                      .id
+                                                                      .isNotEmpty) {
+                                                                _showManageArtworkDialog(
+                                                                  entityId:
+                                                                      activeTrack
+                                                                          .id,
+                                                                  entityType:
+                                                                      'track',
+                                                                  entityTitle:
+                                                                      activeTrack
+                                                                          .displayTitle,
+                                                                );
+                                                              }
+                                                            },
                                                             onActiveAudioChanged: (newPcmHash) {
                                                               final activeTrack =
                                                                   _currentTrack;

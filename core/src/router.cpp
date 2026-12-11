@@ -20,6 +20,7 @@
 #include "controllers/artist_controller.h"
 #include "controllers/asset_controller.h"
 #include "controllers/audio_controller.h"
+#include "controllers/image_controller.h"
 #include "controllers/playlist_controller.h"
 #include "controllers/source_data_controller.h"
 #include "controllers/tag_controller.h"
@@ -34,6 +35,7 @@
 #include "services/cover_art_service.h"
 #include "services/database_context.h"
 #include "services/database_maintenance_service.h"
+#include "services/image_service.h"
 #include "services/ingestion_service.h"
 #include "services/playback_service.h"
 #include "services/repositories/sqlite/sqlite_album_repository.h"
@@ -194,7 +196,16 @@ Router::Router(const std::string &db_path) {
         *m_artist_repo,
         *m_playlist_repo,
         *m_asset_repo,
+        m_storage_root,
+        m_tag_repo.get(),
+        m_work_repo.get());
+    m_image_service = std::make_unique<ImageService>(
+        *m_db_context,
+        *m_asset_repo,
+        *m_image_repo,
+        m_source_data_repo.get(),
         m_storage_root);
+    m_image_controller = std::make_unique<ImageController>(*m_image_service);
     m_playback_service = std::make_unique<PlaybackService>(
         m_storage_root,
         *m_audio_engine,
@@ -306,12 +317,19 @@ void Router::init_handlers() {
     m_handlers["GetWorksByTitle"] = [this](const json &p) { return handleGetWorksByTitle(p); };
     m_handlers["GetPlaylistsByTitle"] = [this](const json &p) { return handleGetPlaylistsByTitle(p); };
 
-    // Cover Art endpoints
+    // Cover Art & Image endpoints
     m_handlers["GetAlbumCover"] = [this](const json &p) { return handleGetAlbumCover(p); };
     m_handlers["GetTrackCover"] = [this](const json &p) { return handleGetTrackCover(p); };
     m_handlers["GetArtistCover"] = [this](const json &p) { return handleGetArtistCover(p); };
     m_handlers["GetPlaylistCover"] = [this](const json &p) { return handleGetPlaylistCover(p); };
+    m_handlers["GetTagCover"] = [this](const json &p) { return handleGetTagCover(p); };
+    m_handlers["GetWorkCover"] = [this](const json &p) { return handleGetWorkCover(p); };
+    m_handlers["GetCollectionCoverTiles"] = [this](const json &p) { return handleGetCollectionCoverTiles(p); };
     m_handlers["GetEntityImages"] = [this](const json &p) { return handleGetEntityImages(p); };
+    m_handlers["IngestImage"] = [this](const json &p) { return handleIngestImage(p); };
+    m_handlers["SetEntityImage"] = [this](const json &p) { return handleSetEntityImage(p); };
+    m_handlers["UnlinkEntityImage"] = [this](const json &p) { return handleUnlinkEntityImage(p); };
+    m_handlers["ListImages"] = [this](const json &p) { return handleListImages(p); };
 
     // Audio Engine Control endpoints
     m_handlers["audio.play"] = [this](const json &p) { return handleAudioPlay(p); };
@@ -1878,7 +1896,9 @@ json Router::handleGetPlaylistsByTitle(const json &params) {
 
 // --- Cover Art & Image Handlers ---
 
-json Router::build_image_response(const CoverResolutionResult &res) {
+namespace {
+
+json cover_resolution_to_json(const CoverResolutionResult &res) {
     json data;
     data["image_hash"] = res.image_hash;
     data["file_hash"] = res.file_hash;
@@ -1886,8 +1906,20 @@ json Router::build_image_response(const CoverResolutionResult &res) {
     data["mime_type"] = res.mime_type;
     data["width"] = res.width;
     data["height"] = res.height;
+    data["dominant_color"] = res.dominant_color;
+    if (res.role.has_value()) {
+        data["role"] = *res.role;
+    } else {
+        data["role"] = nullptr;
+    }
+    data["is_custom"] = res.is_custom;
+    return data;
+}
 
-    json response = ApiResponse::success(data);
+} // namespace
+
+json Router::build_image_response(const CoverResolutionResult &res) {
+    json response = ApiResponse::success(cover_resolution_to_json(res));
     response["status"] = "success";
     return response;
 }
@@ -2287,6 +2319,9 @@ json Router::handleGetEntityImages(const json &params) {
 
     std::string entity_id = params["entity_id"].get<std::string>();
     std::optional<std::string> role = JsonHelper::get_optional<std::string>(params, "role");
+    if (role.has_value() && !ImageService::is_valid_role(*role)) {
+        return ApiResponse::error(Error{ErrorType::InvalidValue, "Invalid image role: " + *role});
+    }
 
     auto res = m_cover_art_service->get_entity_images(entity_id, role);
     if (!res) {
@@ -2312,6 +2347,249 @@ json Router::handleGetEntityImages(const json &params) {
     }
 
     json response = ApiResponse::success(result_list);
+    response["status"] = "success";
+    return response;
+}
+
+json Router::handleGetTagCover(const json &params) {
+    if (auto err = JsonValidator::validate(params,
+                                           {{"tag_id", Type::String, true, StringFormat::UUID}});
+        err) return *err;
+
+    if (!m_cover_art_service) {
+        return ApiResponse::error(Error{ErrorType::DatabaseError, "Cover art service not available"});
+    }
+
+    std::string tag_id = params["tag_id"].get<std::string>();
+    auto res = m_cover_art_service->get_tag_cover(tag_id);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+
+    return build_image_response(res.value());
+}
+
+json Router::handleGetWorkCover(const json &params) {
+    if (auto err = JsonValidator::validate(params,
+                                           {{"work_id", Type::String, true, StringFormat::UUID}});
+        err) return *err;
+
+    if (!m_cover_art_service) {
+        return ApiResponse::error(Error{ErrorType::DatabaseError, "Cover art service not available"});
+    }
+
+    std::string work_id = params["work_id"].get<std::string>();
+    auto res = m_cover_art_service->get_work_cover(work_id);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+
+    return build_image_response(res.value());
+}
+
+json Router::handleGetCollectionCoverTiles(const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"entity_id", Type::String, true, StringFormat::UUID},
+                     {.key = "max_tiles", .expected_type = Type::Integer, .is_required = false, .min_int = 1, .max_int = 16}});
+        err) return *err;
+
+    if (!m_cover_art_service) {
+        return ApiResponse::error(Error{ErrorType::DatabaseError, "Cover art service not available"});
+    }
+
+    std::string entity_id = params["entity_id"].get<std::string>();
+    int max_tiles = JsonHelper::get_safe<int>(params, "max_tiles", 9);
+
+    auto res = m_cover_art_service->get_collection_cover_tiles(entity_id, max_tiles);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+
+    const auto &val = res.value();
+    json data;
+    data["entity_id"] = val.entity_id;
+    data["entity_type"] = val.entity_type;
+    data["mode"] = val.mode;
+    if (val.primary.has_value()) {
+        data["primary"] = cover_resolution_to_json(*val.primary);
+    } else {
+        data["primary"] = nullptr;
+    }
+
+    json tiles_arr = json::array();
+    for (const auto &tile : val.tiles) {
+        tiles_arr.push_back(cover_resolution_to_json(tile));
+    }
+    data["tiles"] = std::move(tiles_arr);
+
+    json response = ApiResponse::success(data);
+    response["status"] = "success";
+    return response;
+}
+
+json Router::handleIngestImage(const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"source_path", Type::String, true, StringFormat::SingleLineText},
+                     {"source_type", Type::String, false, StringFormat::SingleLineText},
+                     {"note", Type::String, false, StringFormat::MultilineText}});
+        err) return *err;
+
+    if (!m_image_controller) {
+        return ApiResponse::error(Error{ErrorType::DatabaseError, "Image controller not available"});
+    }
+
+    IngestImageRequest req;
+    req.source_path = params["source_path"].get<std::string>();
+    req.source_type = JsonHelper::get_safe<std::string>(params, "source_type", "local_import");
+    req.note = JsonHelper::get_optional<std::string>(params, "note");
+
+    auto res = m_image_controller->ingest(req);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+
+    const auto &val = res.value();
+    json data;
+    data["image_hash"] = val.image_hash;
+    data["file_hash"] = val.file_hash;
+    data["path"] = val.path;
+    data["mime_type"] = val.mime_type;
+    data["width"] = val.width;
+    data["height"] = val.height;
+    data["file_size"] = val.file_size;
+    data["dominant_color"] = val.dominant_color;
+
+    json response = ApiResponse::success(data);
+    response["status"] = "success";
+    return response;
+}
+
+json Router::handleSetEntityImage(const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"entity_id", Type::String, true, StringFormat::UUID},
+                     {"image_hash", Type::String, true, StringFormat::SingleLineText},
+                     {"role", Type::String, true, StringFormat::SingleLineText},
+                     {"replace_role", Type::Boolean, false}});
+        err) return *err;
+
+    if (!m_image_controller) {
+        return ApiResponse::error(Error{ErrorType::DatabaseError, "Image controller not available"});
+    }
+
+    SetEntityImageRequest req;
+    req.entity_id = params["entity_id"].get<std::string>();
+    req.image_hash = params["image_hash"].get<std::string>();
+    req.role = params["role"].get<std::string>();
+    if (params.contains("replace_role") && !params["replace_role"].is_null()) {
+        req.replace_role = params["replace_role"].get<bool>();
+    }
+
+    auto res = m_image_controller->set_entity_image(req);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+
+    const auto &val = res.value();
+    json data;
+    data["entity_id"] = val.entity_id;
+    data["image_hash"] = val.image_hash;
+    data["file_hash"] = val.file_hash;
+    data["path"] = val.path;
+    data["mime_type"] = val.mime_type;
+    data["width"] = val.width;
+    data["height"] = val.height;
+    data["dominant_color"] = val.dominant_color;
+    data["role"] = val.role;
+
+    json response = ApiResponse::success(data);
+    response["status"] = "success";
+    return response;
+}
+
+json Router::handleUnlinkEntityImage(const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"entity_id", Type::String, true, StringFormat::UUID},
+                     {"image_hash", Type::String, false, StringFormat::SingleLineText},
+                     {"role", Type::String, false, StringFormat::SingleLineText}});
+        err) return *err;
+
+    if (!m_image_controller) {
+        return ApiResponse::error(Error{ErrorType::DatabaseError, "Image controller not available"});
+    }
+
+    UnlinkEntityImageRequest req;
+    req.entity_id = params["entity_id"].get<std::string>();
+    req.image_hash = JsonHelper::get_optional<std::string>(params, "image_hash");
+    req.role = JsonHelper::get_optional<std::string>(params, "role");
+
+    auto res = m_image_controller->unlink_entity_image(req);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+
+    const auto &val = res.value();
+    json data;
+    data["entity_id"] = val.entity_id;
+    data["removed_count"] = val.removed_count;
+
+    json response = ApiResponse::success(data);
+    response["status"] = "success";
+    return response;
+}
+
+json Router::handleListImages(const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{.key = "offset", .expected_type = Type::Integer, .is_required = false, .min_int = 0, .max_int = kIntMax},
+                     {.key = "limit", .expected_type = Type::Integer, .is_required = false, .min_int = 1, .max_int = 200},
+                     {"entity_id", Type::String, false, StringFormat::UUID},
+                     {.key = "search", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::SingleLineText, .allow_empty = true}});
+        err) return *err;
+
+    if (!m_image_controller) {
+        return ApiResponse::error(Error{ErrorType::DatabaseError, "Image controller not available"});
+    }
+
+    int offset = JsonHelper::get_safe<int>(params, "offset", 0);
+    int limit = JsonHelper::get_safe<int>(params, "limit", 50);
+    std::optional<std::string> entity_id = JsonHelper::get_optional<std::string>(params, "entity_id");
+    std::optional<std::string> search = std::nullopt;
+    if (auto opt_s = JsonHelper::get_optional<std::string>(params, "search")) {
+        size_t start = opt_s->find_first_not_of(" \t");
+        if (start != std::string::npos) {
+            size_t end = opt_s->find_last_not_of(" \t");
+            search = opt_s->substr(start, end - start + 1);
+        }
+    }
+
+    auto res = m_image_controller->list(offset, limit, entity_id, search);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+
+    const auto &val = res.value();
+    json items = json::array();
+    for (const auto &it : val.items) {
+        json j;
+        j["image_hash"] = it.image_hash;
+        j["file_hash"] = it.file_hash;
+        j["path"] = it.path;
+        j["mime_type"] = it.mime_type;
+        j["width"] = it.width;
+        j["height"] = it.height;
+        j["file_size"] = it.file_size;
+        j["dominant_color"] = it.dominant_color;
+        j["reference_count"] = it.reference_count;
+        j["source_label"] = it.source_label;
+        items.push_back(std::move(j));
+    }
+
+    json data;
+    data["items"] = std::move(items);
+    data["total"] = val.total;
+    data["offset"] = val.offset;
+    data["limit"] = val.limit;
+
+    json response = ApiResponse::success(data);
     response["status"] = "success";
     return response;
 }

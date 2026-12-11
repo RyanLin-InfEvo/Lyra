@@ -45,6 +45,20 @@ Widget buildContextMenuDivider(LyraThemeTokens tokens) {
   );
 }
 
+/// Standard `"Edit Cover..."` (or `"Edit Images..."` for artists) context menu
+/// item for entities that support cover art.
+ShadContextMenuItem buildManageArtworkContextMenuItem({
+  required VoidCallback onManageArtwork,
+  String label = 'Edit Cover...',
+}) {
+  return ShadContextMenuItem(
+    key: const Key('context_menu_manage_artwork_item'),
+    leading: const Icon(LucideIcons.image, size: 16.0),
+    onPressed: onManageArtwork,
+    child: Text(label),
+  );
+}
+
 /// Reusable right-click context menu wrapper backed by [ShadContextMenu]
 /// and synchronized with [LyraContextMenuCoordinator].
 ///
@@ -55,6 +69,8 @@ Widget buildContextMenuDivider(LyraThemeTokens tokens) {
 class LyraEntityContextMenu extends StatefulWidget {
   final List<Widget>? items;
   final List<Widget> Function(BuildContext context)? itemsBuilder;
+  final VoidCallback? onManageArtwork;
+  final String manageArtworkLabel;
   final Widget child;
   final ValueChanged<bool>? onOpenChanged;
   final BoxConstraints constraints;
@@ -63,12 +79,14 @@ class LyraEntityContextMenu extends StatefulWidget {
     super.key,
     this.items,
     this.itemsBuilder,
+    this.onManageArtwork,
+    this.manageArtworkLabel = 'Edit Cover...',
     required this.child,
     this.onOpenChanged,
     this.constraints = const BoxConstraints(minWidth: 200.0),
   }) : assert(
-         items != null || itemsBuilder != null,
-         'Either items or itemsBuilder must be provided.',
+         items != null || itemsBuilder != null || onManageArtwork != null,
+         'Either items, itemsBuilder, or onManageArtwork must be provided.',
        );
 
   @override
@@ -133,9 +151,28 @@ class _LyraEntityContextMenuState extends State<LyraEntityContextMenu> {
     widget.onOpenChanged?.call(controller.isOpen);
   }
 
+  List<Widget> _resolveMenuItems(BuildContext context) {
+    final base = widget.itemsBuilder?.call(context) ?? widget.items;
+    final items = base == null ? <Widget>[] : List<Widget>.from(base);
+    final onManageArtwork = widget.onManageArtwork;
+    if (onManageArtwork != null) {
+      final artworkItem = buildManageArtworkContextMenuItem(
+        onManageArtwork: onManageArtwork,
+        label: widget.manageArtworkLabel,
+      );
+      final dividerIndex = items.indexWhere((w) => w is Padding);
+      if (dividerIndex >= 0) {
+        items.insert(dividerIndex, artworkItem);
+      } else {
+        items.add(artworkItem);
+      }
+    }
+    return items;
+  }
+
   void _openAt(Offset globalPosition) {
-    final resolvedItems = widget.itemsBuilder?.call(context) ?? widget.items;
-    if (resolvedItems == null || resolvedItems.isEmpty) {
+    final resolvedItems = _resolveMenuItems(context);
+    if (resolvedItems.isEmpty) {
       return;
     }
 
@@ -201,7 +238,9 @@ class _LyraEntityContextMenuState extends State<LyraEntityContextMenu> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.itemsBuilder == null && (widget.items?.isEmpty ?? true)) {
+    if (widget.itemsBuilder == null &&
+        (widget.items?.isEmpty ?? true) &&
+        widget.onManageArtwork == null) {
       return widget.child;
     }
 

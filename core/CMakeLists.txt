@@ -67,6 +67,7 @@ set(CPP
     src/controllers/artist_controller.cpp
     src/controllers/asset_controller.cpp
     src/controllers/audio_controller.cpp
+    src/controllers/image_controller.cpp
     src/controllers/track_controller.cpp
     src/controllers/work_controller.cpp
     src/controllers/playlist_controller.cpp
@@ -77,6 +78,7 @@ set(CPP
     src/services/audio_decoder.cpp
     src/services/audio_engine.cpp
     src/services/ingestion_service.cpp
+    src/services/image_service.cpp
     src/services/cover_art_service.cpp
     src/services/text_service.cpp
     src/services/waveform_service.cpp
@@ -187,6 +189,10 @@ if(BUILD_TESTING)
     add_executable(cover_art_service_test tests/cover_art_service_test.cpp)
     target_link_libraries(cover_art_service_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt SQLiteCpp)
     target_include_directories(cover_art_service_test PRIVATE include src)
+
+    add_executable(image_service_test tests/image_service_test.cpp)
+    target_link_libraries(image_service_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt SQLiteCpp)
+    target_include_directories(image_service_test PRIVATE include src)
 
     add_executable(waveform_service_test tests/waveform_service_test.cpp)
     target_link_libraries(waveform_service_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt)

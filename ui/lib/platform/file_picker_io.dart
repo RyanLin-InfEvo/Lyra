@@ -30,6 +30,20 @@ const Set<String> kSupportedAudioExtensions = {
   '.webm',
 };
 
+/// Canonical supported image file extensions aligned with Core `ImageService`.
+const Set<String> kSupportedImageExtensions = {
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.tiff',
+  '.tif',
+  '.avif',
+  '.heic',
+};
+
 /// Maximum nested subfolder levels allowed during recursive folder scanning.
 const int kDefaultMaxSubfolderDepth = 4;
 
@@ -38,6 +52,12 @@ const String _zenityAudioFilter =
 
 const String _kdialogAudioFilter =
     '*.flac *.wav *.mp3 *.m4a *.aac *.alac *.ogg *.opus *.dsf *.dff *.aiff *.aif *.wv *.ape *.webm | Audio files';
+
+const String _zenityImageFilter =
+    '--file-filter=Image files | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.tiff *.tif *.avif *.heic';
+
+const String _kdialogImageFilter =
+    '*.png *.jpg *.jpeg *.webp *.gif *.bmp *.tiff *.tif *.avif *.heic | Image files';
 
 /// Kind of a user-provided local filesystem path.
 enum LocalPathKind { missing, file, directory }
@@ -61,6 +81,12 @@ class DirectoryScanResult {
 bool isSupportedAudioFilePath(String filePath) {
   final ext = p.extension(filePath).toLowerCase();
   return kSupportedAudioExtensions.contains(ext);
+}
+
+/// Returns true if [filePath] has a supported image file extension (case-insensitive).
+bool isSupportedImageFilePath(String filePath) {
+  final ext = p.extension(filePath).toLowerCase();
+  return kSupportedImageExtensions.contains(ext);
 }
 
 /// Inspects whether [rawPath] points to a local file, directory, or is missing.
@@ -185,6 +211,21 @@ pickLocalAudioFilesWithStatus() {
 /// Opens a native desktop directory picker dialog.
 Future<({bool pickerAvailable, String? path})> pickLocalDirectoryWithStatus() {
   return pickLocalDirectoryWithRunnerDetailed(
+    runner: Process.run,
+    isLinux: Platform.isLinux,
+    isMacOS: Platform.isMacOS,
+  );
+}
+
+/// Opens a native desktop file dialog to select a single local image file path.
+Future<String?> pickImageFile() async {
+  final result = await pickImageFileWithStatus();
+  return result.path;
+}
+
+/// Opens a native desktop image file dialog and reports whether a native picker was available.
+Future<({bool pickerAvailable, String? path})> pickImageFileWithStatus() {
+  return pickImageFileWithRunnerDetailed(
     runner: Process.run,
     isLinux: Platform.isLinux,
     isMacOS: Platform.isMacOS,
@@ -319,6 +360,42 @@ pickLocalDirectoryWithRunnerDetailed({
     final res = await _runPicker(runner, 'osascript', const [
       '-e',
       'POSIX path of (choose folder with prompt "Select Music Folder")',
+    ]);
+    return (pickerAvailable: res.invoked, path: res.path);
+  }
+
+  return (pickerAvailable: false, path: null);
+}
+
+@visibleForTesting
+Future<({bool pickerAvailable, String? path})> pickImageFileWithRunnerDetailed({
+  required PickerProcessRunner runner,
+  required bool isLinux,
+  required bool isMacOS,
+}) async {
+  if (isLinux) {
+    final zenity = await _runPicker(runner, 'zenity', const [
+      '--file-selection',
+      '--title=Select Image File',
+      _zenityImageFilter,
+      '--file-filter=All files | *',
+    ]);
+    if (zenity.invoked) {
+      return (pickerAvailable: true, path: zenity.path);
+    }
+
+    final kdialog = await _runPicker(runner, 'kdialog', const [
+      '--getopenfilename',
+      '.',
+      _kdialogImageFilter,
+    ]);
+    return (pickerAvailable: kdialog.invoked, path: kdialog.path);
+  }
+
+  if (isMacOS) {
+    final res = await _runPicker(runner, 'osascript', const [
+      '-e',
+      'POSIX path of (choose file with prompt "Select Image File" of type {"public.image", "public.png", "public.jpeg", "org.webmproject.webp", "com.compuserve.gif", "com.microsoft.bmp", "public.tiff", "public.avif", "public.heic"})',
     ]);
     return (pickerAvailable: res.invoked, path: res.path);
   }

@@ -35,6 +35,7 @@ class AlbumController;
 class ArtistController;
 class AssetController;
 class AudioController;
+class ImageController;
 class PlaylistController;
 class SourceDataController;
 class TagController;
@@ -43,6 +44,7 @@ class WorkController;
 
 class AudioEngine;
 class IngestionService;
+class ImageService;
 class CoverArtService;
 class PlaybackService;
 class ConfigurationService;
@@ -134,7 +136,14 @@ class Router {
     json handleGetTrackCover(const json &p);
     json handleGetArtistCover(const json &p);
     json handleGetPlaylistCover(const json &p);
+    json handleGetTagCover(const json &p);
+    json handleGetWorkCover(const json &p);
+    json handleGetCollectionCoverTiles(const json &p);
     json handleGetEntityImages(const json &p);
+    json handleIngestImage(const json &p);
+    json handleSetEntityImage(const json &p);
+    json handleUnlinkEntityImage(const json &p);
+    json handleListImages(const json &p);
 
     json build_image_response(const CoverResolutionResult &res);
 
@@ -209,6 +218,7 @@ class Router {
     std::unique_ptr<ArtistController> m_artist_controller;
     std::unique_ptr<AssetController> m_asset_controller;
     std::unique_ptr<AudioController> m_audio_controller;
+    std::unique_ptr<ImageController> m_image_controller;
     std::unique_ptr<PlaylistController> m_playlist_controller;
     std::unique_ptr<SourceDataController> m_source_data_controller;
     std::unique_ptr<TagController> m_tag_controller;
@@ -218,6 +228,7 @@ class Router {
     std::unique_ptr<ConfigurationService> m_configuration_service;
     std::unique_ptr<TextService> m_text_service;
     std::unique_ptr<IngestionService> m_ingestion_service;
+    std::unique_ptr<ImageService> m_image_service;
     std::unique_ptr<CoverArtService> m_cover_art_service;
     std::unique_ptr<PlaybackService> m_playback_service;
     std::unique_ptr<CasMaintenanceService> m_cas_maintenance_service;

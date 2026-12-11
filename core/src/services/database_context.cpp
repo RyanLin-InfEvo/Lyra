@@ -311,6 +311,7 @@ void SqliteDatabaseContext::init_schema() {
 
     m_db.exec("CREATE INDEX IF NOT EXISTS idx_Image_file_hash ON Image (file_hash);");
     m_db.exec("CREATE INDEX IF NOT EXISTS idx_EntityImages_image_hash ON Entity_Images (image_hash);");
+    m_db.exec("CREATE INDEX IF NOT EXISTS idx_EntityImages_entity_role ON Entity_Images (entity_id, role, image_hash);");
 
     m_db.exec(R"(
         CREATE TABLE IF NOT EXISTS Tag (

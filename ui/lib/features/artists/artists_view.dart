@@ -13,11 +13,13 @@ import '../../design_system/tokens/lyra_tokens.dart';
 import '../../design_system/widgets/lyra_badge.dart';
 import '../../design_system/widgets/lyra_card.dart';
 import '../../widgets/draggable_columns_overlay.dart';
+import '../../widgets/lyra_local_image.dart';
 import '../common/batch_action_toolbar.dart';
 import '../common/context_menu_coordinator.dart';
 import '../common/entity_context_menu.dart';
 import '../common/library_view_mode_toggle.dart';
 import '../models/artist.dart';
+import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 
 /// Columns available in the Artists list view.
@@ -131,6 +133,7 @@ class ArtistColumn {
 /// Responsive grid view of musical artists and ensembles with desktop multi-selection.
 class ArtistsView extends StatefulWidget {
   final List<Artist> artists;
+  final MusicService? musicService;
   final ValueChanged<Artist>? onArtistSelected;
   final ValueChanged<List<Artist>>? onBatchPlayNext;
   final ValueChanged<List<Artist>>? onBatchAddToQueue;
@@ -139,6 +142,7 @@ class ArtistsView extends StatefulWidget {
   final ValueChanged<Artist>? onPlayNextArtist;
   final ValueChanged<Artist>? onAddToQueueArtist;
   final ValueChanged<Artist>? onManageTags;
+  final ValueChanged<Artist>? onManageArtwork;
   final ValueChanged<Artist>? onRenameArtist;
   final ValueChanged<Artist>? onDeleteArtist;
   final LibraryViewMode? viewMode;
@@ -148,6 +152,7 @@ class ArtistsView extends StatefulWidget {
   const ArtistsView({
     super.key,
     required this.artists,
+    this.musicService,
     this.onArtistSelected,
     this.onBatchPlayNext,
     this.onBatchAddToQueue,
@@ -156,6 +161,7 @@ class ArtistsView extends StatefulWidget {
     this.onPlayNextArtist,
     this.onAddToQueueArtist,
     this.onManageTags,
+    this.onManageArtwork,
     this.onRenameArtist,
     this.onDeleteArtist,
     this.viewMode,
@@ -722,6 +728,7 @@ class _ArtistsViewState extends State<ArtistsView> {
                         return _ArtistListRow(
                           key: ValueKey('artist_row_${artist.id}'),
                           artist: artist,
+                          musicService: widget.musicService,
                           isSelected: isSelected,
                           orderedVisibleColumns: orderedVisible,
                           textScale: textScale,
@@ -734,6 +741,9 @@ class _ArtistsViewState extends State<ArtistsView> {
                               : null,
                           onManageTags: widget.onManageTags != null
                               ? () => widget.onManageTags!(artist)
+                              : null,
+                          onManageArtwork: widget.onManageArtwork != null
+                              ? () => widget.onManageArtwork!(artist)
                               : null,
                           onRename: widget.onRenameArtist != null
                               ? () => widget.onRenameArtist!(artist)
@@ -913,6 +923,7 @@ class _ArtistsViewState extends State<ArtistsView> {
                               );
                               return _ArtistCard(
                                 artist: artist,
+                                musicService: widget.musicService,
                                 isSelected: isSelected,
                                 onTap: () => _handleArtistTap(artist),
                                 onPlayNext: widget.onPlayNextArtist != null
@@ -923,6 +934,9 @@ class _ArtistsViewState extends State<ArtistsView> {
                                     : null,
                                 onManageTags: widget.onManageTags != null
                                     ? () => widget.onManageTags!(artist)
+                                    : null,
+                                onManageArtwork: widget.onManageArtwork != null
+                                    ? () => widget.onManageArtwork!(artist)
                                     : null,
                                 onRename: widget.onRenameArtist != null
                                     ? () => widget.onRenameArtist!(artist)
@@ -973,10 +987,12 @@ class _ArtistsViewState extends State<ArtistsView> {
 
 class _ArtistCard extends StatefulWidget {
   final Artist artist;
+  final MusicService? musicService;
   final VoidCallback onTap;
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onManageTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onRename;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
@@ -984,10 +1000,12 @@ class _ArtistCard extends StatefulWidget {
 
   const _ArtistCard({
     required this.artist,
+    this.musicService,
     required this.onTap,
     this.onPlayNext,
     this.onAddToQueue,
     this.onManageTags,
+    this.onManageArtwork,
     this.onRename,
     this.onDelete,
     required this.tokens,
@@ -1027,6 +1045,12 @@ class _ArtistCardState extends State<_ArtistCard> {
               leading: const Icon(LucideIcons.tag, size: 16.0),
               onPressed: widget.onManageTags,
               child: const Text('Manage Tags...'),
+            ),
+          if (widget.onManageArtwork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.image, size: 16.0),
+              onPressed: widget.onManageArtwork,
+              child: const Text('Edit Images...'),
             ),
           if (artist.id.isNotEmpty)
             ShadContextMenuItem(
@@ -1123,11 +1147,28 @@ class _ArtistCardState extends State<_ArtistCard> {
                                     width: 1.0,
                                   ),
                                 ),
-                                child: Center(
-                                  child: Icon(
-                                    LucideIcons.mic,
-                                    size: 32.0,
-                                    color: tokens.primary,
+                                clipBehavior: Clip.antiAlias,
+                                child: LyraCoverImage(
+                                  entityKey: artist.id.isNotEmpty
+                                      ? 'artist:${artist.id}'
+                                      : null,
+                                  loader:
+                                      widget.musicService != null &&
+                                          artist.id.isNotEmpty
+                                      ? () => widget.musicService!
+                                            .getArtistCover(artist.id)
+                                      : null,
+                                  revisionListenable:
+                                      widget.musicService?.coverRevision,
+                                  width: 72.0,
+                                  height: 72.0,
+                                  borderRadius: BorderRadius.circular(36.0),
+                                  fallback: Center(
+                                    child: Icon(
+                                      LucideIcons.mic,
+                                      size: 32.0,
+                                      color: tokens.primary,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1180,6 +1221,7 @@ class _ArtistCardState extends State<_ArtistCard> {
 
 class _ArtistListRow extends StatefulWidget {
   final Artist artist;
+  final MusicService? musicService;
   final bool isSelected;
   final List<ArtistColumn> orderedVisibleColumns;
   final double textScale;
@@ -1187,6 +1229,7 @@ class _ArtistListRow extends StatefulWidget {
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onManageTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onRename;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
@@ -1194,6 +1237,7 @@ class _ArtistListRow extends StatefulWidget {
   const _ArtistListRow({
     super.key,
     required this.artist,
+    this.musicService,
     required this.isSelected,
     required this.orderedVisibleColumns,
     required this.textScale,
@@ -1201,6 +1245,7 @@ class _ArtistListRow extends StatefulWidget {
     this.onPlayNext,
     this.onAddToQueue,
     this.onManageTags,
+    this.onManageArtwork,
     this.onRename,
     this.onDelete,
     required this.tokens,
@@ -1237,8 +1282,23 @@ class _ArtistListRowState extends State<_ArtistListRow> {
                 shape: BoxShape.circle,
                 border: Border.all(color: tokens.border, width: 1.0),
               ),
-              child: Center(
-                child: Icon(LucideIcons.mic, size: 18.0, color: tokens.primary),
+              clipBehavior: Clip.antiAlias,
+              child: LyraCoverImage(
+                entityKey: artist.id.isNotEmpty ? 'artist:${artist.id}' : null,
+                loader: widget.musicService != null && artist.id.isNotEmpty
+                    ? () => widget.musicService!.getArtistCover(artist.id)
+                    : null,
+                revisionListenable: widget.musicService?.coverRevision,
+                width: 40.0,
+                height: 40.0,
+                borderRadius: BorderRadius.circular(20.0),
+                fallback: Center(
+                  child: Icon(
+                    LucideIcons.mic,
+                    size: 18.0,
+                    color: tokens.primary,
+                  ),
+                ),
               ),
             ),
           ),
@@ -1381,6 +1441,12 @@ class _ArtistListRowState extends State<_ArtistListRow> {
               leading: const Icon(LucideIcons.tag, size: 16.0),
               onPressed: widget.onManageTags,
               child: const Text('Manage Tags...'),
+            ),
+          if (widget.onManageArtwork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.image, size: 16.0),
+              onPressed: widget.onManageArtwork,
+              child: const Text('Edit Images...'),
             ),
           if (artist.id.isNotEmpty)
             ShadContextMenuItem(

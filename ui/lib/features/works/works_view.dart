@@ -20,10 +20,12 @@ import '../../design_system/widgets/lyra_card.dart';
 import '../../design_system/widgets/lyra_checkbox.dart';
 import '../../design_system/widgets/lyra_table.dart';
 import '../../widgets/draggable_columns_overlay.dart';
+import '../../widgets/lyra_cover_mosaic.dart';
 import '../common/context_menu_coordinator.dart';
 import '../common/entity_context_menu.dart';
 import '../common/library_view_mode_toggle.dart';
 import '../models/work.dart';
+import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 
 /// Columns available in the Musical Works table.
@@ -142,8 +144,10 @@ class WorkColumn {
 /// High-density table view of musical composition works.
 class WorksView extends StatefulWidget {
   final List<Work> works;
+  final MusicService? musicService;
   final ValueChanged<Work>? onWorkSelected;
   final ValueChanged<Work>? onManageTags;
+  final ValueChanged<Work>? onManageArtwork;
   final ValueChanged<Work>? onRenameWork;
   final ValueChanged<Work>? onDeleteWork;
   final Set<WorkColumn>? visibleColumns;
@@ -157,8 +161,10 @@ class WorksView extends StatefulWidget {
   const WorksView({
     super.key,
     required this.works,
+    this.musicService,
     this.onWorkSelected,
     this.onManageTags,
+    this.onManageArtwork,
     this.onRenameWork,
     this.onDeleteWork,
     this.visibleColumns,
@@ -555,7 +561,7 @@ class _WorksViewState extends State<WorksView> {
                     crossAxisCount = 2;
                   }
 
-                  final cardHeight = math.max(176.0, 176.0 * textScale);
+                  final cardHeight = math.max(216.0, 216.0 * textScale);
 
                   return GridView.builder(
                     key: const Key('works_card_grid'),
@@ -575,9 +581,13 @@ class _WorksViewState extends State<WorksView> {
                       return _WorkCard(
                         key: ValueKey('work_card_${work.id}'),
                         work: work,
+                        musicService: widget.musicService,
                         onTap: () => widget.onWorkSelected?.call(work),
                         onManageTags: widget.onManageTags != null
                             ? () => widget.onManageTags!(work)
+                            : null,
+                        onManageArtwork: widget.onManageArtwork != null
+                            ? () => widget.onManageArtwork!(work)
                             : null,
                         onRename: widget.onRenameWork != null
                             ? () => widget.onRenameWork!(work)
@@ -661,11 +671,15 @@ class _WorksViewState extends State<WorksView> {
                 return _WorkRow(
                   index: index + 1,
                   work: work,
+                  musicService: widget.musicService,
                   columnOrder: _effectiveColumnOrder,
                   visibleColumns: _effectiveVisibleColumns,
                   onTap: () => widget.onWorkSelected?.call(work),
                   onManageTags: widget.onManageTags != null
                       ? () => widget.onManageTags!(work)
+                      : null,
+                  onManageArtwork: widget.onManageArtwork != null
+                      ? () => widget.onManageArtwork!(work)
                       : null,
                   onRename: widget.onRenameWork != null
                       ? () => widget.onRenameWork!(work)
@@ -817,8 +831,10 @@ class _WorkColumnMenuItemState extends State<_WorkColumnMenuItem> {
 class _WorkRow extends StatefulWidget {
   final int index;
   final Work work;
+  final MusicService? musicService;
   final VoidCallback onTap;
   final VoidCallback? onManageTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onRename;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
@@ -828,8 +844,10 @@ class _WorkRow extends StatefulWidget {
   const _WorkRow({
     required this.index,
     required this.work,
+    this.musicService,
     required this.onTap,
     this.onManageTags,
+    this.onManageArtwork,
     this.onRename,
     this.onDelete,
     required this.tokens,
@@ -865,12 +883,51 @@ class _WorkRowState extends State<_WorkRow> {
           flex: col.flex ?? 5,
           child: Padding(
             padding: const EdgeInsets.only(right: 16.0),
-            child: Text(
-              widget.work.title,
-              style: LyraTypography.p(
-                tokens,
-              ).copyWith(fontWeight: FontWeight.w500),
-              overflow: TextOverflow.ellipsis,
+            child: Row(
+              children: [
+                Container(
+                  width: 32.0,
+                  height: 32.0,
+                  decoration: BoxDecoration(
+                    color: tokens.secondary,
+                    borderRadius: LyraRadius.smRadius,
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: LyraCoverMosaic(
+                    entityKey: widget.work.id.isNotEmpty
+                        ? 'work:${widget.work.id}'
+                        : null,
+                    loader:
+                        widget.musicService != null && widget.work.id.isNotEmpty
+                        ? () => widget.musicService!.getCollectionCoverTiles(
+                            widget.work.id,
+                          )
+                        : null,
+                    revisionListenable: widget.musicService?.coverRevision,
+                    width: 32.0,
+                    height: 32.0,
+                    minTileExtent: 14.0,
+                    borderRadius: LyraRadius.smRadius,
+                    fallback: Center(
+                      child: Icon(
+                        LucideIcons.layers,
+                        size: 16.0,
+                        color: tokens.primary,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: LyraSpacing.sm),
+                Expanded(
+                  child: Text(
+                    widget.work.title,
+                    style: LyraTypography.p(
+                      tokens,
+                    ).copyWith(fontWeight: FontWeight.w500),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ),
           ),
         );
@@ -997,6 +1054,12 @@ class _WorkRowState extends State<_WorkRow> {
               onPressed: widget.onManageTags,
               child: const Text('Manage Tags...'),
             ),
+          if (widget.onManageArtwork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.image, size: 16.0),
+              onPressed: widget.onManageArtwork,
+              child: const Text('Edit Cover...'),
+            ),
           if (work.id.isNotEmpty)
             ShadContextMenuItem(
               leading: const Icon(LucideIcons.copy, size: 16.0),
@@ -1068,8 +1131,10 @@ class _WorkRowState extends State<_WorkRow> {
 
 class _WorkCard extends StatefulWidget {
   final Work work;
+  final MusicService? musicService;
   final VoidCallback onTap;
   final VoidCallback? onManageTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onRename;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
@@ -1077,8 +1142,10 @@ class _WorkCard extends StatefulWidget {
   const _WorkCard({
     super.key,
     required this.work,
+    this.musicService,
     required this.onTap,
     this.onManageTags,
+    this.onManageArtwork,
     this.onRename,
     this.onDelete,
     required this.tokens,
@@ -1113,6 +1180,12 @@ class _WorkCardState extends State<_WorkCard> {
               leading: const Icon(LucideIcons.tag, size: 16.0),
               onPressed: widget.onManageTags,
               child: const Text('Manage Tags...'),
+            ),
+          if (widget.onManageArtwork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.image, size: 16.0),
+              onPressed: widget.onManageArtwork,
+              child: const Text('Edit Cover...'),
             ),
           if (work.id.isNotEmpty)
             ShadContextMenuItem(
@@ -1164,73 +1237,88 @@ class _WorkCardState extends State<_WorkCard> {
                     perf.hoverAnimationsEnabled && !systemDisable;
 
                 final card = LyraCard(
-                  padding: const EdgeInsets.all(LyraSpacing.lg),
+                  padding: const EdgeInsets.all(LyraSpacing.md),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 44.0,
-                            height: 44.0,
-                            decoration: BoxDecoration(
-                              color: tokens.secondary,
-                              borderRadius: LyraRadius.mdRadius,
+                      Expanded(
+                        child: Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: tokens.secondary,
+                            borderRadius: LyraRadius.mdRadius,
+                            border: Border.all(
+                              color: tokens.borderSubtle,
+                              width: 1.0,
                             ),
-                            child: Center(
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: LyraCoverMosaic(
+                            entityKey: work.id.isNotEmpty
+                                ? 'work:${work.id}'
+                                : null,
+                            loader:
+                                widget.musicService != null &&
+                                    work.id.isNotEmpty
+                                ? () => widget.musicService!
+                                      .getCollectionCoverTiles(work.id)
+                                : null,
+                            revisionListenable:
+                                widget.musicService?.coverRevision,
+                            fallback: Center(
                               child: Icon(
                                 LucideIcons.layers,
-                                size: 22.0,
+                                size: 32.0,
                                 color: tokens.primary,
                               ),
                             ),
                           ),
-                          const SizedBox(width: LyraSpacing.sm),
+                        ),
+                      ),
+                      const SizedBox(height: LyraSpacing.sm),
+                      Row(
+                        children: [
                           Expanded(
-                            child: Align(
-                              alignment: Alignment.centerRight,
-                              child:
-                                  work.iswc != null &&
-                                      work.iswc!.trim().isNotEmpty
-                                  ? LyraBadge.outline(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6.0,
-                                        vertical: 2.0,
-                                      ),
-                                      child: Text(
-                                        work.iswc!,
-                                        style: LyraTypography.mono(
-                                          tokens,
-                                          fontSize: 10.0,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    )
-                                  : (dateText != '-'
-                                        ? Text(
-                                            dateText,
-                                            style: LyraTypography.small(tokens)
-                                                .copyWith(
-                                                  color: tokens.textMuted,
-                                                  fontFeatures: const [
-                                                    FontFeature.tabularFigures(),
-                                                  ],
-                                                ),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          )
-                                        : const SizedBox.shrink()),
+                            child: Text(
+                              work.title,
+                              style: LyraTypography.h4(tokens),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                          if (work.iswc != null &&
+                              work.iswc!.trim().isNotEmpty) ...[
+                            const SizedBox(width: LyraSpacing.xs),
+                            LyraBadge.outline(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6.0,
+                                vertical: 2.0,
+                              ),
+                              child: Text(
+                                work.iswc!,
+                                style: LyraTypography.mono(
+                                  tokens,
+                                  fontSize: 10.0,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ] else if (dateText != '-') ...[
+                            const SizedBox(width: LyraSpacing.xs),
+                            Text(
+                              dateText,
+                              style: LyraTypography.small(tokens).copyWith(
+                                color: tokens.textMuted,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
                         ],
-                      ),
-                      const Spacer(),
-                      Text(
-                        work.title,
-                        style: LyraTypography.h4(tokens),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(height: 2.0),
                       Text(
@@ -1246,7 +1334,7 @@ class _WorkCardState extends State<_WorkCard> {
                       if (work.iswc != null &&
                           work.iswc!.trim().isNotEmpty &&
                           dateText != '-') ...[
-                        const SizedBox(height: LyraSpacing.xs),
+                        const SizedBox(height: 2.0),
                         Text(
                           dateText,
                           style: LyraTypography.small(tokens).copyWith(

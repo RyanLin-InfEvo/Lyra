@@ -143,6 +143,7 @@ class AlbumsView extends StatefulWidget {
   final ValueChanged<Album>? onPlayNextAlbum;
   final ValueChanged<Album>? onAddToQueueAlbum;
   final ValueChanged<Album>? onManageTags;
+  final ValueChanged<Album>? onManageArtwork;
   final ValueChanged<Album>? onEditAlbum;
   final ValueChanged<Album>? onDeleteAlbum;
   final LibraryViewMode? viewMode;
@@ -161,6 +162,7 @@ class AlbumsView extends StatefulWidget {
     this.onPlayNextAlbum,
     this.onAddToQueueAlbum,
     this.onManageTags,
+    this.onManageArtwork,
     this.onEditAlbum,
     this.onDeleteAlbum,
     this.viewMode,
@@ -733,6 +735,9 @@ class _AlbumsViewState extends State<AlbumsView> {
                           onManageTags: widget.onManageTags != null
                               ? () => widget.onManageTags!(album)
                               : null,
+                          onManageArtwork: widget.onManageArtwork != null
+                              ? () => widget.onManageArtwork!(album)
+                              : null,
                           onEdit: widget.onEditAlbum != null
                               ? () => widget.onEditAlbum!(album)
                               : null,
@@ -923,6 +928,9 @@ class _AlbumsViewState extends State<AlbumsView> {
                                 onManageTags: widget.onManageTags != null
                                     ? () => widget.onManageTags!(album)
                                     : null,
+                                onManageArtwork: widget.onManageArtwork != null
+                                    ? () => widget.onManageArtwork!(album)
+                                    : null,
                                 onEdit: widget.onEditAlbum != null
                                     ? () => widget.onEditAlbum!(album)
                                     : null,
@@ -978,6 +986,7 @@ class _AlbumCard extends StatefulWidget {
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onManageTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
@@ -990,6 +999,7 @@ class _AlbumCard extends StatefulWidget {
     this.onPlayNext,
     this.onAddToQueue,
     this.onManageTags,
+    this.onManageArtwork,
     this.onEdit,
     this.onDelete,
     required this.tokens,
@@ -1029,6 +1039,12 @@ class _AlbumCardState extends State<_AlbumCard> {
               leading: const Icon(LucideIcons.tag, size: 16.0),
               onPressed: widget.onManageTags,
               child: const Text('Manage Tags...'),
+            ),
+          if (widget.onManageArtwork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.image, size: 16.0),
+              onPressed: widget.onManageArtwork,
+              child: const Text('Edit Cover...'),
             ),
           if (album.id.isNotEmpty)
             ShadContextMenuItem(
@@ -1121,6 +1137,8 @@ class _AlbumCardState extends State<_AlbumCard> {
                                         album.id,
                                       )
                                     : null,
+                                revisionListenable:
+                                    widget.musicService?.coverRevision,
                                 borderRadius: LyraRadius.mdRadius,
                                 fallback: const Center(
                                   child: Icon(
@@ -1217,6 +1235,7 @@ class _AlbumListRow extends StatefulWidget {
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onManageTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
@@ -1232,6 +1251,7 @@ class _AlbumListRow extends StatefulWidget {
     this.onPlayNext,
     this.onAddToQueue,
     this.onManageTags,
+    this.onManageArtwork,
     this.onEdit,
     this.onDelete,
     required this.tokens,
@@ -1272,6 +1292,7 @@ class _AlbumListRowState extends State<_AlbumListRow> {
                 loader: widget.musicService != null && album.id.isNotEmpty
                     ? () => widget.musicService!.getAlbumCover(album.id)
                     : null,
+                revisionListenable: widget.musicService?.coverRevision,
                 width: 44.0,
                 height: 44.0,
                 borderRadius: LyraRadius.smRadius,
@@ -1413,6 +1434,12 @@ class _AlbumListRowState extends State<_AlbumListRow> {
               leading: const Icon(LucideIcons.tag, size: 16.0),
               onPressed: widget.onManageTags,
               child: const Text('Manage Tags...'),
+            ),
+          if (widget.onManageArtwork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.image, size: 16.0),
+              onPressed: widget.onManageArtwork,
+              child: const Text('Edit Cover...'),
             ),
           if (album.id.isNotEmpty)
             ShadContextMenuItem(

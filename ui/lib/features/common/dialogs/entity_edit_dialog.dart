@@ -3,6 +3,7 @@
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../design_system/contracts/lyra_contracts.dart';
 import '../../../design_system/factory/lyra_design_system_scope.dart';
@@ -69,6 +70,9 @@ class EntityEditDialog extends StatefulWidget {
   final ValueChanged<EntityEditResult>? onSubmit;
   final VoidCallback? onCancel;
 
+  /// Optional callback to open cover/artwork management for this entity.
+  final VoidCallback? onManageArtwork;
+
   const EntityEditDialog({
     super.key,
     required this.kind,
@@ -79,6 +83,7 @@ class EntityEditDialog extends StatefulWidget {
     this.initialCategory,
     this.onSubmit,
     this.onCancel,
+    this.onManageArtwork,
   });
 
   @override
@@ -301,6 +306,25 @@ class _EntityEditDialogState extends State<EntityEditDialog> {
                     if (_hasSecondaryField) ...[
                       const SizedBox(height: LyraSpacing.md),
                       _buildSecondaryField(tokens),
+                    ],
+                    if (widget.onManageArtwork != null) ...[
+                      const SizedBox(height: LyraSpacing.md),
+                      Container(height: 1.0, color: tokens.border),
+                      const SizedBox(height: LyraSpacing.md),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: LyraButton.outline(
+                          key: const Key('entity_edit_manage_artwork_button'),
+                          size: LyraButtonSize.sm,
+                          leading: const Icon(LucideIcons.image, size: 14.0),
+                          onPressed: widget.onManageArtwork,
+                          child: Text(
+                            widget.kind == EntityEditKind.artist
+                                ? 'Edit Images...'
+                                : 'Edit Cover...',
+                          ),
+                        ),
+                      ),
                     ],
                   ],
                 ),

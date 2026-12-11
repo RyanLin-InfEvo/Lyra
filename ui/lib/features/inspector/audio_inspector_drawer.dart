@@ -64,6 +64,7 @@ class AudioInspectorDrawer extends StatelessWidget {
   final void Function(String newPcmHash)? onActiveAudioChanged;
   final void Function(Track updatedTrack)? onTrackUpdated;
   final VoidCallback? onTagsChanged;
+  final VoidCallback? onManageArtwork;
   final double? width;
   final bool showLeftBorder;
   final ValueChanged<double>? onResizeDelta;
@@ -84,6 +85,7 @@ class AudioInspectorDrawer extends StatelessWidget {
     this.onActiveAudioChanged,
     this.onTrackUpdated,
     this.onTagsChanged,
+    this.onManageArtwork,
     this.width,
     this.showLeftBorder = true,
     this.onResizeDelta,
@@ -125,6 +127,7 @@ class AudioInspectorDrawer extends StatelessWidget {
                   onActiveAudioChanged: onActiveAudioChanged,
                   onTrackUpdated: onTrackUpdated,
                   onTagsChanged: onTagsChanged,
+                  onManageArtwork: onManageArtwork,
                 ),
               ),
             ],
@@ -210,6 +213,7 @@ class AudioInspectorContent extends StatefulWidget {
   final void Function(String newPcmHash)? onActiveAudioChanged;
   final void Function(Track updatedTrack)? onTrackUpdated;
   final VoidCallback? onTagsChanged;
+  final VoidCallback? onManageArtwork;
   final EdgeInsetsGeometry padding;
 
   const AudioInspectorContent({
@@ -224,6 +228,7 @@ class AudioInspectorContent extends StatefulWidget {
     this.onActiveAudioChanged,
     this.onTrackUpdated,
     this.onTagsChanged,
+    this.onManageArtwork,
     this.padding = const EdgeInsets.all(LyraSpacing.lg),
   });
 
@@ -2118,17 +2123,36 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       ),
     );
     final service = widget.musicService;
-    if (service == null || track.id.isEmpty) {
-      return fallback;
+    final Widget thumbnail = (service == null || track.id.isEmpty)
+        ? fallback
+        : LyraCoverImage(
+            key: Key('inspector_track_thumbnail_${track.id}'),
+            entityKey: 'track:${track.id}:${track.albumTitle ?? ''}',
+            loader: () => service.getTrackCover(track.id),
+            revisionListenable: service.coverRevision,
+            width: 32.0,
+            height: 32.0,
+            borderRadius: LyraRadius.smRadius,
+            fallback: fallback,
+          );
+    if (widget.onManageArtwork == null) {
+      return thumbnail;
     }
-    return LyraCoverImage(
-      key: Key('inspector_track_thumbnail_${track.id}'),
-      entityKey: 'track:${track.id}:${track.albumTitle ?? ''}',
-      loader: () => service.getTrackCover(track.id),
-      width: 32.0,
-      height: 32.0,
-      borderRadius: LyraRadius.smRadius,
-      fallback: fallback,
+    return LyraTooltip(
+      message: 'Edit Cover',
+      child: Semantics(
+        button: true,
+        label: 'Edit Cover',
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            key: const Key('inspector_manage_artwork_button'),
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onManageArtwork,
+            child: thumbnail,
+          ),
+        ),
+      ),
     );
   }
 
@@ -4059,7 +4083,13 @@ class _ImagePreviewSurface extends StatelessWidget {
                   gridColor: tokens.border.withValues(alpha: 0.25),
                 ),
               ),
-              _buildArtworkGraphic(asset, imageAsset, tokens),
+              LyraLocalImage(
+                key: const Key('image_preview_local_image'),
+                filePath: imageAsset?.filePath,
+                fit: BoxFit.contain,
+                semanticLabel: _formatRoleLabel(imageAsset?.role),
+                fallback: _buildArtworkGraphic(asset, imageAsset, tokens),
+              ),
               Positioned.fill(
                 child: Material(
                   color: Colors.transparent,
@@ -4373,11 +4403,19 @@ class _ImageLightboxDialogState extends State<_ImageLightboxDialog> {
                         minScale: 0.25,
                         maxScale: 8.0,
                         child: Center(
-                          child: _buildArtworkGraphic(
-                            widget.asset,
-                            widget.imageAsset,
-                            tokens,
-                            isHero: true,
+                          child: LyraLocalImage(
+                            key: const Key('image_lightbox_local_image'),
+                            filePath: widget.imageAsset?.filePath,
+                            fit: BoxFit.contain,
+                            semanticLabel: _formatRoleLabel(
+                              widget.imageAsset?.role,
+                            ),
+                            fallback: _buildArtworkGraphic(
+                              widget.asset,
+                              widget.imageAsset,
+                              tokens,
+                              isHero: true,
+                            ),
                           ),
                         ),
                       ),

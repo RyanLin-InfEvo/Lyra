@@ -287,6 +287,7 @@ class TrackCoverThumbnail extends StatelessWidget {
         ? LyraCoverImage(
             entityKey: 'track:${track.id}:${track.albumTitle ?? ''}',
             loader: () => musicService!.getTrackCover(track.id),
+            revisionListenable: musicService!.coverRevision,
             width: innerSize,
             height: innerSize,
             borderRadius: innerRadius,
@@ -3598,6 +3599,8 @@ class _TrackCardState extends State<_TrackCard> {
                                         track.id,
                                       )
                                     : null,
+                                revisionListenable:
+                                    widget.musicService?.coverRevision,
                                 borderRadius: LyraRadius.mdRadius,
                                 fallback: Center(
                                   child: Icon(

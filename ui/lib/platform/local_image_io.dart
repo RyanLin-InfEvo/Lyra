@@ -43,6 +43,7 @@ Widget buildPlatformLocalImage({
   int? cacheHeight,
   BoxFit fit = BoxFit.cover,
   String? semanticLabel,
+  double? opacity,
 }) {
   final trimmed = filePath?.trim();
   if (trimmed == null || trimmed.isEmpty) {
@@ -70,6 +71,7 @@ Widget buildPlatformLocalImage({
     height: height,
     fit: fit,
     semanticLabel: semanticLabel,
+    opacity: opacity != null ? AlwaysStoppedAnimation<double>(opacity) : null,
     gaplessPlayback: true,
     errorBuilder: (context, error, stackTrace) {
       _fileExistsCache.remove(trimmed);

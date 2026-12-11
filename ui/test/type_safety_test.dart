@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -25,6 +26,7 @@ import 'package:ui/features/albums/album_detail_view.dart';
 import 'package:ui/features/artists/artist_detail_view.dart';
 import 'package:ui/features/cas_pool/cas_view.dart';
 import 'package:ui/features/models/cas_object.dart';
+import 'package:ui/features/models/cover_tile_set.dart';
 import 'package:ui/features/models/image_asset.dart';
 import 'package:ui/features/models/playlist.dart';
 import 'package:ui/features/models/source_data.dart';
@@ -319,6 +321,59 @@ class EmptyMusicService implements MusicService {
 
   @override
   Future<ImageAsset?> getPlaylistCover(String playlistId) async => null;
+
+  final ValueNotifier<int> _coverRevision = ValueNotifier<int>(0);
+
+  @override
+  ValueListenable<int> get coverRevision => _coverRevision;
+
+  @override
+  Future<ImageAsset?> getTagCover(String tagId) async => null;
+
+  @override
+  Future<ImageAsset?> getWorkCover(String workId) async => null;
+
+  @override
+  Future<CoverTileSet> getCollectionCoverTiles(
+    String entityId, {
+    int maxTiles = 9,
+  }) async => CoverTileSet.empty(entityId: entityId);
+
+  @override
+  Future<List<ImageAsset>> getEntityImages(
+    String entityId, {
+    String? role,
+  }) async => [];
+
+  @override
+  Future<ImageAsset> ingestImage(
+    String sourcePath, {
+    String sourceType = 'local_import',
+    String? note,
+  }) async => const ImageAsset(imageHash: 'img-test', fileHash: 'img-test');
+
+  @override
+  Future<ImageAsset> setEntityImage({
+    required String entityId,
+    required String imageHash,
+    required String role,
+    bool? replaceRole,
+  }) async => ImageAsset(imageHash: imageHash, fileHash: imageHash, role: role);
+
+  @override
+  Future<int> unlinkEntityImage({
+    required String entityId,
+    String? imageHash,
+    String? role,
+  }) async => 1;
+
+  @override
+  Future<ImagePage> listImages({
+    int offset = 0,
+    int limit = 50,
+    String? entityId,
+    String? search,
+  }) async => const ImagePage();
 
   @override
   Future<List<Track>> getAlbumTracks(String albumId) async => [];

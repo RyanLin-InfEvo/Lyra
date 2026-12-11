@@ -15,6 +15,7 @@ Widget buildPlatformLocalImage({
   int? cacheHeight,
   BoxFit fit = BoxFit.cover,
   String? semanticLabel,
+  double? opacity,
 }) {
   return fallback;
 }

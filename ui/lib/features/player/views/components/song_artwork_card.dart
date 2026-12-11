@@ -76,6 +76,7 @@ class SongArtworkCard extends StatelessWidget {
                           activeTrack.id.isNotEmpty
                       ? () => service.getTrackCover(activeTrack.id)
                       : null,
+                  revisionListenable: service?.coverRevision,
                   width: artSize,
                   height: artSize,
                   fallback: Center(

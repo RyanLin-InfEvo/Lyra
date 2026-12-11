@@ -26,6 +26,10 @@ class LyraLocalImage extends StatelessWidget {
   final BorderRadiusGeometry? borderRadius;
   final String? semanticLabel;
 
+  /// Optional image opacity forwarded directly to Flutter's [Image.opacity]
+  /// (avoids an offscreen GPU `saveLayer`).
+  final double? opacity;
+
   /// Optional override for mock mode detection (defaults to [LyraBridge.instance.isMockMode]).
   final bool? isMockMode;
 
@@ -41,6 +45,7 @@ class LyraLocalImage extends StatelessWidget {
     this.fit = BoxFit.cover,
     this.borderRadius,
     this.semanticLabel,
+    this.opacity,
     this.isMockMode,
     this.allowInMockMode = false,
   });
@@ -93,6 +98,7 @@ class LyraLocalImage extends StatelessWidget {
             cacheHeight: layoutCacheHeight,
             fit: fit,
             semanticLabel: semanticLabel,
+            opacity: opacity,
           );
         },
       );
@@ -106,6 +112,7 @@ class LyraLocalImage extends StatelessWidget {
         cacheHeight: explicitCacheHeight,
         fit: fit,
         semanticLabel: semanticLabel,
+        opacity: opacity,
       );
     }
 
@@ -138,6 +145,10 @@ class LyraCoverImage extends StatefulWidget {
   final String? semanticLabel;
   final bool? isMockMode;
 
+  /// Optional listenable (e.g. `musicService.coverRevision`) that triggers a
+  /// fresh cover load whenever it notifies listeners.
+  final Listenable? revisionListenable;
+
   const LyraCoverImage({
     super.key,
     required this.entityKey,
@@ -149,6 +160,7 @@ class LyraCoverImage extends StatefulWidget {
     this.borderRadius,
     this.semanticLabel,
     this.isMockMode,
+    this.revisionListenable,
   });
 
   @override
@@ -158,16 +170,41 @@ class LyraCoverImage extends StatefulWidget {
 class _LyraCoverImageState extends State<LyraCoverImage> {
   String? _filePath;
   int _callId = 0;
+  bool _pendingRevisionReload = false;
 
   @override
   void initState() {
     super.initState();
+    widget.revisionListenable?.addListener(_onRevisionChanged);
+    _loadCover();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_pendingRevisionReload && TickerMode.valuesOf(context).enabled) {
+      _pendingRevisionReload = false;
+      _loadCover();
+    }
+  }
+
+  void _onRevisionChanged() {
+    if (!mounted) return;
+    if (!TickerMode.valuesOf(context).enabled) {
+      _pendingRevisionReload = true;
+      return;
+    }
+    _pendingRevisionReload = false;
     _loadCover();
   }
 
   @override
   void didUpdateWidget(covariant LyraCoverImage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.revisionListenable != widget.revisionListenable) {
+      oldWidget.revisionListenable?.removeListener(_onRevisionChanged);
+      widget.revisionListenable?.addListener(_onRevisionChanged);
+    }
     final keyChanged = oldWidget.entityKey != widget.entityKey;
     final mockModeChanged = oldWidget.isMockMode != widget.isMockMode;
     final loaderAdded = oldWidget.loader == null && widget.loader != null;
@@ -178,6 +215,12 @@ class _LyraCoverImageState extends State<LyraCoverImage> {
       }
       _loadCover();
     }
+  }
+
+  @override
+  void dispose() {
+    widget.revisionListenable?.removeListener(_onRevisionChanged);
+    super.dispose();
   }
 
   void _loadCover() {

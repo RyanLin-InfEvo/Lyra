@@ -2650,6 +2650,770 @@ class MockLyraState {
   // Domain: Cover Art
   // ---------------------------------------------------------------------------
 
+  static const Set<String> _allowedImageRoles = {
+    'front',
+    'back',
+    'leaflet',
+    'medium',
+    'matrix',
+    'spine',
+    'tray',
+    'sleeve',
+    'artist_avatar',
+    'artist_banner',
+    'artist_logo',
+    'live',
+    'studio',
+    'series_logo',
+    'thumbnail',
+    'other',
+  };
+
+  static const Set<String> _singleSlotImageRoles = {
+    'front',
+    'artist_avatar',
+    'artist_banner',
+    'artist_logo',
+    'back',
+    'thumbnail',
+  };
+
+  static const List<String> _imageRolePriority = [
+    'front',
+    'artist_avatar',
+    'thumbnail',
+    'artist_logo',
+    'artist_banner',
+    'back',
+  ];
+
+  static const Set<String> _primaryCoverRoles = {
+    'front',
+    'thumbnail',
+    'artist_avatar',
+  };
+
+  static const Set<String> _collectionTileEntityTypes = {
+    'playlist',
+    'tag',
+    'album',
+    'artist',
+    'work',
+  };
+
+  static const Map<String, String> _imageExtToMime = {
+    'png': 'image/png',
+    'jpg': 'image/jpeg',
+    'jpeg': 'image/jpeg',
+    'webp': 'image/webp',
+    'gif': 'image/gif',
+    'bmp': 'image/bmp',
+    'tif': 'image/tiff',
+    'tiff': 'image/tiff',
+    'avif': 'image/avif',
+    'heic': 'image/heic',
+    'heif': 'image/heic',
+  };
+
+  static int _rolePriority(String? role) {
+    if (role == null) return _imageRolePriority.length;
+    final idx = _imageRolePriority.indexOf(role);
+    return idx >= 0 ? idx : _imageRolePriority.length;
+  }
+
+  Map<String, dynamic>? _findImageByImageHash(String imageHash) {
+    for (final item in _images) {
+      if (item['image_hash'] == imageHash) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  List<Map<String, dynamic>> _sortedEntityImageLinks(
+    String entityId, {
+    String? roleFilter,
+  }) {
+    final links = _entityImages.where((l) {
+      if (l['entity_id'] != entityId) return false;
+      if (roleFilter != null && l['role'] != roleFilter) return false;
+      return true;
+    }).toList();
+    links.sort((a, b) {
+      final pa = _rolePriority(a['role'] as String?);
+      final pb = _rolePriority(b['role'] as String?);
+      if (pa != pb) return pa.compareTo(pb);
+      final ha = (a['image_hash'] as String?) ?? '';
+      final hb = (b['image_hash'] as String?) ?? '';
+      return ha.compareTo(hb);
+    });
+    return links;
+  }
+
+  Map<String, dynamic> ingestImage(Map<String, dynamic> params) {
+    final pathRes = _reqString(params, 'source_path');
+    if (pathRes.error != null) return pathRes.error!;
+    final sourcePath = pathRes.value!;
+
+    final sourceTypeOpt = _optString(params, 'source_type', allowEmpty: false);
+    if (sourceTypeOpt.error != null) return sourceTypeOpt.error!;
+    final sourceType = sourceTypeOpt.value?.trim() ?? 'local_import';
+
+    final noteOpt = _optString(params, 'note');
+    if (noteOpt.error != null) return noteOpt.error!;
+    final note = noteOpt.value;
+
+    final fileName = sourcePath.split('/').last.split('\\').last;
+    final dotIdx = fileName.lastIndexOf('.');
+    final ext = (dotIdx > 0 && dotIdx < fileName.length - 1)
+        ? fileName.substring(dotIdx + 1).toLowerCase()
+        : '';
+    final mimeType = _imageExtToMime[ext];
+    if (mimeType == null) {
+      return err(
+        400,
+        'InvalidValue',
+        "Unsupported or non-image file format for '$sourcePath'",
+      );
+    }
+
+    final fileHash = MockLyraSeed.deterministicHex64('image:$sourcePath');
+    final imageHash = fileHash;
+    final existing = _findImageByImageHash(imageHash);
+    if (existing != null) {
+      final existingMime = (existing['mime_type'] as String?) ?? mimeType;
+      return ok({
+        'image_hash': existing['image_hash'],
+        'file_hash': existing['file_hash'],
+        'path': MockLyraSeed.buildCasObjectPath(
+          existing['file_hash'] as String,
+          existingMime,
+        ),
+        'mime_type': existingMime,
+        'width': existing['width'] ?? 1600,
+        'height': existing['height'] ?? 1600,
+        'file_size': existing['file_size'] ?? 1024000,
+        'dominant_color': existing['dominant_color'] ?? '#1E3A8A',
+      });
+    }
+
+    final now = DateTime.now().toUtc().toIso8601String();
+    final dominantColor = '#${fileHash.substring(0, 6).toUpperCase()}';
+    const width = 1600;
+    const height = 1600;
+    const fileSize = 1024000;
+
+    if (_findAsset(fileHash) == null) {
+      _assets.add({
+        'file_hash': fileHash,
+        'mime_type': mimeType,
+        'asset_type': 'image',
+        'file_size': fileSize,
+        'created_at': now,
+        'verified': true,
+      });
+    }
+    _images.add({
+      'image_hash': imageHash,
+      'file_hash': fileHash,
+      'width': width,
+      'height': height,
+      'dominant_color': dominantColor,
+      'mime_type': mimeType,
+      'file_size': fileSize,
+      'color_format': (mimeType == 'image/png' || mimeType == 'image/webp')
+          ? '32-bit RGBA'
+          : '24-bit RGB',
+    });
+    _sourceData.add({
+      'id': _nextId('src'),
+      'file_hash': fileHash,
+      'source_type': sourceType,
+      'original_path': sourcePath,
+      'created_at': now,
+      'note': note ?? '',
+    });
+
+    return ok({
+      'image_hash': imageHash,
+      'file_hash': fileHash,
+      'path': MockLyraSeed.buildCasObjectPath(fileHash, mimeType),
+      'mime_type': mimeType,
+      'width': width,
+      'height': height,
+      'file_size': fileSize,
+      'dominant_color': dominantColor,
+    });
+  }
+
+  Map<String, dynamic> setEntityImage(Map<String, dynamic> params) {
+    final entityRes = _reqString(params, 'entity_id');
+    if (entityRes.error != null) return entityRes.error!;
+    final hashRes = _reqString(params, 'image_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final roleRes = _reqString(params, 'role');
+    if (roleRes.error != null) return roleRes.error!;
+    final replaceOpt = _optBool(params, 'replace_role');
+    if (replaceOpt.error != null) return replaceOpt.error!;
+
+    final entityId = entityRes.value!;
+    final imageHash = hashRes.value!;
+    final role = roleRes.value!;
+
+    if (!_allowedImageRoles.contains(role)) {
+      return err(400, 'InvalidValue', "Invalid image role: '$role'");
+    }
+    if (_entityTypeOf(entityId) == null) {
+      return err(404, 'EntityNotFound', 'Entity not found: $entityId');
+    }
+    final img = _findImageByImageHash(imageHash);
+    if (img == null) {
+      return err(404, 'NotFound', 'Image not found: $imageHash');
+    }
+
+    final replaceRole =
+        replaceOpt.value ?? _singleSlotImageRoles.contains(role);
+    if (replaceRole) {
+      _entityImages.removeWhere(
+        (l) => l['entity_id'] == entityId && l['role'] == role,
+      );
+    }
+    // Enforce SQLite Entity_Images PRIMARY KEY (entity_id, image_hash)
+    // matching Core's `INSERT OR REPLACE INTO Entity_Images`.
+    _entityImages.removeWhere(
+      (l) => l['entity_id'] == entityId && l['image_hash'] == imageHash,
+    );
+    _entityImages.add({
+      'entity_id': entityId,
+      'image_hash': imageHash,
+      'role': role,
+    });
+
+    final fileHash = img['file_hash'] as String;
+    final mime = (img['mime_type'] as String?) ?? 'image/jpeg';
+    return ok({
+      'entity_id': entityId,
+      'image_hash': img['image_hash'],
+      'file_hash': fileHash,
+      'path': MockLyraSeed.buildCasObjectPath(fileHash, mime),
+      'mime_type': mime,
+      'width': img['width'] ?? 0,
+      'height': img['height'] ?? 0,
+      'dominant_color': img['dominant_color'] ?? '',
+      'role': role,
+      if (img['file_size'] != null) 'file_size': img['file_size'],
+    });
+  }
+
+  Map<String, dynamic> unlinkEntityImage(Map<String, dynamic> params) {
+    final entityRes = _reqString(params, 'entity_id');
+    if (entityRes.error != null) return entityRes.error!;
+    final hashOpt = _optString(params, 'image_hash', allowEmpty: false);
+    if (hashOpt.error != null) return hashOpt.error!;
+    final roleOpt = _optString(params, 'role', allowEmpty: false);
+    if (roleOpt.error != null) return roleOpt.error!;
+
+    final entityId = entityRes.value!;
+    final imageHash = hashOpt.value?.trim();
+    final role = roleOpt.value?.trim();
+
+    if (role != null && !_allowedImageRoles.contains(role)) {
+      return err(400, 'InvalidValue', "Invalid image role: '$role'");
+    }
+    if (imageHash == null && role == null) {
+      return err(
+        400,
+        'MissingParameter',
+        "At least one of 'image_hash' or 'role' must be provided",
+      );
+    }
+    if (_entityTypeOf(entityId) == null) {
+      return err(404, 'EntityNotFound', 'Entity not found: $entityId');
+    }
+
+    final before = _entityImages.length;
+    _entityImages.removeWhere((l) {
+      if (l['entity_id'] != entityId) return false;
+      if (imageHash != null && l['image_hash'] != imageHash) return false;
+      if (role != null && l['role'] != role) return false;
+      return true;
+    });
+    final removedCount = before - _entityImages.length;
+    if (removedCount == 0) {
+      return err(
+        404,
+        'RelationNotFound',
+        'No matching image link found for entity: $entityId',
+      );
+    }
+
+    return ok({'entity_id': entityId, 'removed_count': removedCount});
+  }
+
+  Map<String, dynamic> listImages(Map<String, dynamic> params) {
+    final pageErr = _validatePagination(
+      params,
+      defaultLimit: 50,
+      maxLimit: 200,
+    );
+    if (pageErr != null) return pageErr;
+    final p = _extractPagination(params, defaultLimit: 50);
+
+    final entityOpt = _optString(params, 'entity_id', allowEmpty: false);
+    if (entityOpt.error != null) return entityOpt.error!;
+    final entityId = entityOpt.value?.trim();
+
+    List<Map<String, dynamic>> candidates;
+    if (entityId == null) {
+      candidates = _images.map(_formatListImageItem).toList();
+    } else {
+      final entityType = _entityTypeOf(entityId);
+      if (entityType == null) {
+        return err(404, 'EntityNotFound', 'Entity not found: $entityId');
+      }
+      final seenHashes = <String>{};
+      final collected = <Map<String, dynamic>>[];
+
+      void addEntityDirectImages(String targetId) {
+        for (final link in _sortedEntityImageLinks(targetId)) {
+          final hash = link['image_hash'] as String;
+          if (seenHashes.add(hash)) {
+            final img = _findImageByImageHash(hash);
+            if (img != null) {
+              collected.add(_formatListImageItem(img));
+            }
+          }
+        }
+      }
+
+      void addTrackAndAlbumImages(String trackId) {
+        addEntityDirectImages(trackId);
+        for (final link in _trackAlbums) {
+          if (link['track_id'] == trackId) {
+            addEntityDirectImages(link['album_id'] as String);
+          }
+        }
+      }
+
+      switch (entityType) {
+        case 'playlist':
+          addEntityDirectImages(entityId);
+          for (final trackId in _playlistTracks[entityId] ?? const <String>[]) {
+            addTrackAndAlbumImages(trackId);
+          }
+          break;
+        case 'tag':
+          addEntityDirectImages(entityId);
+          for (final link in _entityTags) {
+            if (link['tag_id'] != entityId) continue;
+            final targetId = link['entity_id']!;
+            final targetType = _entityTypeOf(targetId);
+            if (targetType == 'track') {
+              addTrackAndAlbumImages(targetId);
+            } else {
+              addEntityDirectImages(targetId);
+            }
+          }
+          break;
+        case 'album':
+          addEntityDirectImages(entityId);
+          final albumTracks =
+              _trackAlbums.where((l) => l['album_id'] == entityId).toList()
+                ..sort(
+                  (a, b) => ((a['position'] as int?) ?? 0).compareTo(
+                    (b['position'] as int?) ?? 0,
+                  ),
+                );
+          for (final link in albumTracks) {
+            addEntityDirectImages(link['track_id'] as String);
+          }
+          break;
+        case 'artist':
+          addEntityDirectImages(entityId);
+          final trackIds = _trackArtists
+              .where((l) => l['artist_id'] == entityId)
+              .map((l) => l['track_id'] as String)
+              .toList();
+          for (final link in _trackAlbums) {
+            if (trackIds.contains(link['track_id'])) {
+              addEntityDirectImages(link['album_id'] as String);
+            }
+          }
+          for (final trackId in trackIds) {
+            addEntityDirectImages(trackId);
+          }
+          break;
+        case 'track':
+          addTrackAndAlbumImages(entityId);
+          break;
+        case 'work':
+          addEntityDirectImages(entityId);
+          for (final track in _tracks) {
+            if (track['work_id'] == entityId) {
+              addTrackAndAlbumImages(track['id'] as String);
+            }
+          }
+          break;
+      }
+      candidates = collected;
+    }
+
+    if (p.search != null) {
+      final q = p.search!.toLowerCase();
+      candidates = candidates.where((item) {
+        final imageHash = (item['image_hash'] as String?) ?? '';
+        final fileHash = (item['file_hash'] as String?) ?? '';
+        final sourceLabel = (item['source_label'] as String?) ?? '';
+        if (imageHash.toLowerCase().contains(q) ||
+            fileHash.toLowerCase().contains(q) ||
+            sourceLabel.toLowerCase().contains(q)) {
+          return true;
+        }
+        return _imageMatchesSearchQuery(imageHash, q);
+      }).toList();
+    }
+
+    return ok(_paginate(candidates, p.offset, p.limit));
+  }
+
+  String _entityDisplayName(String entityId) {
+    final album = _findById(_albums, entityId);
+    if (album != null) return (album['title'] as String?) ?? '';
+    final track = _findById(_tracks, entityId);
+    if (track != null) return (track['title'] as String?) ?? '';
+    final artist = _findById(_artists, entityId);
+    if (artist != null) return (artist['name'] as String?) ?? '';
+    final playlist = _findById(_playlists, entityId);
+    if (playlist != null) return (playlist['title'] as String?) ?? '';
+    final work = _findById(_works, entityId);
+    if (work != null) return (work['title'] as String?) ?? '';
+    final tag = _findById(_tags, entityId);
+    if (tag != null) return (tag['name'] as String?) ?? '';
+    return '';
+  }
+
+  String _sourceLabelForImage(String imageHash, String fileHash) {
+    const typePriority = [
+      'album',
+      'track',
+      'artist',
+      'playlist',
+      'work',
+      'tag',
+    ];
+    String bestLabel = '';
+    int bestRank = typePriority.length + 1;
+    for (final link in _entityImages) {
+      if (link['image_hash'] != imageHash) continue;
+      final eid = link['entity_id'] as String?;
+      if (eid == null) continue;
+      final eType = _entityTypeOf(eid);
+      final name = _entityDisplayName(eid);
+      if (name.isEmpty) continue;
+      final rank = eType != null ? typePriority.indexOf(eType) : -1;
+      final effectiveRank = rank >= 0 ? rank : typePriority.length;
+      if (effectiveRank < bestRank) {
+        bestRank = effectiveRank;
+        bestLabel = name;
+      }
+    }
+    if (bestLabel.isNotEmpty) return bestLabel;
+    for (final src in _sourceData) {
+      if (src['file_hash'] == fileHash) {
+        final orig = (src['original_path'] as String?) ?? '';
+        if (orig.isNotEmpty) {
+          return orig.split('/').last.split('\\').last;
+        }
+      }
+    }
+    return imageHash.length > 12 ? imageHash.substring(0, 12) : imageHash;
+  }
+
+  bool _imageMatchesSearchQuery(String imageHash, String lowerQuery) {
+    for (final link in _entityImages) {
+      if (link['image_hash'] != imageHash) continue;
+      final eid = link['entity_id'] as String?;
+      if (eid == null) continue;
+      if (_entityDisplayName(eid).toLowerCase().contains(lowerQuery)) {
+        return true;
+      }
+      // Also match tracks/artists belonging to a linked album.
+      if (_findById(_albums, eid) != null) {
+        for (final ta in _trackAlbums) {
+          if (ta['album_id'] != eid) continue;
+          final tid = ta['track_id'] as String;
+          if (_entityDisplayName(tid).toLowerCase().contains(lowerQuery)) {
+            return true;
+          }
+          for (final trArt in _trackArtists) {
+            if (trArt['track_id'] == tid &&
+                _entityDisplayName(
+                  trArt['artist_id'] as String,
+                ).toLowerCase().contains(lowerQuery)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  Map<String, dynamic> getTagCover(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'tag_id');
+    if (idRes.error != null) return idRes.error!;
+    final tagId = idRes.value!;
+    if (_findById(_tags, tagId) == null) {
+      return err(404, 'TagNotFound', 'Tag not found: $tagId');
+    }
+    var cover = _resolveDirectImage(
+      tagId,
+      rolesFilter: _primaryCoverRoles,
+      isCustom: true,
+    );
+    if (cover == null) {
+      for (final link in _entityTags) {
+        if (link['tag_id'] != tagId) continue;
+        final targetId = link['entity_id']!;
+        final targetType = _entityTypeOf(targetId);
+        if (targetType == 'track') {
+          cover = _resolveTrackCoverRaw(targetId, markCustom: false);
+        } else if (targetType == 'album') {
+          cover = _resolveAlbumCoverRaw(targetId, markCustom: false);
+        }
+        if (cover != null) break;
+      }
+    }
+    if (cover == null) {
+      return err(404, 'NotFound', 'No cover art found for tag: $tagId');
+    }
+    return ok(cover);
+  }
+
+  Map<String, dynamic> getWorkCover(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'work_id');
+    if (idRes.error != null) return idRes.error!;
+    final workId = idRes.value!;
+    if (_findById(_works, workId) == null) {
+      return err(404, 'WorkNotFound', 'Work not found: $workId');
+    }
+    var cover = _resolveDirectImage(
+      workId,
+      rolesFilter: _primaryCoverRoles,
+      isCustom: true,
+    );
+    if (cover == null) {
+      for (final track in _tracks) {
+        if (track['work_id'] != workId) continue;
+        cover = _resolveTrackCoverRaw(track['id'] as String, markCustom: false);
+        if (cover != null) break;
+      }
+    }
+    if (cover == null) {
+      return err(404, 'NotFound', 'No cover art found for work: $workId');
+    }
+    return ok(cover);
+  }
+
+  Map<String, dynamic> getCollectionCoverTiles(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'entity_id');
+    if (idRes.error != null) return idRes.error!;
+    final entityId = idRes.value!;
+
+    int maxTiles = 9;
+    if (params.containsKey('max_tiles') && params['max_tiles'] != null) {
+      final rawMax = params['max_tiles'];
+      if (rawMax is! int) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'max_tiles' must be an integer",
+        );
+      }
+      if (rawMax < 1 || rawMax > 16) {
+        return err(
+          400,
+          'OutOfRange',
+          "Parameter 'max_tiles' must be between 1 and 16",
+        );
+      }
+      maxTiles = rawMax;
+    }
+
+    final entityType = _entityTypeOf(entityId);
+    if (entityType == null) {
+      return err(404, 'EntityNotFound', 'Entity not found: $entityId');
+    }
+    if (!_collectionTileEntityTypes.contains(entityType)) {
+      return err(
+        400,
+        'InvalidValue',
+        "Entity type '$entityType' does not support collection cover tiles",
+      );
+    }
+
+    // Custom mode: entity has a direct primary cover (`front`, `thumbnail`, `artist_avatar`).
+    final primaryLinks = _sortedEntityImageLinks(
+      entityId,
+    ).where((l) => _primaryCoverRoles.contains(l['role'])).toList();
+    if (primaryLinks.isNotEmpty) {
+      final best = primaryLinks.first;
+      final img = _findImageByImageHash(best['image_hash'] as String);
+      if (img != null) {
+        final primary = _formatCoverResult(
+          img,
+          roleOverride: best['role'] as String?,
+          isCustom: true,
+        );
+        return ok({
+          'entity_id': entityId,
+          'entity_type': entityType,
+          'mode': 'custom',
+          'primary': primary,
+          'tiles': [primary],
+        });
+      }
+    }
+
+    // Mosaic mode: collect up to maxTiles distinct-by-image_hash covers.
+    final seenHashes = <String>{};
+    final tiles = <Map<String, dynamic>>[];
+
+    void tryAddCover(Map<String, dynamic>? candidate) {
+      if (candidate == null || tiles.length >= maxTiles) return;
+      final hash = candidate['image_hash'] as String?;
+      if (hash == null || hash.isEmpty || !seenHashes.add(hash)) return;
+      tiles.add({...candidate, 'is_custom': false});
+    }
+
+    switch (entityType) {
+      case 'playlist':
+        for (final trackId in _playlistTracks[entityId] ?? const <String>[]) {
+          if (tiles.length >= maxTiles) break;
+          tryAddCover(_resolveTrackCoverRaw(trackId, markCustom: false));
+        }
+        break;
+      case 'tag':
+        for (final link in _entityTags) {
+          if (tiles.length >= maxTiles) break;
+          if (link['tag_id'] != entityId) continue;
+          final targetId = link['entity_id']!;
+          final targetType = _entityTypeOf(targetId);
+          if (targetType == 'track') {
+            tryAddCover(_resolveTrackCoverRaw(targetId, markCustom: false));
+          } else if (targetType == 'album') {
+            tryAddCover(_resolveAlbumCoverRaw(targetId, markCustom: false));
+          }
+        }
+        break;
+      case 'album':
+        final albumTracks =
+            _trackAlbums.where((l) => l['album_id'] == entityId).toList()..sort(
+              (a, b) => ((a['position'] as int?) ?? 0).compareTo(
+                (b['position'] as int?) ?? 0,
+              ),
+            );
+        for (final link in albumTracks) {
+          if (tiles.length >= maxTiles) break;
+          tryAddCover(
+            _resolveDirectImage(link['track_id'] as String, isCustom: false),
+          );
+        }
+        break;
+      case 'artist':
+        final trackIds = _trackArtists
+            .where((l) => l['artist_id'] == entityId)
+            .map((l) => l['track_id'] as String)
+            .toList();
+        final albumIds = <String>{};
+        for (final link in _trackAlbums) {
+          if (trackIds.contains(link['track_id'])) {
+            albumIds.add(link['album_id'] as String);
+          }
+        }
+        for (final albumId in albumIds) {
+          if (tiles.length >= maxTiles) break;
+          tryAddCover(_resolveAlbumCoverRaw(albumId, markCustom: false));
+        }
+        for (final trackId in trackIds) {
+          if (tiles.length >= maxTiles) break;
+          tryAddCover(_resolveDirectImage(trackId, isCustom: false));
+        }
+        break;
+      case 'work':
+        for (final track in _tracks) {
+          if (tiles.length >= maxTiles) break;
+          if (track['work_id'] != entityId) continue;
+          tryAddCover(
+            _resolveTrackCoverRaw(track['id'] as String, markCustom: false),
+          );
+        }
+        break;
+    }
+
+    if (tiles.isEmpty) {
+      return ok({
+        'entity_id': entityId,
+        'entity_type': entityType,
+        'mode': 'empty',
+        'primary': null,
+        'tiles': <Map<String, dynamic>>[],
+      });
+    }
+
+    return ok({
+      'entity_id': entityId,
+      'entity_type': entityType,
+      'mode': 'mosaic',
+      'primary': tiles.first,
+      'tiles': tiles,
+    });
+  }
+
+  Map<String, dynamic>? _resolveAlbumCoverRaw(
+    String albumId, {
+    bool markCustom = true,
+  }) {
+    final direct = _resolveDirectImage(
+      albumId,
+      rolesFilter: _primaryCoverRoles,
+      isCustom: markCustom,
+    );
+    if (direct != null) return direct;
+    final albumTracks =
+        _trackAlbums.where((l) => l['album_id'] == albumId).toList()..sort(
+          (a, b) => ((a['position'] as int?) ?? 0).compareTo(
+            (b['position'] as int?) ?? 0,
+          ),
+        );
+    for (final link in albumTracks) {
+      final trackCover = _resolveDirectImage(
+        link['track_id'] as String,
+        isCustom: false,
+      );
+      if (trackCover != null) return trackCover;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _resolveTrackCoverRaw(
+    String trackId, {
+    bool markCustom = true,
+  }) {
+    final direct = _resolveDirectImage(trackId, isCustom: markCustom);
+    if (direct != null) return direct;
+    final albumLink = _trackAlbums
+        .where((l) => l['track_id'] == trackId)
+        .firstOrNull;
+    if (albumLink != null) {
+      return _resolveDirectImage(
+        albumLink['album_id'] as String,
+        isCustom: false,
+      );
+    }
+    return null;
+  }
+
   Map<String, dynamic> getAlbumCover(Map<String, dynamic> params) {
     final idRes = _reqString(params, 'album_id');
     if (idRes.error != null) return idRes.error!;
@@ -2657,7 +3421,7 @@ class MockLyraState {
     if (_findById(_albums, albumId) == null) {
       return err(404, 'AlbumNotFound', 'Album not found: $albumId');
     }
-    final cover = _resolveDirectImage(albumId);
+    final cover = _resolveAlbumCoverRaw(albumId);
     if (cover == null) {
       return err(404, 'NotFound', 'No cover art found for album: $albumId');
     }
@@ -2671,15 +3435,7 @@ class MockLyraState {
     if (_findById(_tracks, trackId) == null) {
       return err(404, 'TrackNotFound', 'Track not found: $trackId');
     }
-    var cover = _resolveDirectImage(trackId);
-    if (cover == null) {
-      final albumLink = _trackAlbums
-          .where((l) => l['track_id'] == trackId)
-          .firstOrNull;
-      if (albumLink != null) {
-        cover = _resolveDirectImage(albumLink['album_id'] as String);
-      }
-    }
+    final cover = _resolveTrackCoverRaw(trackId);
     if (cover == null) {
       return err(404, 'NotFound', 'No cover art found for track: $trackId');
     }
@@ -2693,15 +3449,28 @@ class MockLyraState {
     if (_findById(_artists, artistId) == null) {
       return err(404, 'ArtistNotFound', 'Artist not found: $artistId');
     }
-    var cover = _resolveDirectImage(artistId);
+    var cover = _resolveDirectImage(
+      artistId,
+      roleFilter: 'artist_avatar',
+      isCustom: true,
+    );
     if (cover == null) {
       final trackIds = _trackArtists
           .where((l) => l['artist_id'] == artistId)
           .map((l) => l['track_id'] as String)
-          .toSet();
+          .toList();
       for (final link in _trackAlbums) {
         if (trackIds.contains(link['track_id'])) {
-          cover = _resolveDirectImage(link['album_id'] as String);
+          cover = _resolveDirectImage(
+            link['album_id'] as String,
+            isCustom: false,
+          );
+          if (cover != null) break;
+        }
+      }
+      if (cover == null) {
+        for (final trackId in trackIds) {
+          cover = _resolveDirectImage(trackId, isCustom: false);
           if (cover != null) break;
         }
       }
@@ -2719,14 +3488,15 @@ class MockLyraState {
     if (_findById(_playlists, playlistId) == null) {
       return err(404, 'PlaylistNotFound', 'Playlist not found: $playlistId');
     }
-    var cover = _resolveDirectImage(playlistId);
+    var cover = _resolveDirectImage(
+      playlistId,
+      rolesFilter: _primaryCoverRoles,
+      isCustom: true,
+    );
     if (cover == null) {
       for (final trackId in _playlistTracks[playlistId] ?? const <String>[]) {
-        final res = getTrackCover({'track_id': trackId});
-        if (res['code'] == 200 && res['data'] is Map<String, dynamic>) {
-          cover = res['data'] as Map<String, dynamic>;
-          break;
-        }
+        cover = _resolveTrackCoverRaw(trackId, markCustom: false);
+        if (cover != null) break;
       }
     }
     if (cover == null) {
@@ -2750,38 +3520,73 @@ class MockLyraState {
       return err(404, 'NotFound', 'Entity not found: $entityId');
     }
     final roleFilter = roleOpt.value?.trim();
-    final links = _entityImages.where((l) {
-      if (l['entity_id'] != entityId) return false;
-      if (roleFilter != null && l['role'] != roleFilter) return false;
-      return true;
-    });
+    if (roleFilter != null && !_allowedImageRoles.contains(roleFilter)) {
+      return err(400, 'InvalidValue', "Invalid image role: '$roleFilter'");
+    }
+    final links = _sortedEntityImageLinks(entityId, roleFilter: roleFilter);
     final results = <Map<String, dynamic>>[];
     for (final link in links) {
       final img = _findImage(link['image_hash'] as String);
       if (img != null) {
         results.add(
-          _formatCoverResult(img, roleOverride: link['role'] as String?),
+          _formatCoverResult(
+            img,
+            roleOverride: link['role'] as String?,
+            isCustom: true,
+          ),
         );
       }
     }
     return ok(results);
   }
 
-  Map<String, dynamic>? _resolveDirectImage(String entityId) {
-    final links = _entityImages
-        .where((l) => l['entity_id'] == entityId)
-        .toList();
+  Map<String, dynamic>? _resolveDirectImage(
+    String entityId, {
+    String? roleFilter,
+    Set<String>? rolesFilter,
+    bool isCustom = true,
+  }) {
+    var links = _sortedEntityImageLinks(entityId, roleFilter: roleFilter);
+    if (rolesFilter != null) {
+      links = links.where((l) => rolesFilter.contains(l['role'])).toList();
+    }
     if (links.isEmpty) return null;
-    final preferred =
-        links.where((l) => l['role'] == 'front').firstOrNull ?? links.first;
+    final preferred = links.first;
     final img = _findImage(preferred['image_hash'] as String);
     if (img == null) return null;
-    return _formatCoverResult(img, roleOverride: preferred['role'] as String?);
+    return _formatCoverResult(
+      img,
+      roleOverride: preferred['role'] as String?,
+      isCustom: isCustom,
+    );
+  }
+
+  Map<String, dynamic> _formatListImageItem(Map<String, dynamic> img) {
+    final imageHash = img['image_hash'] as String;
+    final fileHash = img['file_hash'] as String;
+    final mime = (img['mime_type'] as String?) ?? 'image/jpeg';
+    final refCount = _entityImages
+        .where((l) => l['image_hash'] == imageHash)
+        .length;
+    final sourceLabel = _sourceLabelForImage(imageHash, fileHash);
+    return {
+      'image_hash': imageHash,
+      'file_hash': fileHash,
+      'path': MockLyraSeed.buildCasObjectPath(fileHash, mime),
+      'mime_type': mime,
+      'width': img['width'] ?? 0,
+      'height': img['height'] ?? 0,
+      'file_size': img['file_size'] ?? 0,
+      'dominant_color': img['dominant_color'] ?? '',
+      'reference_count': refCount,
+      if (sourceLabel.isNotEmpty) 'source_label': sourceLabel,
+    };
   }
 
   Map<String, dynamic> _formatCoverResult(
     Map<String, dynamic> img, {
     String? roleOverride,
+    bool? isCustom,
   }) {
     final fileHash = img['file_hash'] as String;
     final mime = (img['mime_type'] as String?) ?? 'image/jpeg';
@@ -2790,10 +3595,11 @@ class MockLyraState {
       'file_hash': fileHash,
       'path': MockLyraSeed.buildCasObjectPath(fileHash, mime),
       'mime_type': mime,
-      'width': img['width'],
-      'height': img['height'],
-      'dominant_color': img['dominant_color'],
-      'role': roleOverride ?? img['role'],
+      'width': img['width'] ?? 0,
+      'height': img['height'] ?? 0,
+      'dominant_color': img['dominant_color'] ?? '',
+      'role': roleOverride ?? img['role'] ?? '',
+      'is_custom': ?isCustom,
       if (img['file_size'] != null) 'file_size': img['file_size'],
       if (img['color_format'] != null) 'color_format': img['color_format'],
     };

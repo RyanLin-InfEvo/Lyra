@@ -240,38 +240,45 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 47 | Track-Artist | `AddTrackArtist` | 建立曲目與演出者之多對多關聯 |
 | 48 | Track-Artist | `UpdateTrackArtist` | 更新演出者在曲目中的角色與順位 |
 | 49 | Track-Artist | `RemoveTrackArtist` | 解除曲目與演出者的關聯 |
-| 50 | Cover Art | `GetAlbumCover` | 解析專輯封面路徑 |
+| 50 | Cover Art | `GetAlbumCover` | 解析專輯封面路徑（含曲目回退機制） |
 | 51 | Cover Art | `GetTrackCover` | 解析曲目封面路徑（含專輯回退機制） |
-| 52 | Cover Art | `GetArtistCover` | 解析演出者頭像路徑（含專輯回退機制） |
+| 52 | Cover Art | `GetArtistCover` | 解析演出者頭像路徑（含專輯／曲目回退機制） |
 | 53 | Cover Art | `GetPlaylistCover` | 解析播放清單封面路徑（含曲目回退機制） |
-| 54 | Cover Art | `GetEntityImages` | 取得實體關聯之所有圖像資產清單 |
-| 55 | Text / Lyrics | `text.save` | 儲存 UTF-8 文本至 CAS 或掛載既有 `text_hash` 至實體 |
-| 56 | Text / Lyrics | `text.get` | 取得單筆文本內容（支援 `text_hash` 精準查詢或實體條件查詢，多筆歧義回 `409 Conflict`） |
-| 57 | Text / Lyrics | `text.get_entity_texts` | 列舉實體關聯之所有文本中繼資料（不含檔案內容） |
-| 58 | Text / Lyrics | `text.unlink` | 解除實體與特定文本之關聯（用於刪除舊版本或撤銷自動匯入） |
-| 59 | System Config | `system.get_config` | 取得系統設定完整快照 |
-| 60 | System Config | `system.set_config` | 部分更新並持久化系統設定（含 pre-flight 與回滾） |
-| 61 | Tag | `tag.list` | 分頁查詢標籤列表（支援 `category` 過濾） |
-| 62 | Tag | `tag.create` | 建立標籤實體 |
-| 63 | Tag | `tag.delete` | 刪除標籤實體 |
-| 64 | Tag | `tag.assign` | 將標籤掛載至指定實體 |
-| 65 | Tag | `tag.remove` | 解除實體與標籤之關聯 |
-| 66 | Tag | `tag.get_entity_tags` | 取得實體關聯之所有標籤 |
-| 67 | Source Data | `source_data.get_by_asset` | 依檔案雜湊取得來源追蹤記錄 |
-| 68 | Source Data | `source_data.create` | 為既有檔案資產建立來源追蹤記錄 |
-| 69 | Audio Engine | `audio.play` | 起播指定音訊來源 |
-| 70 | Audio Engine | `audio.pause` | 暫停當前播放 |
-| 71 | Audio Engine | `audio.resume` | 恢復播放 |
-| 72 | Audio Engine | `audio.seek` | 跳轉播放進度 |
-| 73 | Audio Engine | `audio.stop` | 停止播放並重置進度 |
-| 74 | Audio Engine | `audio.set_volume` | 設定軟體輸出音量 |
-| 75 | Audio Engine | `audio.get_state` | 取得播放引擎即時狀態快照 |
-| 76 | Audio Engine | `audio.preload_next` | 預載下一首曲目（無縫切換） |
-| 77 | Audio Engine | `audio.queue_next` | 預載下一首曲目（`preload_next` 同義別名） |
-| 78 | Audio Engine | `audio.list_devices` | 列舉本機可用音訊輸出設備清單 |
-| 79 | Audio Engine | `audio.set_output_device` | 切換實體音訊輸出設備 |
-| 80 | Audio Engine | `audio.compare_versions` | 比對音訊版本規格並推薦母帶版本 |
-| 81 | Audio Engine | `audio.get_waveform` | 取得時域波形峰值與 RMS 數據 |
+| 54 | Cover Art | `GetTagCover` | 解析標籤封面路徑（含標記項目回退機制） |
+| 55 | Cover Art | `GetWorkCover` | 解析作品封面路徑（含關聯曲目／專輯回退機制） |
+| 56 | Cover Art | `GetCollectionCoverTiles` | 取得集合實體之自訂封面或馬賽克拼貼圖磚（支援 `playlist`/`tag`/`album`/`artist`/`work`） |
+| 57 | Cover Art | `GetEntityImages` | 取得實體關聯之所有圖像資產清單（依語意角色排序） |
+| 58 | Cover Art | `IngestImage` | 驗證並匯入本機圖片至 CAS 與圖像資料庫 |
+| 59 | Cover Art | `SetEntityImage` | 綁定或替換實體與圖像的關聯角色 |
+| 60 | Cover Art | `UnlinkEntityImage` | 解除實體與圖像之關聯 |
+| 61 | Cover Art | `ListImages` | 分頁列舉與搜尋圖庫或實體候選圖像清單 |
+| 62 | Text / Lyrics | `text.save` | 儲存 UTF-8 文本至 CAS 或掛載既有 `text_hash` 至實體 |
+| 63 | Text / Lyrics | `text.get` | 取得單筆文本內容（支援 `text_hash` 精準查詢或實體條件查詢，多筆歧義回 `409 Conflict`） |
+| 64 | Text / Lyrics | `text.get_entity_texts` | 列舉實體關聯之所有文本中繼資料（不含檔案內容） |
+| 65 | Text / Lyrics | `text.unlink` | 解除實體與特定文本之關聯（用於刪除舊版本或撤銷自動匯入） |
+| 66 | System Config | `system.get_config` | 取得系統設定完整快照 |
+| 67 | System Config | `system.set_config` | 部分更新並持久化系統設定（含 pre-flight 與回滾） |
+| 68 | Tag | `tag.list` | 分頁查詢標籤列表（支援 `category` 過濾） |
+| 69 | Tag | `tag.create` | 建立標籤實體 |
+| 70 | Tag | `tag.delete` | 刪除標籤實體 |
+| 71 | Tag | `tag.assign` | 將標籤掛載至指定實體 |
+| 72 | Tag | `tag.remove` | 解除實體與標籤之關聯 |
+| 73 | Tag | `tag.get_entity_tags` | 取得實體關聯之所有標籤 |
+| 74 | Source Data | `source_data.get_by_asset` | 依檔案雜湊取得來源追蹤記錄 |
+| 75 | Source Data | `source_data.create` | 為既有檔案資產建立來源追蹤記錄 |
+| 76 | Audio Engine | `audio.play` | 起播指定音訊來源 |
+| 77 | Audio Engine | `audio.pause` | 暫停當前播放 |
+| 78 | Audio Engine | `audio.resume` | 恢復播放 |
+| 79 | Audio Engine | `audio.seek` | 跳轉播放進度 |
+| 80 | Audio Engine | `audio.stop` | 停止播放並重置進度 |
+| 81 | Audio Engine | `audio.set_volume` | 設定軟體輸出音量 |
+| 82 | Audio Engine | `audio.get_state` | 取得播放引擎即時狀態快照 |
+| 83 | Audio Engine | `audio.preload_next` | 預載下一首曲目（無縫切換） |
+| 84 | Audio Engine | `audio.queue_next` | 預載下一首曲目（`preload_next` 同義別名） |
+| 85 | Audio Engine | `audio.list_devices` | 列舉本機可用音訊輸出設備清單 |
+| 86 | Audio Engine | `audio.set_output_device` | 切換實體音訊輸出設備 |
+| 87 | Audio Engine | `audio.compare_versions` | 比對音訊版本規格並推薦母帶版本 |
+| 88 | Audio Engine | `audio.get_waveform` | 取得時域波形峰值與 RMS 數據 |
 
 ---
 
@@ -1799,15 +1806,17 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ### 3.8 Cover Art 封面圖像領域
 
 #### 封面解析回退邏輯 (Fallback Hierarchy)
-- **`GetTrackCover`**：優先查詢曲目專屬封面；若無，自動回退查詢所屬專輯的封面；若仍無則回傳 `404 NotFound`。
-- **`GetArtistCover`**：優先查詢角色為 `artist_avatar` 的頭像圖片；若無，自動回退查詢該演出者最新發行專輯的封面；若仍無則回傳 `404 NotFound`。
-- **`GetPlaylistCover`**：優先查詢播放清單自訂封面；若無，自動回退查詢清單中第一首曲目的封面（適用 Track 回退規則）；若清單為空或曲目均無封面則回傳 `404 NotFound`。
-- **`GetAlbumCover`**：查詢專輯所屬封面。
+- **`GetTrackCover`**：先驗證曲目存在（否則 `404 TrackNotFound`）。優先查詢曲目專屬封面（`is_custom: true`）；若無，自動回退查詢所屬專輯的封面（`is_custom: false`）；若仍無則回傳 `404 NotFound`。
+- **`GetAlbumCover`**：先驗證專輯存在（否則 `404 AlbumNotFound`）。優先查詢專輯專屬封面（`is_custom: true`）；若無，自動回退查詢 `Track_Album.position ASC` 第一首具封面的曲目封面（`is_custom: false`）；若仍無則回傳 `404 NotFound`。
+- **`GetArtistCover`**：先驗證演出者存在（否則 `404 ArtistNotFound`）。優先查詢角色為 `artist_avatar` 的頭像圖片（`is_custom: true`）；若無，依序回退查詢該演出者最新發行專輯封面、最新曲目封面（`is_custom: false`）；若仍無則回傳 `404 NotFound`。
+- **`GetPlaylistCover`**：先驗證播放清單存在（否則 `404 PlaylistNotFound`）。優先查詢播放清單自訂封面（`is_custom: true`）；若無，自動回退查詢清單中依序第一首具封面之曲目／專輯封面（`is_custom: false`）；若仍無則回傳 `404 NotFound`。
+- **`GetTagCover`**：先驗證標籤存在（否則 `404 TagNotFound`）。優先查詢標籤自訂封面（`is_custom: true`）；若無，回退查詢最新標記之曲目／專輯封面（`is_custom: false`）；若仍無則回傳 `404 NotFound`。
+- **`GetEntityImages`**：未指定 `role` 時，依語意優先順序排序：`front` > `artist_avatar` > `thumbnail` > `artist_logo` > `artist_banner` > `back` > 其他，其次依 `image_hash ASC`。
 
 ---
 
 #### `GetAlbumCover`
-解析專輯最佳封面檔案路徑。
+解析專輯最佳封面檔案路徑（支援回退至曲目封面）。
 
 **Request 參數**：`album_id` (`string`, 必填, UUID)。
 
@@ -1821,7 +1830,10 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
     "path": "/home/ryan/Music/Storage/objects/f5/e4/d3c2b1a0.jpg",
     "mime_type": "image/jpeg",
     "width": 1400,
-    "height": 1400
+    "height": 1400,
+    "dominant_color": "#2A3B4C",
+    "role": "front",
+    "is_custom": true
   },
   "status": "success"
 }
@@ -1836,73 +1848,93 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 
 **Request 參數**：`track_id` (`string`, 必填, UUID)。
 
-**Response 範例 (`code: 200`)**
-```json
-{
-  "code": 200,
-  "data": {
-    "image_hash": "c1d2e3f4a5b6...",
-    "file_hash": "f5e4d3c2b1a0...",
-    "path": "/home/ryan/Music/Storage/objects/f5/e4/d3c2b1a0.jpg",
-    "mime_type": "image/jpeg",
-    "width": 1400,
-    "height": 1400
-  },
-  "status": "success"
-}
-```
+**Response 範例 (`code: 200`)**：同 `GetAlbumCover`（含 `dominant_color`、`role`、`is_custom`）。
 
 **常見 Error Types**：`TrackNotFound`, `NotFound`
 
 ---
 
 #### `GetArtistCover`
-解析演出者頭像/封面路徑（支援回退至最新專輯封面）。
+解析演出者頭像/封面路徑（`artist_avatar` → 最新專輯封面 → 最新曲目封面）。
 
 **Request 參數**：`artist_id` (`string`, 必填, UUID)。
 
-**Response 範例 (`code: 200`)**
-```json
-{
-  "code": 200,
-  "data": {
-    "image_hash": "a2b3c4d5e6f7...",
-    "file_hash": "1a2b3c4d5e6f...",
-    "path": "/home/ryan/Music/Storage/objects/1a/2b/3c4d5e6f.png",
-    "mime_type": "image/png",
-    "width": 800,
-    "height": 800
-  },
-  "status": "success"
-}
-```
+**Response 範例 (`code: 200`)**：同 `GetAlbumCover`（含 `dominant_color`、`role`、`is_custom`）。
 
 **常見 Error Types**：`ArtistNotFound`, `NotFound`
 
 ---
 
 #### `GetPlaylistCover`
-解析播放清單封面路徑（支援回退至第一首曲目封面）。
+解析播放清單封面路徑（自訂封面 → 清單曲目／專輯回退）。
 
 **Request 參數**：`playlist_id` (`string`, 必填, UUID)。
+
+**Response 範例 (`code: 200`)**：同 `GetAlbumCover`（含 `dominant_color`、`role`、`is_custom`）。
+
+**常見 Error Types**：`PlaylistNotFound`, `NotFound`
+
+---
+
+#### `GetTagCover`
+解析標籤封面路徑（標籤自訂封面 → 最新標記曲目／專輯回退）。
+
+**Request 參數**：`tag_id` (`string`, 必填, UUID)。
+
+**Response 範例 (`code: 200`)**：同 `GetAlbumCover`（含 `dominant_color`、`role`、`is_custom`）。
+
+**常見 Error Types**：`TagNotFound`, `NotFound`
+
+---
+
+#### `GetWorkCover`
+解析作品封面路徑（作品自訂封面 → 關聯曲目／專輯回退）。
+
+**Request 參數**：`work_id` (`string`, 必填, UUID)。
+
+**Response 範例 (`code: 200`)**：同 `GetAlbumCover`（含 `dominant_color`、`role`、`is_custom`）。
+
+**常見 Error Types**：`WorkNotFound`, `NotFound`
+
+---
+
+#### `GetCollectionCoverTiles`
+查詢集合型實體（`playlist`、`tag`、`album`、`artist`、`work`）的自訂封面或去重馬賽克拼貼圖磚。Core 會由 `Entity` 資料表權威查表取得 `entity_type`，不接受用戶端傳入 `entity_type`。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `entity_id` | `string` | 是 | 實體 UUID（限 `playlist`、`tag`、`album`、`artist`、`work`）。 |
+| `max_tiles` | `integer` | 否 | 最多回傳圖磚數（`1..16`，預設 `9`）。 |
 
 **Response 範例 (`code: 200`)**
 ```json
 {
   "code": 200,
   "data": {
-    "image_hash": "c1d2e3f4a5b6...",
-    "file_hash": "f5e4d3c2b1a0...",
-    "path": "/home/ryan/Music/Storage/objects/f5/e4/d3c2b1a0.jpg",
-    "mime_type": "image/jpeg",
-    "width": 1400,
-    "height": 1400
+    "entity_id": "44444444-4444-4444-8444-444444444444",
+    "entity_type": "playlist",
+    "mode": "mosaic",
+    "primary": {
+      "image_hash": "c1d2e3f4...",
+      "file_hash": "c1d2e3f4...",
+      "path": "/path/to/objects/c1/d2/c1d2e3f4....png",
+      "mime_type": "image/png",
+      "width": 600,
+      "height": 600,
+      "dominant_color": "",
+      "role": "front",
+      "is_custom": false
+    },
+    "tiles": [ ... ]
   },
   "status": "success"
 }
 ```
+- `mode` 可能為 `"custom"`（具有 `front` / `thumbnail` / `artist_avatar` 自訂封面）、`"mosaic"`（至少 1 張去重候選圖磚）或 `"empty"`（`primary: null`, `tiles: []`）。
 
-**常見 Error Types**：`PlaylistNotFound`, `NotFound`
+**常見 Error Types**：`EntityNotFound`, `InvalidValue`, `OutOfRange`
 
 ---
 
@@ -1913,7 +1945,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 
 | 欄位 | 型別 | 必填 | 邊界與說明 |
 | :--- | :--- | :---: | :--- |
-| `entity_id` | `string` | 是 | 實體 UUID（Track, Album, Artist, Playlist）。 |
+| `entity_id` | `string` | 是 | 實體 UUID（Track, Album, Artist, Playlist, Tag）。 |
 | `role` | `string` | 否 | 圖像角色篩選（如 `"front"`, `"back"`, `"artist_avatar"`）。 |
 
 **Response 範例 (`code: 200`)**
@@ -1937,6 +1969,144 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ```
 
 **常見 Error Types**：`NotFound`, `DatabaseError`
+
+---
+
+#### `IngestImage`
+驗證本機圖片檔案（Magic Bytes 支援 PNG/JPEG/WebP/GIF/BMP/TIFF/AVIF/HEIC，大小上限 25 MiB），於 `BEGIN IMMEDIATE` 交易內寫入 CAS、`Asset`、`Image` 與 `Source_Data`。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `source_path` | `string` | 是 | 本機圖片檔案路徑（必填非空 regular file，<= 25 MiB）。 |
+| `source_type` | `string` | 否 | 來源類型（預設 `"local_import"`）。 |
+| `note` | `string` | 否 | 備註文字。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "image_hash": "c1d2e3f4...",
+    "file_hash": "c1d2e3f4...",
+    "path": "/path/to/objects/c1/d2/c1d2e3f4....png",
+    "mime_type": "image/png",
+    "width": 1000,
+    "height": 1000,
+    "file_size": 124512,
+    "dominant_color": ""
+  },
+  "status": "success"
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `NotFound`, `OperationFailed`, `DatabaseError`
+
+---
+
+#### `SetEntityImage`
+將既有 `Image` 以指定角色綁定至目標 `Entity`，並更新 `Entity.updated_at`。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `entity_id` | `string` | 是 | 目標實體 UUID。 |
+| `image_hash` | `string` | 是 | 圖像 SHA-256 雜湊值。 |
+| `role` | `string` | 是 | 16 種合法 `Entity_Images.role` 之一。 |
+| `replace_role` | `boolean` | 否 | 是否替換同角色舊圖（單槽角色 `front`, `artist_avatar`, `artist_banner`, `artist_logo`, `back`, `thumbnail` 預設 `true`；多圖角色預設 `false`）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "entity_id": "11111111-1111-4111-8111-111111111111",
+    "image_hash": "c1d2e3f4...",
+    "file_hash": "c1d2e3f4...",
+    "path": "/path/to/objects/c1/d2/c1d2e3f4....png",
+    "mime_type": "image/png",
+    "width": 1000,
+    "height": 1000,
+    "dominant_color": "",
+    "role": "front"
+  },
+  "status": "success"
+}
+```
+
+**常見 Error Types**：`EntityNotFound`, `NotFound`, `InvalidValue`, `MissingParameter`
+
+---
+
+#### `UnlinkEntityImage`
+解除實體與圖像的關聯並更新 `Entity.updated_at`。`image_hash` 與 `role` 至少須提供其一。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `entity_id` | `string` | 是 | 目標實體 UUID。 |
+| `image_hash` | `string` | 否 | 指定移除之圖像雜湊（與 `role` 至少擇一）。 |
+| `role` | `string` | 否 | 指定移除之角色（與 `image_hash` 至少擇一）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "entity_id": "11111111-1111-4111-8111-111111111111",
+    "removed_count": 1
+  },
+  "status": "success"
+}
+```
+
+**常見 Error Types**：`EntityNotFound`, `RelationNotFound`, `MissingParameter`, `InvalidValue`
+
+---
+
+#### `ListImages`
+分頁列舉資料庫中的所有圖像，或篩選特定集合／實體所屬曲目與專輯的去重候選圖像清單。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `offset` | `integer` | 否 | 偏移量（`>= 0`，預設 `0`）。 |
+| `limit` | `integer` | 否 | 筆數上限（`1..200`，預設 `50`）。 |
+| `entity_id` | `string` | 否 | 若提供則驗證實體存在，並回傳所屬曲目／專輯與實體本身的去重候選圖像。 |
+| `search` | `string` | 否 | 關鍵字搜尋（大小寫不敏感，比對 `image_hash` 及關聯實體之名稱／標題；空字串或 `null` 表示不過濾）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "items": [
+      {
+        "image_hash": "c1d2e3f4...",
+        "file_hash": "c1d2e3f4...",
+        "path": "/path/to/objects/c1/d2/c1d2e3f4....png",
+        "mime_type": "image/png",
+        "width": 1000,
+        "height": 1000,
+        "file_size": 124512,
+        "dominant_color": "",
+        "reference_count": 2,
+        "source_label": "Example Album"
+      }
+    ],
+    "total": 1,
+    "offset": 0,
+    "limit": 50
+  },
+  "status": "success"
+}
+```
+
+**常見 Error Types**：`EntityNotFound`, `InvalidValue`, `OutOfRange`, `DatabaseError`
 
 ---
 

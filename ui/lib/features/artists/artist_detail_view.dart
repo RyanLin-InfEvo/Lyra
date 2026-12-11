@@ -14,6 +14,7 @@ import '../common/context_menu_coordinator.dart';
 import '../common/entity_context_menu.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
+import '../models/image_asset.dart';
 import '../models/track.dart';
 import '../player/controllers/playback_queue_controller.dart';
 import '../services/music_service.dart';
@@ -22,7 +23,7 @@ import '../tracks/tracks_view.dart';
 
 /// Detailed view for a single artist, showing metadata, a horizontal album
 /// shelf, and all tracks performed by the artist.
-class ArtistDetailView extends StatelessWidget {
+class ArtistDetailView extends StatefulWidget {
   final Artist artist;
   final List<Album> albums;
   final List<Track> tracks;
@@ -32,6 +33,7 @@ class ArtistDetailView extends StatelessWidget {
   final ValueChanged<Album>? onPlayNextAlbum;
   final ValueChanged<Album>? onAddToQueueAlbum;
   final ValueChanged<Album>? onManageAlbumTags;
+  final ValueChanged<Album>? onManageAlbumArtwork;
   final ValueChanged<Album>? onEditAlbum;
   final ValueChanged<Album>? onDeleteAlbum;
   final PlaybackQueueController? playbackController;
@@ -44,6 +46,7 @@ class ArtistDetailView extends StatelessWidget {
   final ValueChanged<Track>? onManageTrackTags;
   final ValueChanged<Track>? onAssignTrackWork;
   final VoidCallback? onManageEntityTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEditEntity;
   final VoidCallback? onDeleteEntity;
   final int entityTagsRevision;
@@ -82,6 +85,7 @@ class ArtistDetailView extends StatelessWidget {
     this.onPlayNextAlbum,
     this.onAddToQueueAlbum,
     this.onManageAlbumTags,
+    this.onManageAlbumArtwork,
     this.onEditAlbum,
     this.onDeleteAlbum,
     this.playbackController,
@@ -94,6 +98,7 @@ class ArtistDetailView extends StatelessWidget {
     this.onManageTrackTags,
     this.onAssignTrackWork,
     this.onManageEntityTags,
+    this.onManageArtwork,
     this.onEditEntity,
     this.onDeleteEntity,
     this.entityTagsRevision = 0,
@@ -115,7 +120,82 @@ class ArtistDetailView extends StatelessWidget {
   });
 
   @override
+  State<ArtistDetailView> createState() => _ArtistDetailViewState();
+}
+
+class _ArtistDetailViewState extends State<ArtistDetailView> {
+  ImageAsset? _bannerImage;
+  int _bannerCallId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.musicService?.coverRevision.addListener(_onCoverRevisionChanged);
+    _loadBanner();
+  }
+
+  void _onCoverRevisionChanged() {
+    if (!mounted) return;
+    _loadBanner();
+  }
+
+  @override
+  void didUpdateWidget(covariant ArtistDetailView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.musicService != widget.musicService) {
+      oldWidget.musicService?.coverRevision.removeListener(
+        _onCoverRevisionChanged,
+      );
+      widget.musicService?.coverRevision.addListener(_onCoverRevisionChanged);
+    }
+    if (oldWidget.artist.id != widget.artist.id ||
+        oldWidget.musicService != widget.musicService) {
+      _bannerImage = null;
+      _loadBanner();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.musicService?.coverRevision.removeListener(_onCoverRevisionChanged);
+    super.dispose();
+  }
+
+  Future<void> _loadBanner() async {
+    final service = widget.musicService;
+    if (service == null || widget.artist.id.isEmpty) {
+      ++_bannerCallId;
+      if (_bannerImage != null && mounted) {
+        setState(() => _bannerImage = null);
+      }
+      return;
+    }
+    final callId = ++_bannerCallId;
+    try {
+      final images = await service.getEntityImages(
+        widget.artist.id,
+        role: 'artist_banner',
+      );
+      if (!mounted || callId != _bannerCallId) return;
+      final next = images.isNotEmpty ? images.first : null;
+      if (next != _bannerImage) {
+        setState(() => _bannerImage = next);
+      }
+    } catch (_) {
+      if (!mounted || callId != _bannerCallId) return;
+      if (_bannerImage != null) {
+        setState(() => _bannerImage = null);
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final artist = widget.artist;
+    final albums = widget.albums;
+    final tracks = widget.tracks;
+    final musicService = widget.musicService;
+
     final metadataItems = <String>[
       '${albums.length} ${albums.length == 1 ? 'album' : 'albums'}',
       '${tracks.length} ${tracks.length == 1 ? 'track' : 'tracks'}',
@@ -129,10 +209,12 @@ class ArtistDetailView extends StatelessWidget {
     return CollectionDetailView(
       entityId: artist.id,
       entityType: 'artist',
-      onManageEntityTags: onManageEntityTags,
-      onEditEntity: onEditEntity,
-      onDeleteEntity: onDeleteEntity,
-      entityTagsRevision: entityTagsRevision,
+      onManageEntityTags: widget.onManageEntityTags,
+      onManageArtwork: widget.onManageArtwork,
+      heroBannerImage: _bannerImage,
+      onEditEntity: widget.onEditEntity,
+      onDeleteEntity: widget.onDeleteEntity,
+      entityTagsRevision: widget.entityTagsRevision,
       keyPrefix: 'artist',
       musicService: musicService,
       backLabel: 'Artists',
@@ -145,7 +227,8 @@ class ArtistDetailView extends StatelessWidget {
               final tokens = LyraDesignSystemScope.of(context).tokens;
               return LyraCoverImage(
                 entityKey: 'artist:${artist.id}',
-                loader: () => musicService!.getArtistCover(artist.id),
+                loader: () => musicService.getArtistCover(artist.id),
+                revisionListenable: musicService.coverRevision,
                 fallback: Center(
                   child: Icon(
                     LucideIcons.mic2,
@@ -161,44 +244,45 @@ class ArtistDetailView extends StatelessWidget {
           : _ArtistAlbumsShelf(
               albums: albums,
               musicService: musicService,
-              onAlbumSelected: onAlbumSelected,
-              onPlayNextAlbum: onPlayNextAlbum,
-              onAddToQueueAlbum: onAddToQueueAlbum,
-              onManageAlbumTags: onManageAlbumTags,
-              onEditAlbum: onEditAlbum,
-              onDeleteAlbum: onDeleteAlbum,
+              onAlbumSelected: widget.onAlbumSelected,
+              onPlayNextAlbum: widget.onPlayNextAlbum,
+              onAddToQueueAlbum: widget.onAddToQueueAlbum,
+              onManageAlbumTags: widget.onManageAlbumTags,
+              onManageAlbumArtwork: widget.onManageAlbumArtwork,
+              onEditAlbum: widget.onEditAlbum,
+              onDeleteAlbum: widget.onDeleteAlbum,
             ),
       emptyIcon: LucideIcons.mic2,
       emptyTitle: 'No tracks for this artist',
       emptySubtitle: 'Tracks by this artist will appear here.',
       allowReorder: false,
-      defaultVisibleColumns: defaultVisibleColumns,
+      defaultVisibleColumns: ArtistDetailView.defaultVisibleColumns,
       tracks: tracks,
-      onBack: onBack,
-      playbackController: playbackController,
-      onPlayAll: onPlayAll,
-      onShuffleAll: onShuffleAll,
-      onTrackSelected: onTrackSelected,
-      onPlayNext: onPlayNext,
-      onAddToQueue: onAddToQueue,
-      onInspectAudio: onInspectAudio,
-      onManageTrackTags: onManageTrackTags,
-      onAssignTrackWork: onAssignTrackWork,
-      onTrackFocus: onTrackFocus,
-      onGoToAlbum: onGoToAlbum,
-      onGoToArtist: onGoToArtist,
-      currentTrack: currentTrack,
-      isPlaying: isPlaying,
-      visibleColumns: visibleColumns,
-      onVisibleColumnsChanged: onVisibleColumnsChanged,
-      columnOrder: columnOrder,
-      onColumnOrderChanged: onColumnOrderChanged,
-      preferencesService: preferencesService,
-      trackActivationMode: trackActivationMode,
-      onTogglePlay: onTogglePlay,
-      isNowPlayingExpanded: isNowPlayingExpanded,
-      viewMode: viewMode,
-      showHeader: showHeader,
+      onBack: widget.onBack,
+      playbackController: widget.playbackController,
+      onPlayAll: widget.onPlayAll,
+      onShuffleAll: widget.onShuffleAll,
+      onTrackSelected: widget.onTrackSelected,
+      onPlayNext: widget.onPlayNext,
+      onAddToQueue: widget.onAddToQueue,
+      onInspectAudio: widget.onInspectAudio,
+      onManageTrackTags: widget.onManageTrackTags,
+      onAssignTrackWork: widget.onAssignTrackWork,
+      onTrackFocus: widget.onTrackFocus,
+      onGoToAlbum: widget.onGoToAlbum,
+      onGoToArtist: widget.onGoToArtist,
+      currentTrack: widget.currentTrack,
+      isPlaying: widget.isPlaying,
+      visibleColumns: widget.visibleColumns,
+      onVisibleColumnsChanged: widget.onVisibleColumnsChanged,
+      columnOrder: widget.columnOrder,
+      onColumnOrderChanged: widget.onColumnOrderChanged,
+      preferencesService: widget.preferencesService,
+      trackActivationMode: widget.trackActivationMode,
+      onTogglePlay: widget.onTogglePlay,
+      isNowPlayingExpanded: widget.isNowPlayingExpanded,
+      viewMode: widget.viewMode,
+      showHeader: widget.showHeader,
     );
   }
 }
@@ -210,6 +294,7 @@ class _ArtistAlbumsShelf extends StatefulWidget {
   final ValueChanged<Album>? onPlayNextAlbum;
   final ValueChanged<Album>? onAddToQueueAlbum;
   final ValueChanged<Album>? onManageAlbumTags;
+  final ValueChanged<Album>? onManageAlbumArtwork;
   final ValueChanged<Album>? onEditAlbum;
   final ValueChanged<Album>? onDeleteAlbum;
 
@@ -220,6 +305,7 @@ class _ArtistAlbumsShelf extends StatefulWidget {
     this.onPlayNextAlbum,
     this.onAddToQueueAlbum,
     this.onManageAlbumTags,
+    this.onManageAlbumArtwork,
     this.onEditAlbum,
     this.onDeleteAlbum,
   });
@@ -293,6 +379,9 @@ class _ArtistAlbumsShelfState extends State<_ArtistAlbumsShelf> {
                       onManageTags: widget.onManageAlbumTags != null
                           ? () => widget.onManageAlbumTags!(widget.albums[i])
                           : null,
+                      onManageArtwork: widget.onManageAlbumArtwork != null
+                          ? () => widget.onManageAlbumArtwork!(widget.albums[i])
+                          : null,
                       onEdit: widget.onEditAlbum != null
                           ? () => widget.onEditAlbum!(widget.albums[i])
                           : null,
@@ -318,6 +407,7 @@ class _ArtistAlbumCard extends StatefulWidget {
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onManageTags;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
@@ -328,6 +418,7 @@ class _ArtistAlbumCard extends StatefulWidget {
     this.onPlayNext,
     this.onAddToQueue,
     this.onManageTags,
+    this.onManageArtwork,
     this.onEdit,
     this.onDelete,
   });
@@ -376,6 +467,12 @@ class _ArtistAlbumCardState extends State<_ArtistAlbumCard> {
             leading: const Icon(LucideIcons.tag, size: 16.0),
             onPressed: widget.onManageTags,
             child: const Text('Manage Tags...'),
+          ),
+        if (widget.onManageArtwork != null)
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.image, size: 16.0),
+            onPressed: widget.onManageArtwork,
+            child: const Text('Edit Cover...'),
           ),
         if (album.id.isNotEmpty)
           ShadContextMenuItem(
@@ -479,6 +576,8 @@ class _ArtistAlbumCardState extends State<_ArtistAlbumCard> {
                               ? () =>
                                     widget.musicService!.getAlbumCover(album.id)
                               : null,
+                          revisionListenable:
+                              widget.musicService?.coverRevision,
                           width: 44.0,
                           height: 44.0,
                           borderRadius: LyraRadius.smRadius,

@@ -14,9 +14,11 @@ import '../../design_system/widgets/lyra_card.dart';
 import '../../design_system/widgets/lyra_dialog.dart';
 import '../../design_system/widgets/lyra_input.dart';
 import '../../design_system/widgets/lyra_spinner.dart';
+import '../../widgets/lyra_cover_mosaic.dart';
 import '../common/context_menu_coordinator.dart';
 import '../common/entity_context_menu.dart';
 import '../models/tag.dart';
+import '../services/music_service.dart';
 
 /// Callback type for creating a new tag entity.
 typedef CreateTagCallback =
@@ -26,8 +28,10 @@ typedef CreateTagCallback =
 class TagsView extends StatefulWidget {
   final List<Tag> tags;
   final Map<String, int> tagTrackCounts;
+  final MusicService? musicService;
   final ValueChanged<Tag>? onTagSelected;
   final CreateTagCallback? onCreateTag;
+  final ValueChanged<Tag>? onManageArtwork;
   final ValueChanged<Tag>? onEditTag;
   final ValueChanged<Tag>? onDeleteTag;
 
@@ -35,8 +39,10 @@ class TagsView extends StatefulWidget {
     super.key,
     required this.tags,
     this.tagTrackCounts = const {},
+    this.musicService,
     this.onTagSelected,
     this.onCreateTag,
+    this.onManageArtwork,
     this.onEditTag,
     this.onDeleteTag,
   });
@@ -268,8 +274,12 @@ class _TagsViewState extends State<TagsView> {
                             return _TagCard(
                               tag: tag,
                               trackCount: count,
+                              musicService: widget.musicService,
                               tokens: tokens,
                               onTap: () => widget.onTagSelected?.call(tag),
+                              onManageArtwork: widget.onManageArtwork != null
+                                  ? () => widget.onManageArtwork!(tag)
+                                  : null,
                               onEdit: widget.onEditTag != null
                                   ? () => widget.onEditTag!(tag)
                                   : null,
@@ -380,16 +390,20 @@ class _TagsViewState extends State<TagsView> {
 class _TagCard extends StatefulWidget {
   final Tag tag;
   final int trackCount;
+  final MusicService? musicService;
   final LyraThemeTokens tokens;
   final VoidCallback onTap;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
   const _TagCard({
     required this.tag,
     required this.trackCount,
+    this.musicService,
     required this.tokens,
     required this.onTap,
+    this.onManageArtwork,
     this.onEdit,
     this.onDelete,
   });
@@ -418,6 +432,12 @@ class _TagCardState extends State<_TagCard> {
                 label: 'Tag Hash',
               ),
               child: Text('Copy Hash (${shortEntityHash(tag.id)})'),
+            ),
+          if (widget.onManageArtwork != null)
+            ShadContextMenuItem(
+              leading: const Icon(LucideIcons.image, size: 16.0),
+              onPressed: widget.onManageArtwork,
+              child: const Text('Edit Cover...'),
             ),
           if (widget.onEdit != null)
             ShadContextMenuItem(
@@ -463,41 +483,62 @@ class _TagCardState extends State<_TagCard> {
                     systemDisableAnimations: systemDisable,
                   ),
                   child: LyraCard(
-                    padding: const EdgeInsets.all(LyraSpacing.lg),
+                    padding: const EdgeInsets.all(LyraSpacing.md),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 36.0,
-                              height: 36.0,
-                              decoration: BoxDecoration(
-                                color: tokens.secondary,
-                                borderRadius: LyraRadius.mdRadius,
+                        Expanded(
+                          child: Container(
+                            width: double.infinity,
+                            decoration: BoxDecoration(
+                              color: tokens.secondary,
+                              borderRadius: LyraRadius.mdRadius,
+                              border: Border.all(
+                                color: tokens.borderSubtle,
+                                width: 1.0,
                               ),
-                              child: Center(
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: LyraCoverMosaic(
+                              entityKey: tag.id.isNotEmpty
+                                  ? 'tag:${tag.id}'
+                                  : null,
+                              loader:
+                                  widget.musicService != null &&
+                                      tag.id.isNotEmpty
+                                  ? () => widget.musicService!
+                                        .getCollectionCoverTiles(tag.id)
+                                  : null,
+                              revisionListenable:
+                                  widget.musicService?.coverRevision,
+                              fallback: Center(
                                 child: Icon(
                                   LucideIcons.tag,
-                                  size: 18.0,
+                                  size: 28.0,
                                   color: tokens.primary,
                                 ),
                               ),
                             ),
-                            const Spacer(),
+                          ),
+                        ),
+                        const SizedBox(height: LyraSpacing.sm),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                tag.displayName,
+                                style: LyraTypography.h4(tokens),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: LyraSpacing.xs),
                             LyraBadge.secondary(
                               child: Text(tag.displayCategory.toUpperCase()),
                             ),
                           ],
                         ),
-                        const Spacer(),
-                        Text(
-                          tag.displayName,
-                          style: LyraTypography.h4(tokens),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: LyraSpacing.xs),
+                        const SizedBox(height: 2.0),
                         Text(
                           '${widget.trackCount} ${widget.trackCount == 1 ? 'track' : 'tracks'}',
                           style: LyraTypography.small(

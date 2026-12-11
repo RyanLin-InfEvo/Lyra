@@ -6,6 +6,7 @@ export 'artist.dart';
 export 'asset.dart';
 export 'audio.dart';
 export 'cas_object.dart';
+export 'cover_tile_set.dart';
 export 'image_asset.dart';
 export 'playlist.dart';
 export 'source_data.dart';

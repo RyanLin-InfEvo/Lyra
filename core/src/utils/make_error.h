@@ -22,6 +22,7 @@ enum class ErrorType {
     WorkNotFound,
     PlaylistNotFound,
     TagNotFound,
+    EntityNotFound,
     AssetNotFound,
     AudioNotFound,
     UnknownCommand,

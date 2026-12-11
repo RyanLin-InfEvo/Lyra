@@ -8,6 +8,7 @@ import '../../design_system/contracts/lyra_contracts.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
 import '../../design_system/widgets/lyra_button.dart';
+import '../../widgets/lyra_cover_mosaic.dart';
 import '../common/collection_detail_view.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
@@ -38,6 +39,7 @@ class TagDetailView extends StatefulWidget {
   final ValueChanged<Artist>? onArtistSelected;
   final ValueChanged<Playlist>? onPlaylistSelected;
   final ValueChanged<Work>? onWorkSelected;
+  final VoidCallback? onManageArtwork;
   final VoidCallback? onEditTag;
   final VoidCallback? onDeleteTag;
   final int entityTagsRevision;
@@ -90,6 +92,7 @@ class TagDetailView extends StatefulWidget {
     this.onArtistSelected,
     this.onPlaylistSelected,
     this.onWorkSelected,
+    this.onManageArtwork,
     this.onEditTag,
     this.onDeleteTag,
     this.entityTagsRevision = 0,
@@ -397,6 +400,25 @@ class _TagDetailViewState extends State<TagDetailView> {
       title: widget.tag.displayName,
       metadataItems: metadataItems,
       artworkIcon: LucideIcons.tag,
+      onManageArtwork: widget.onManageArtwork,
+      artworkBuilder: widget.musicService != null && widget.tag.id.isNotEmpty
+          ? (context) {
+              final tokens = LyraDesignSystemScope.of(context).tokens;
+              return LyraCoverMosaic(
+                entityKey: 'tag:${widget.tag.id}',
+                loader: () =>
+                    widget.musicService!.getCollectionCoverTiles(widget.tag.id),
+                revisionListenable: widget.musicService!.coverRevision,
+                fallback: Center(
+                  child: Icon(
+                    LucideIcons.tag,
+                    size: 52.0,
+                    color: tokens.primary,
+                  ),
+                ),
+              );
+            }
+          : null,
       onEditEntity: widget.onEditTag,
       onDeleteEntity: widget.onDeleteTag,
       extraHeaderActions: [

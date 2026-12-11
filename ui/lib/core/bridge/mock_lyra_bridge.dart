@@ -259,11 +259,19 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['UpdateAudio'] = (p) => _state.updateAudio(p);
     _mockHandlers['GetAudioVersions'] = (p) => _state.getAudioVersions(p);
 
-    // --- Cover Art ---
+    // --- Cover Art & Image Management ---
+    _mockHandlers['IngestImage'] = (p) => _state.ingestImage(p);
+    _mockHandlers['SetEntityImage'] = (p) => _state.setEntityImage(p);
+    _mockHandlers['UnlinkEntityImage'] = (p) => _state.unlinkEntityImage(p);
+    _mockHandlers['ListImages'] = (p) => _state.listImages(p);
     _mockHandlers['GetAlbumCover'] = (p) => _state.getAlbumCover(p);
     _mockHandlers['GetTrackCover'] = (p) => _state.getTrackCover(p);
     _mockHandlers['GetArtistCover'] = (p) => _state.getArtistCover(p);
     _mockHandlers['GetPlaylistCover'] = (p) => _state.getPlaylistCover(p);
+    _mockHandlers['GetTagCover'] = (p) => _state.getTagCover(p);
+    _mockHandlers['GetWorkCover'] = (p) => _state.getWorkCover(p);
+    _mockHandlers['GetCollectionCoverTiles'] = (p) =>
+        _state.getCollectionCoverTiles(p);
     _mockHandlers['GetEntityImages'] = (p) => _state.getEntityImages(p);
 
     // --- Tags (Core dot-names + legacy aliases) ---
