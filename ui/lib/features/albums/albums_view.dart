@@ -148,6 +148,7 @@ class AlbumsView extends StatefulWidget {
   final ValueChanged<Album>? onDeleteAlbum;
   final LibraryViewMode? viewMode;
   final ValueChanged<LibraryViewMode>? onViewModeChanged;
+  final bool? showHeader;
   final PreferencesService? preferencesService;
 
   const AlbumsView({
@@ -167,6 +168,7 @@ class AlbumsView extends StatefulWidget {
     this.onDeleteAlbum,
     this.viewMode,
     this.onViewModeChanged,
+    this.showHeader,
     this.preferencesService,
   });
 
@@ -179,12 +181,14 @@ class _AlbumsViewState extends State<AlbumsView> {
   String? _selectionAnchorId;
   bool _isModifierSelectionActive = false;
   late LibraryViewMode _localViewMode;
+  late bool _localShowHeader;
   late List<AlbumColumn> _columnOrder;
   late Set<AlbumColumn> _visibleColumns;
   late final OverlayPortalController _columnsOverlayController;
   late final ValueNotifier<Offset> _columnsPositionNotifier;
 
   LibraryViewMode get _effectiveViewMode => widget.viewMode ?? _localViewMode;
+  bool get _effectiveShowHeader => widget.showHeader ?? _localShowHeader;
 
   static List<AlbumColumn> _normalizeColumnOrder(List<String>? saved) {
     if (saved == null || saved.isEmpty) {
@@ -291,6 +295,9 @@ class _AlbumsViewState extends State<AlbumsView> {
       if (widget.viewMode == null && widget.preferencesService != null) {
         _localViewMode = widget.preferencesService!.albumsViewMode;
       }
+      if (widget.showHeader == null && widget.preferencesService != null) {
+        _localShowHeader = widget.preferencesService!.showAlbumsHeader;
+      }
       _syncColumnsFromPreferences();
     });
     if ((_effectiveViewMode == LibraryViewMode.card || widget.albums.isEmpty) &&
@@ -332,12 +339,31 @@ class _AlbumsViewState extends State<AlbumsView> {
         widget.viewMode ??
         widget.preferencesService?.albumsViewMode ??
         LibraryViewMode.card;
+    _localShowHeader =
+        widget.showHeader ??
+        widget.preferencesService?.showAlbumsHeader ??
+        true;
     _columnOrder = _normalizeColumnOrder(
       widget.preferencesService?.getAlbumColumnOrder(),
     );
     _visibleColumns = _normalizeVisibleColumns(
       widget.preferencesService?.getAlbumVisibleColumns(),
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled &&
+        _columnsOverlayController.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !TickerMode.valuesOf(context).enabled &&
+            _columnsOverlayController.isShowing) {
+          _columnsOverlayController.hide();
+        }
+      });
+    }
   }
 
   @override
@@ -349,10 +375,20 @@ class _AlbumsViewState extends State<AlbumsView> {
       if (widget.viewMode == null && widget.preferencesService != null) {
         _localViewMode = widget.preferencesService!.albumsViewMode;
       }
+      if (widget.showHeader == null) {
+        _localShowHeader = widget.preferencesService?.showAlbumsHeader ?? true;
+      }
       _syncColumnsFromPreferences();
     }
     if (widget.viewMode != null && widget.viewMode != oldWidget.viewMode) {
       _localViewMode = widget.viewMode!;
+    }
+    if (widget.showHeader != null) {
+      if (widget.showHeader != oldWidget.showHeader) {
+        _localShowHeader = widget.showHeader!;
+      }
+    } else if (oldWidget.showHeader != null) {
+      _localShowHeader = widget.preferencesService?.showAlbumsHeader ?? true;
     }
     if ((_effectiveViewMode == LibraryViewMode.card || widget.albums.isEmpty) &&
         _columnsOverlayController.isShowing) {
@@ -676,31 +712,40 @@ class _AlbumsViewState extends State<AlbumsView> {
                       );
                     },
                   ),
-                  child: Container(
-                    key: const Key('albums_table_header'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: LyraSpacing.xl,
-                      vertical: LyraSpacing.sm,
-                    ),
-                    decoration: BoxDecoration(
-                      color: tokens.background,
-                      border: Border(
-                        bottom: BorderSide(color: tokens.border, width: 1.0),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        for (int i = 0; i < orderedVisible.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 12.0),
-                          _buildAlbumHeaderCell(
-                            orderedVisible[i],
-                            headerStyle,
-                            textScale,
+                  child: _effectiveShowHeader
+                      ? Container(
+                          key: const Key('albums_table_header'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: LyraSpacing.xl,
+                            vertical: LyraSpacing.sm,
                           ),
-                        ],
-                      ],
-                    ),
-                  ),
+                          decoration: BoxDecoration(
+                            color: tokens.background,
+                            border: Border(
+                              bottom: BorderSide(
+                                color: tokens.border,
+                                width: 1.0,
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              for (
+                                int i = 0;
+                                i < orderedVisible.length;
+                                i++
+                              ) ...[
+                                if (i > 0) const SizedBox(width: 12.0),
+                                _buildAlbumHeaderCell(
+                                  orderedVisible[i],
+                                  headerStyle,
+                                  textScale,
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      : const SizedBox.shrink(),
                 ),
                 Expanded(
                   child: NotificationListener<ScrollStartNotification>(
@@ -823,7 +868,9 @@ class _AlbumsViewState extends State<AlbumsView> {
             GestureDetector(
               key: const Key('albums_view_header'),
               behavior: HitTestBehavior.opaque,
-              onSecondaryTapDown: _effectiveViewMode == LibraryViewMode.list
+              onSecondaryTapDown:
+                  _effectiveViewMode == LibraryViewMode.list &&
+                      widget.albums.isNotEmpty
                   ? (details) => DraggableColumnsOverlay.showAt(
                       controller: _columnsOverlayController,
                       positionNotifier: _columnsPositionNotifier,

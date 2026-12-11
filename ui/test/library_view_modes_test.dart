@@ -536,7 +536,7 @@ void main() {
         await tester.tap(find.byKey(const Key('artists_view_mode_list')));
         await tester.pumpAndSettle();
 
-        expect(prefs.artistsViewMode, LibraryViewMode.list);
+        expect(prefs.artistsViewMode, ArtistViewMode.list);
         expect(find.byKey(const Key('artists_list_view')), findsOneWidget);
 
         await tester.tap(find.byKey(const ValueKey('artist_row_art-1')));
@@ -567,13 +567,13 @@ void main() {
           expect(prefs.worksViewMode, LibraryViewMode.list);
           expect(prefs.albumsViewMode, LibraryViewMode.card);
           expect(prefs.playlistsViewMode, LibraryViewMode.card);
-          expect(prefs.artistsViewMode, LibraryViewMode.card);
+          expect(prefs.artistsViewMode, ArtistViewMode.card);
 
           await prefs.setTrackViewMode(TrackListViewMode.card);
           await prefs.setWorksViewMode(LibraryViewMode.card);
           await prefs.setAlbumsViewMode(LibraryViewMode.list);
           await prefs.setPlaylistsViewMode(LibraryViewMode.list);
-          await prefs.setArtistsViewMode(LibraryViewMode.list);
+          await prefs.setArtistsViewMode(ArtistViewMode.list);
           await prefs.setTrackListColumnOrder(['cover', 'index', 'title']);
           await prefs.setTrackListVisibleColumns({'title', 'cover', 'year'});
           await prefs.setAlbumColumnOrder(['year', 'title', 'artist']);
@@ -588,7 +588,7 @@ void main() {
           expect(reloaded.worksViewMode, LibraryViewMode.card);
           expect(reloaded.albumsViewMode, LibraryViewMode.list);
           expect(reloaded.playlistsViewMode, LibraryViewMode.list);
-          expect(reloaded.artistsViewMode, LibraryViewMode.list);
+          expect(reloaded.artistsViewMode, ArtistViewMode.list);
           expect(reloaded.getTrackListColumnOrder(), [
             'cover',
             'index',
@@ -803,7 +803,7 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pumpAndSettle();
 
-        expect(prefs.artistsViewMode, LibraryViewMode.list);
+        expect(prefs.artistsViewMode, ArtistViewMode.list);
       },
     );
 
@@ -875,7 +875,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       final prefs = InMemoryPreferencesService(
-        artistsViewMode: LibraryViewMode.list,
+        artistsViewMode: ArtistViewMode.list,
       );
       const richArtists = [
         Artist(

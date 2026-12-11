@@ -24,7 +24,13 @@ import '../../widgets/draggable_columns_overlay.dart';
 import '../models/track.dart';
 import '../player/views/components/up_next_tab.dart' show UpNextTab;
 import '../player/views/components/waveform_scrubber.dart';
+import '../albums/albums_view.dart' show AlbumColumn;
+import '../artists/artists_view.dart' show ArtistColumn;
+import '../common/library_view_mode_toggle.dart'
+    show ArtistViewModeToggle, LibraryViewModeToggle;
 import '../playlists/playlist_detail_view.dart' show PlaylistDetailView;
+import '../playlists/playlists_view.dart' show PlaylistColumn;
+import '../works/works_view.dart' show WorkColumn;
 import '../tracks/tracks_view.dart'
     show
         TrackColumn,
@@ -37,6 +43,7 @@ import '../tracks/tracks_view.dart'
         normalizeTrackColumnOrder,
         normalizeTrackVisibleColumns;
 import 'services/preferences_service.dart';
+import 'widgets/library_view_layout_preview.dart';
 
 const double kNowPlayingReferenceWidth = 780.0;
 const double kInspectorReferenceWidth = 380.0;
@@ -146,6 +153,26 @@ class _SettingsViewState extends State<SettingsView>
   late Set<TrackColumn> _playlistVisibleColumns;
   late List<TrackColumn> _upNextColumnOrder;
   late Set<TrackColumn> _upNextVisibleColumns;
+  late LibraryViewMode _worksViewMode;
+  late LibraryViewMode _playlistsViewMode;
+  late LibraryViewMode _albumsViewMode;
+  late ArtistViewMode _artistsViewMode;
+  late bool _showWorksHeader;
+  late bool _showPlaylistsHeader;
+  late bool _showAlbumsHeader;
+  late bool _showArtistsHeader;
+  late bool _showArtistSplitHeader;
+  late List<WorkColumn> _workColumnOrder;
+  late Set<WorkColumn> _workVisibleColumns;
+  late List<PlaylistColumn> _playlistListColumnOrder;
+  late Set<PlaylistColumn> _playlistListVisibleColumns;
+  late List<AlbumColumn> _albumColumnOrder;
+  late Set<AlbumColumn> _albumVisibleColumns;
+  late List<ArtistColumn> _artistColumnOrder;
+  late Set<ArtistColumn> _artistVisibleColumns;
+  late List<ArtistColumn> _artistSplitColumnOrder;
+  late Set<ArtistColumn> _artistSplitVisibleColumns;
+  late double _artistSplitPaneWidth;
 
   late bool _showNowPlayingWaveform;
   late bool _showInspectorWaveform;
@@ -174,6 +201,8 @@ class _SettingsViewState extends State<SettingsView>
   bool _isDragging = false;
   bool _isDraggingPerformanceSlider = false;
   bool _isDraggingAnimationScaleSlider = false;
+  bool _isDraggingSplitWidth = false;
+  int _splitWidthDragToken = 0;
   bool _showDebugDestructiveBanner = false;
   bool _showDebugWarningBanner = false;
   bool _showDebugInfoBanner = false;
@@ -191,6 +220,7 @@ class _SettingsViewState extends State<SettingsView>
   late final ShadSliderController _sliderController;
   late final ShadSliderController _performanceSliderController;
   late final ShadSliderController _animationScaleSliderController;
+  late final ShadSliderController _splitPaneWidthSliderController;
   late final ShadPopoverController _colorPopoverController;
   AnimationController? _sliderAnimController;
   CurvedAnimation? _sliderCurvedAnimation;
@@ -220,6 +250,12 @@ class _SettingsViewState extends State<SettingsView>
         widget.preferencesService?.uiAnimationScale ?? 1.0,
       ),
     );
+    _splitPaneWidthSliderController = ShadSliderController(
+      initialValue: _clampSplitPaneWidth(
+        widget.preferencesService?.artistSplitPaneWidth ??
+            PreferencesService.defaultArtistSplitPaneWidth,
+      ),
+    );
     _colorPopoverController = ShadPopoverController();
     _sliderAnimController = AnimationController(
       vsync: this,
@@ -239,6 +275,7 @@ class _SettingsViewState extends State<SettingsView>
     );
     _perfSliderAnimController.addListener(_onPerfSliderAnimTick);
     _initPreferences();
+    _splitPaneWidthSliderController.value = _artistSplitPaneWidth;
     widget.preferencesService?.addListener(_onPreferencesChanged);
   }
 
@@ -325,6 +362,80 @@ class _SettingsViewState extends State<SettingsView>
       parseVisible(prefs?.getUpNextVisibleColumns()),
       defaults: UpNextTab.defaultVisibleColumns,
     );
+    _worksViewMode = prefs?.worksViewMode ?? LibraryViewMode.list;
+    _playlistsViewMode = prefs?.playlistsViewMode ?? LibraryViewMode.card;
+    _albumsViewMode = prefs?.albumsViewMode ?? LibraryViewMode.card;
+    _artistsViewMode = prefs?.artistsViewMode ?? ArtistViewMode.card;
+    _showWorksHeader = prefs?.showWorksHeader ?? true;
+    _showPlaylistsHeader = prefs?.showPlaylistsHeader ?? true;
+    _showAlbumsHeader = prefs?.showAlbumsHeader ?? true;
+    _showArtistsHeader = prefs?.showArtistsHeader ?? true;
+    _showArtistSplitHeader = prefs?.showArtistSplitHeader ?? true;
+    _workColumnOrder = _normalizeColumnOrder<WorkColumn>(
+      WorkColumn.values,
+      prefs?.getWorkColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    _workVisibleColumns = _normalizeVisibleColumns<WorkColumn>(
+      WorkColumn.values,
+      prefs?.getWorkVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: WorkColumn.defaultVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    _playlistListColumnOrder = _normalizeColumnOrder<PlaylistColumn>(
+      PlaylistColumn.values,
+      prefs?.getPlaylistListColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    _playlistListVisibleColumns = _normalizeVisibleColumns<PlaylistColumn>(
+      PlaylistColumn.values,
+      prefs?.getPlaylistListVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: PlaylistColumn.defaultVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    _albumColumnOrder = _normalizeColumnOrder<AlbumColumn>(
+      AlbumColumn.values,
+      prefs?.getAlbumColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    _albumVisibleColumns = _normalizeVisibleColumns<AlbumColumn>(
+      AlbumColumn.values,
+      prefs?.getAlbumVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: AlbumColumn.defaultVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    _artistColumnOrder = _normalizeColumnOrder<ArtistColumn>(
+      ArtistColumn.values,
+      prefs?.getArtistColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    _artistVisibleColumns = _normalizeVisibleColumns<ArtistColumn>(
+      ArtistColumn.values,
+      prefs?.getArtistVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: ArtistColumn.defaultVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    _artistSplitColumnOrder = _normalizeColumnOrder<ArtistColumn>(
+      ArtistColumn.values,
+      prefs?.getArtistSplitColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    _artistSplitVisibleColumns = _normalizeVisibleColumns<ArtistColumn>(
+      ArtistColumn.values,
+      prefs?.getArtistSplitVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: ArtistColumn.defaultSplitVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    _isDraggingSplitWidth = false;
+    _artistSplitPaneWidth = _clampSplitPaneWidth(
+      prefs?.artistSplitPaneWidth ??
+          PreferencesService.defaultArtistSplitPaneWidth,
+    );
 
     final currentPts = _selectedTarget == WaveformTarget.nowPlaying
         ? _nowPlayingWaveformPoints
@@ -406,6 +517,78 @@ class _SettingsViewState extends State<SettingsView>
       parseVisible(prefs.getUpNextVisibleColumns()),
       defaults: UpNextTab.defaultVisibleColumns,
     );
+    final newWorksViewMode = prefs.worksViewMode;
+    final newPlaylistsViewMode = prefs.playlistsViewMode;
+    final newAlbumsViewMode = prefs.albumsViewMode;
+    final newArtistsViewMode = prefs.artistsViewMode;
+    final newShowWorksHeader = prefs.showWorksHeader;
+    final newShowPlaylistsHeader = prefs.showPlaylistsHeader;
+    final newShowAlbumsHeader = prefs.showAlbumsHeader;
+    final newShowArtistsHeader = prefs.showArtistsHeader;
+    final newShowArtistSplitHeader = prefs.showArtistSplitHeader;
+    final newWorkOrder = _normalizeColumnOrder<WorkColumn>(
+      WorkColumn.values,
+      prefs.getWorkColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    final newWorkVisible = _normalizeVisibleColumns<WorkColumn>(
+      WorkColumn.values,
+      prefs.getWorkVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: WorkColumn.defaultVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    final newPlaylistListOrder = _normalizeColumnOrder<PlaylistColumn>(
+      PlaylistColumn.values,
+      prefs.getPlaylistListColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    final newPlaylistListVisible = _normalizeVisibleColumns<PlaylistColumn>(
+      PlaylistColumn.values,
+      prefs.getPlaylistListVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: PlaylistColumn.defaultVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    final newAlbumOrder = _normalizeColumnOrder<AlbumColumn>(
+      AlbumColumn.values,
+      prefs.getAlbumColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    final newAlbumVisible = _normalizeVisibleColumns<AlbumColumn>(
+      AlbumColumn.values,
+      prefs.getAlbumVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: AlbumColumn.defaultVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    final newArtistOrder = _normalizeColumnOrder<ArtistColumn>(
+      ArtistColumn.values,
+      prefs.getArtistColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    final newArtistVisible = _normalizeVisibleColumns<ArtistColumn>(
+      ArtistColumn.values,
+      prefs.getArtistVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: ArtistColumn.defaultVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    final newArtistSplitOrder = _normalizeColumnOrder<ArtistColumn>(
+      ArtistColumn.values,
+      prefs.getArtistSplitColumnOrder(),
+      nameOf: (c) => c.name,
+    );
+    final newArtistSplitVisible = _normalizeVisibleColumns<ArtistColumn>(
+      ArtistColumn.values,
+      prefs.getArtistSplitVisibleColumns(),
+      nameOf: (c) => c.name,
+      defaults: ArtistColumn.defaultSplitVisibleColumns,
+      isMandatory: (c) => c.isMandatory,
+    );
+    final newArtistSplitPaneWidth = _clampSplitPaneWidth(
+      prefs.artistSplitPaneWidth,
+    );
 
     if (_showNowPlayingWaveform != newShowNowPlaying ||
         _showInspectorWaveform != newShowInspector ||
@@ -443,7 +626,28 @@ class _SettingsViewState extends State<SettingsView>
         !listEquals(_playlistColumnOrder, newPlaylistOrder) ||
         !setEquals(_playlistVisibleColumns, newPlaylistVisible) ||
         !listEquals(_upNextColumnOrder, newUpNextOrder) ||
-        !setEquals(_upNextVisibleColumns, newUpNextVisible)) {
+        !setEquals(_upNextVisibleColumns, newUpNextVisible) ||
+        _worksViewMode != newWorksViewMode ||
+        _playlistsViewMode != newPlaylistsViewMode ||
+        _albumsViewMode != newAlbumsViewMode ||
+        _artistsViewMode != newArtistsViewMode ||
+        _showWorksHeader != newShowWorksHeader ||
+        _showPlaylistsHeader != newShowPlaylistsHeader ||
+        _showAlbumsHeader != newShowAlbumsHeader ||
+        _showArtistsHeader != newShowArtistsHeader ||
+        _showArtistSplitHeader != newShowArtistSplitHeader ||
+        !listEquals(_workColumnOrder, newWorkOrder) ||
+        !setEquals(_workVisibleColumns, newWorkVisible) ||
+        !listEquals(_playlistListColumnOrder, newPlaylistListOrder) ||
+        !setEquals(_playlistListVisibleColumns, newPlaylistListVisible) ||
+        !listEquals(_albumColumnOrder, newAlbumOrder) ||
+        !setEquals(_albumVisibleColumns, newAlbumVisible) ||
+        !listEquals(_artistColumnOrder, newArtistOrder) ||
+        !setEquals(_artistVisibleColumns, newArtistVisible) ||
+        !listEquals(_artistSplitColumnOrder, newArtistSplitOrder) ||
+        !setEquals(_artistSplitVisibleColumns, newArtistSplitVisible) ||
+        (!_isDraggingSplitWidth &&
+            (_artistSplitPaneWidth - newArtistSplitPaneWidth).abs() > 0.01)) {
       setState(() {
         _showNowPlayingWaveform = newShowNowPlaying;
         _showInspectorWaveform = newShowInspector;
@@ -494,6 +698,31 @@ class _SettingsViewState extends State<SettingsView>
         _playlistVisibleColumns = newPlaylistVisible;
         _upNextColumnOrder = newUpNextOrder;
         _upNextVisibleColumns = newUpNextVisible;
+        _worksViewMode = newWorksViewMode;
+        _playlistsViewMode = newPlaylistsViewMode;
+        _albumsViewMode = newAlbumsViewMode;
+        _artistsViewMode = newArtistsViewMode;
+        _showWorksHeader = newShowWorksHeader;
+        _showPlaylistsHeader = newShowPlaylistsHeader;
+        _showAlbumsHeader = newShowAlbumsHeader;
+        _showArtistsHeader = newShowArtistsHeader;
+        _showArtistSplitHeader = newShowArtistSplitHeader;
+        _workColumnOrder = newWorkOrder;
+        _workVisibleColumns = newWorkVisible;
+        _playlistListColumnOrder = newPlaylistListOrder;
+        _playlistListVisibleColumns = newPlaylistListVisible;
+        _albumColumnOrder = newAlbumOrder;
+        _albumVisibleColumns = newAlbumVisible;
+        _artistColumnOrder = newArtistOrder;
+        _artistVisibleColumns = newArtistVisible;
+        _artistSplitColumnOrder = newArtistSplitOrder;
+        _artistSplitVisibleColumns = newArtistSplitVisible;
+        if (_artistsViewMode != ArtistViewMode.split) {
+          _isDraggingSplitWidth = false;
+        }
+        if (!_isDraggingSplitWidth) {
+          _artistSplitPaneWidth = newArtistSplitPaneWidth;
+        }
 
         final currentPts = _selectedTarget == WaveformTarget.nowPlaying
             ? _nowPlayingWaveformPoints
@@ -506,6 +735,12 @@ class _SettingsViewState extends State<SettingsView>
           _densityController.text = '$pct';
         }
       });
+      if (!_isDraggingSplitWidth &&
+          (_splitPaneWidthSliderController.value - _artistSplitPaneWidth)
+                  .abs() >
+              0.01) {
+        _splitPaneWidthSliderController.value = _artistSplitPaneWidth;
+      }
     }
   }
 
@@ -518,6 +753,7 @@ class _SettingsViewState extends State<SettingsView>
       setState(() {
         _initPreferences();
       });
+      _splitPaneWidthSliderController.value = _artistSplitPaneWidth;
     }
   }
 
@@ -530,6 +766,7 @@ class _SettingsViewState extends State<SettingsView>
     _sliderController.dispose();
     _performanceSliderController.dispose();
     _animationScaleSliderController.dispose();
+    _splitPaneWidthSliderController.dispose();
     _perfSliderAnimController.removeListener(_onPerfSliderAnimTick);
     _perfSliderCurvedAnimation.dispose();
     _perfSliderAnimController.dispose();
@@ -1557,6 +1794,177 @@ class _SettingsViewState extends State<SettingsView>
     );
   }
 
+  static double _clampSplitPaneWidth(double value) {
+    if (!value.isFinite) {
+      return PreferencesService.defaultArtistSplitPaneWidth;
+    }
+    return value.clamp(
+      PreferencesService.minArtistSplitPaneWidth,
+      PreferencesService.maxArtistSplitPaneWidth,
+    );
+  }
+
+  static List<T> _normalizeColumnOrder<T>(
+    List<T> allValues,
+    List<String>? saved, {
+    required String Function(T) nameOf,
+  }) {
+    if (saved == null || saved.isEmpty) {
+      return List<T>.from(allValues);
+    }
+    final byName = {for (final c in allValues) nameOf(c): c};
+    final result = <T>[];
+    final seen = <T>{};
+    for (final name in saved) {
+      final col = byName[name];
+      if (col != null && seen.add(col)) {
+        result.add(col);
+      }
+    }
+    for (final col in allValues) {
+      if (seen.add(col)) {
+        result.add(col);
+      }
+    }
+    return result;
+  }
+
+  static Set<T> _normalizeVisibleColumns<T>(
+    List<T> allValues,
+    Iterable<String>? saved, {
+    required String Function(T) nameOf,
+    required Set<T> defaults,
+    required bool Function(T) isMandatory,
+  }) {
+    final byName = {for (final c in allValues) nameOf(c): c};
+    final result = saved == null
+        ? Set<T>.from(defaults)
+        : saved.map((n) => byName[n]).whereType<T>().toSet();
+    for (final col in allValues) {
+      if (isMandatory(col)) {
+        result.add(col);
+      }
+    }
+    if (result.isEmpty) {
+      result.addAll(defaults);
+    }
+    return result;
+  }
+
+  bool _isLibraryTarget(ViewSettingsTarget target) =>
+      target == ViewSettingsTarget.works ||
+      target == ViewSettingsTarget.playlists ||
+      target == ViewSettingsTarget.albums ||
+      target == ViewSettingsTarget.artists;
+
+  bool get _isArtistsSplitSelected =>
+      _selectedViewTarget == ViewSettingsTarget.artists &&
+      _artistsViewMode == ArtistViewMode.split;
+
+  LibraryViewMode _libraryViewModeForTarget(ViewSettingsTarget target) {
+    switch (target) {
+      case ViewSettingsTarget.works:
+        return _worksViewMode;
+      case ViewSettingsTarget.playlists:
+        return _playlistsViewMode;
+      case ViewSettingsTarget.albums:
+        return _albumsViewMode;
+      case ViewSettingsTarget.artists:
+      case ViewSettingsTarget.tracks:
+      case ViewSettingsTarget.playlist:
+      case ViewSettingsTarget.upNext:
+        return LibraryViewMode.list;
+    }
+  }
+
+  void _setLibraryViewModeForTarget(
+    ViewSettingsTarget target,
+    LibraryViewMode mode,
+  ) {
+    setState(() {
+      switch (target) {
+        case ViewSettingsTarget.works:
+          _worksViewMode = mode;
+          break;
+        case ViewSettingsTarget.playlists:
+          _playlistsViewMode = mode;
+          break;
+        case ViewSettingsTarget.albums:
+          _albumsViewMode = mode;
+          break;
+        case ViewSettingsTarget.artists:
+        case ViewSettingsTarget.tracks:
+        case ViewSettingsTarget.playlist:
+        case ViewSettingsTarget.upNext:
+          break;
+      }
+    });
+    switch (target) {
+      case ViewSettingsTarget.works:
+        widget.preferencesService?.setWorksViewMode(mode);
+        break;
+      case ViewSettingsTarget.playlists:
+        widget.preferencesService?.setPlaylistsViewMode(mode);
+        break;
+      case ViewSettingsTarget.albums:
+        widget.preferencesService?.setAlbumsViewMode(mode);
+        break;
+      case ViewSettingsTarget.artists:
+      case ViewSettingsTarget.tracks:
+      case ViewSettingsTarget.playlist:
+      case ViewSettingsTarget.upNext:
+        break;
+    }
+  }
+
+  void _finishSplitWidthDrag() {
+    if (!_isDraggingSplitWidth) return;
+    _isDraggingSplitWidth = false;
+    final clamped = _clampSplitPaneWidth(_artistSplitPaneWidth).roundToDouble();
+    if ((_splitPaneWidthSliderController.value - clamped).abs() > 0.001) {
+      _splitPaneWidthSliderController.value = clamped;
+    }
+    final prefs = widget.preferencesService;
+    if (prefs != null && (prefs.artistSplitPaneWidth - clamped).abs() > 0.001) {
+      prefs.setArtistSplitPaneWidth(clamped);
+    }
+  }
+
+  void _setArtistsViewMode(ArtistViewMode mode) {
+    if (mode != ArtistViewMode.split) {
+      _finishSplitWidthDrag();
+    }
+    setState(() {
+      _artistsViewMode = mode;
+    });
+    widget.preferencesService?.setArtistsViewMode(mode);
+  }
+
+  void _applyArtistSplitPaneWidth(
+    double value, {
+    required bool persist,
+    required bool syncController,
+  }) {
+    if (!value.isFinite) return;
+    final clamped = _clampSplitPaneWidth(value).roundToDouble();
+    if ((_artistSplitPaneWidth - clamped).abs() > 0.001) {
+      setState(() {
+        _artistSplitPaneWidth = clamped;
+      });
+    }
+    if (syncController &&
+        (_splitPaneWidthSliderController.value - clamped).abs() > 0.001) {
+      _splitPaneWidthSliderController.value = clamped;
+    }
+    if (persist) {
+      final prefs = widget.preferencesService;
+      if (prefs != null &&
+          (prefs.artistSplitPaneWidth - clamped).abs() > 0.001) {
+        prefs.setArtistSplitPaneWidth(clamped);
+      }
+    }
+  }
+
   TrackListViewMode _viewModeForTarget(ViewSettingsTarget target) {
     switch (target) {
       case ViewSettingsTarget.tracks:
@@ -1565,6 +1973,11 @@ class _SettingsViewState extends State<SettingsView>
         return _playlistViewMode;
       case ViewSettingsTarget.upNext:
         return _upNextViewMode;
+      case ViewSettingsTarget.works:
+      case ViewSettingsTarget.playlists:
+      case ViewSettingsTarget.albums:
+      case ViewSettingsTarget.artists:
+        throw StateError('Unsupported track view target: $target');
     }
   }
 
@@ -1583,6 +1996,11 @@ class _SettingsViewState extends State<SettingsView>
         case ViewSettingsTarget.upNext:
           _upNextViewMode = mode;
           break;
+        case ViewSettingsTarget.works:
+        case ViewSettingsTarget.playlists:
+        case ViewSettingsTarget.albums:
+        case ViewSettingsTarget.artists:
+          throw StateError('Unsupported track view target: $target');
       }
     });
     switch (target) {
@@ -1595,6 +2013,11 @@ class _SettingsViewState extends State<SettingsView>
       case ViewSettingsTarget.upNext:
         widget.preferencesService?.setUpNextViewMode(mode);
         break;
+      case ViewSettingsTarget.works:
+      case ViewSettingsTarget.playlists:
+      case ViewSettingsTarget.albums:
+      case ViewSettingsTarget.artists:
+        throw StateError('Unsupported track view target: $target');
     }
   }
 
@@ -1606,6 +2029,16 @@ class _SettingsViewState extends State<SettingsView>
         return _showPlaylistHeader;
       case ViewSettingsTarget.upNext:
         return _showUpNextHeader;
+      case ViewSettingsTarget.works:
+        return _showWorksHeader;
+      case ViewSettingsTarget.playlists:
+        return _showPlaylistsHeader;
+      case ViewSettingsTarget.albums:
+        return _showAlbumsHeader;
+      case ViewSettingsTarget.artists:
+        return _artistsViewMode == ArtistViewMode.split
+            ? _showArtistSplitHeader
+            : _showArtistsHeader;
     }
   }
 
@@ -1617,10 +2050,23 @@ class _SettingsViewState extends State<SettingsView>
         return const Key('playlist_show_header_switch');
       case ViewSettingsTarget.upNext:
         return const Key('up_next_show_header_switch');
+      case ViewSettingsTarget.works:
+        return const Key('works_show_header_switch');
+      case ViewSettingsTarget.playlists:
+        return const Key('playlists_show_header_switch');
+      case ViewSettingsTarget.albums:
+        return const Key('albums_show_header_switch');
+      case ViewSettingsTarget.artists:
+        return _artistsViewMode == ArtistViewMode.split
+            ? const Key('artists_split_show_header_switch')
+            : const Key('artists_show_header_switch');
     }
   }
 
   void _setShowHeaderForTarget(ViewSettingsTarget target, bool show) {
+    final isArtistSplit =
+        target == ViewSettingsTarget.artists &&
+        _artistsViewMode == ArtistViewMode.split;
     setState(() {
       switch (target) {
         case ViewSettingsTarget.tracks:
@@ -1631,6 +2077,22 @@ class _SettingsViewState extends State<SettingsView>
           break;
         case ViewSettingsTarget.upNext:
           _showUpNextHeader = show;
+          break;
+        case ViewSettingsTarget.works:
+          _showWorksHeader = show;
+          break;
+        case ViewSettingsTarget.playlists:
+          _showPlaylistsHeader = show;
+          break;
+        case ViewSettingsTarget.albums:
+          _showAlbumsHeader = show;
+          break;
+        case ViewSettingsTarget.artists:
+          if (isArtistSplit) {
+            _showArtistSplitHeader = show;
+          } else {
+            _showArtistsHeader = show;
+          }
           break;
       }
     });
@@ -1643,6 +2105,22 @@ class _SettingsViewState extends State<SettingsView>
         break;
       case ViewSettingsTarget.upNext:
         widget.preferencesService?.setShowUpNextHeader(show);
+        break;
+      case ViewSettingsTarget.works:
+        widget.preferencesService?.setShowWorksHeader(show);
+        break;
+      case ViewSettingsTarget.playlists:
+        widget.preferencesService?.setShowPlaylistsHeader(show);
+        break;
+      case ViewSettingsTarget.albums:
+        widget.preferencesService?.setShowAlbumsHeader(show);
+        break;
+      case ViewSettingsTarget.artists:
+        if (isArtistSplit) {
+          widget.preferencesService?.setShowArtistSplitHeader(show);
+        } else {
+          widget.preferencesService?.setShowArtistsHeader(show);
+        }
         break;
     }
   }
@@ -1661,6 +2139,11 @@ class _SettingsViewState extends State<SettingsView>
         return _playlistColumnOrder;
       case ViewSettingsTarget.upNext:
         return _upNextColumnOrder;
+      case ViewSettingsTarget.works:
+      case ViewSettingsTarget.playlists:
+      case ViewSettingsTarget.albums:
+      case ViewSettingsTarget.artists:
+        throw StateError('Unsupported track view target: $target');
     }
   }
 
@@ -1684,6 +2167,11 @@ class _SettingsViewState extends State<SettingsView>
         case ViewSettingsTarget.upNext:
           _upNextColumnOrder = order;
           break;
+        case ViewSettingsTarget.works:
+        case ViewSettingsTarget.playlists:
+        case ViewSettingsTarget.albums:
+        case ViewSettingsTarget.artists:
+          throw StateError('Unsupported track view target: $target');
       }
     });
     final names = order.map((c) => c.name).toList();
@@ -1701,6 +2189,11 @@ class _SettingsViewState extends State<SettingsView>
       case ViewSettingsTarget.upNext:
         widget.preferencesService?.setUpNextColumnOrder(names);
         break;
+      case ViewSettingsTarget.works:
+      case ViewSettingsTarget.playlists:
+      case ViewSettingsTarget.albums:
+      case ViewSettingsTarget.artists:
+        throw StateError('Unsupported track view target: $target');
     }
   }
 
@@ -1714,6 +2207,11 @@ class _SettingsViewState extends State<SettingsView>
         return _playlistVisibleColumns;
       case ViewSettingsTarget.upNext:
         return _upNextVisibleColumns;
+      case ViewSettingsTarget.works:
+      case ViewSettingsTarget.playlists:
+      case ViewSettingsTarget.albums:
+      case ViewSettingsTarget.artists:
+        throw StateError('Unsupported track view target: $target');
     }
   }
 
@@ -1725,6 +2223,11 @@ class _SettingsViewState extends State<SettingsView>
         return PlaylistDetailView.defaultVisibleColumns;
       case ViewSettingsTarget.upNext:
         return UpNextTab.defaultVisibleColumns;
+      case ViewSettingsTarget.works:
+      case ViewSettingsTarget.playlists:
+      case ViewSettingsTarget.albums:
+      case ViewSettingsTarget.artists:
+        throw StateError('Unsupported track view target: $target');
     }
   }
 
@@ -1748,6 +2251,11 @@ class _SettingsViewState extends State<SettingsView>
         case ViewSettingsTarget.upNext:
           _upNextVisibleColumns = visible;
           break;
+        case ViewSettingsTarget.works:
+        case ViewSettingsTarget.playlists:
+        case ViewSettingsTarget.albums:
+        case ViewSettingsTarget.artists:
+          throw StateError('Unsupported track view target: $target');
       }
     });
     final names = visible.map((c) => c.name).toSet();
@@ -1765,7 +2273,529 @@ class _SettingsViewState extends State<SettingsView>
       case ViewSettingsTarget.upNext:
         widget.preferencesService?.setUpNextVisibleColumns(names);
         break;
+      case ViewSettingsTarget.works:
+      case ViewSettingsTarget.playlists:
+      case ViewSettingsTarget.albums:
+      case ViewSettingsTarget.artists:
+        throw StateError('Unsupported track view target: $target');
     }
+  }
+
+  void _reorderLibraryColumns(
+    ViewSettingsTarget target,
+    int oldIndex,
+    int newIndex,
+  ) {
+    if (newIndex > oldIndex) {
+      newIndex -= 1;
+    }
+    if (oldIndex == newIndex) return;
+    switch (target) {
+      case ViewSettingsTarget.works:
+        final next = List<WorkColumn>.from(_workColumnOrder);
+        next.insert(newIndex, next.removeAt(oldIndex));
+        setState(() => _workColumnOrder = next);
+        widget.preferencesService?.setWorkColumnOrder(
+          next.map((c) => c.name).toList(),
+        );
+        break;
+      case ViewSettingsTarget.playlists:
+        final next = List<PlaylistColumn>.from(_playlistListColumnOrder);
+        next.insert(newIndex, next.removeAt(oldIndex));
+        setState(() => _playlistListColumnOrder = next);
+        widget.preferencesService?.setPlaylistListColumnOrder(
+          next.map((c) => c.name).toList(),
+        );
+        break;
+      case ViewSettingsTarget.albums:
+        final next = List<AlbumColumn>.from(_albumColumnOrder);
+        next.insert(newIndex, next.removeAt(oldIndex));
+        setState(() => _albumColumnOrder = next);
+        widget.preferencesService?.setAlbumColumnOrder(
+          next.map((c) => c.name).toList(),
+        );
+        break;
+      case ViewSettingsTarget.artists:
+        if (_artistsViewMode == ArtistViewMode.split) {
+          final next = List<ArtistColumn>.from(_artistSplitColumnOrder);
+          next.insert(newIndex, next.removeAt(oldIndex));
+          setState(() => _artistSplitColumnOrder = next);
+          widget.preferencesService?.setArtistSplitColumnOrder(
+            next.map((c) => c.name).toList(),
+          );
+        } else {
+          final next = List<ArtistColumn>.from(_artistColumnOrder);
+          next.insert(newIndex, next.removeAt(oldIndex));
+          setState(() => _artistColumnOrder = next);
+          widget.preferencesService?.setArtistColumnOrder(
+            next.map((c) => c.name).toList(),
+          );
+        }
+        break;
+      case ViewSettingsTarget.tracks:
+      case ViewSettingsTarget.playlist:
+      case ViewSettingsTarget.upNext:
+        break;
+    }
+  }
+
+  void _toggleLibraryColumn(ViewSettingsTarget target, String columnName) {
+    void toggleSet<T>(
+      List<T> values,
+      Set<T> current,
+      String Function(T) nameOf,
+      bool Function(T) isMandatory,
+      void Function(Set<T>) apply,
+    ) {
+      T? match;
+      for (final v in values) {
+        if (nameOf(v) == columnName) {
+          match = v;
+          break;
+        }
+      }
+      if (match == null || isMandatory(match)) return;
+      final isVisible = current.contains(match);
+      if (isVisible && current.length <= 1) return;
+      final next = Set<T>.from(current);
+      if (isVisible) {
+        next.remove(match);
+      } else {
+        next.add(match);
+      }
+      apply(next);
+    }
+
+    switch (target) {
+      case ViewSettingsTarget.works:
+        toggleSet<WorkColumn>(
+          WorkColumn.values,
+          _workVisibleColumns,
+          (c) => c.name,
+          (c) => c.isMandatory,
+          (next) {
+            setState(() => _workVisibleColumns = next);
+            widget.preferencesService?.setWorkVisibleColumns(
+              next.map((c) => c.name).toSet(),
+            );
+          },
+        );
+        break;
+      case ViewSettingsTarget.playlists:
+        toggleSet<PlaylistColumn>(
+          PlaylistColumn.values,
+          _playlistListVisibleColumns,
+          (c) => c.name,
+          (c) => c.isMandatory,
+          (next) {
+            setState(() => _playlistListVisibleColumns = next);
+            widget.preferencesService?.setPlaylistListVisibleColumns(
+              next.map((c) => c.name).toSet(),
+            );
+          },
+        );
+        break;
+      case ViewSettingsTarget.albums:
+        toggleSet<AlbumColumn>(
+          AlbumColumn.values,
+          _albumVisibleColumns,
+          (c) => c.name,
+          (c) => c.isMandatory,
+          (next) {
+            setState(() => _albumVisibleColumns = next);
+            widget.preferencesService?.setAlbumVisibleColumns(
+              next.map((c) => c.name).toSet(),
+            );
+          },
+        );
+        break;
+      case ViewSettingsTarget.artists:
+        if (_artistsViewMode == ArtistViewMode.split) {
+          toggleSet<ArtistColumn>(
+            ArtistColumn.values,
+            _artistSplitVisibleColumns,
+            (c) => c.name,
+            (c) => c.isMandatory,
+            (next) {
+              setState(() => _artistSplitVisibleColumns = next);
+              widget.preferencesService?.setArtistSplitVisibleColumns(
+                next.map((c) => c.name).toSet(),
+              );
+            },
+          );
+        } else {
+          toggleSet<ArtistColumn>(
+            ArtistColumn.values,
+            _artistVisibleColumns,
+            (c) => c.name,
+            (c) => c.isMandatory,
+            (next) {
+              setState(() => _artistVisibleColumns = next);
+              widget.preferencesService?.setArtistVisibleColumns(
+                next.map((c) => c.name).toSet(),
+              );
+            },
+          );
+        }
+        break;
+      case ViewSettingsTarget.tracks:
+      case ViewSettingsTarget.playlist:
+      case ViewSettingsTarget.upNext:
+        break;
+    }
+  }
+
+  void _resetLibraryTargetColumns(ViewSettingsTarget target) {
+    switch (target) {
+      case ViewSettingsTarget.works:
+        final order = List<WorkColumn>.from(WorkColumn.values);
+        final visible = Set<WorkColumn>.from(WorkColumn.defaultVisibleColumns);
+        setState(() {
+          _workColumnOrder = order;
+          _workVisibleColumns = visible;
+        });
+        widget.preferencesService?.setWorkColumnOrder(
+          order.map((c) => c.name).toList(),
+        );
+        widget.preferencesService?.setWorkVisibleColumns(
+          visible.map((c) => c.name).toSet(),
+        );
+        break;
+      case ViewSettingsTarget.playlists:
+        final order = List<PlaylistColumn>.from(PlaylistColumn.values);
+        final visible = Set<PlaylistColumn>.from(
+          PlaylistColumn.defaultVisibleColumns,
+        );
+        setState(() {
+          _playlistListColumnOrder = order;
+          _playlistListVisibleColumns = visible;
+        });
+        widget.preferencesService?.setPlaylistListColumnOrder(
+          order.map((c) => c.name).toList(),
+        );
+        widget.preferencesService?.setPlaylistListVisibleColumns(
+          visible.map((c) => c.name).toSet(),
+        );
+        break;
+      case ViewSettingsTarget.albums:
+        final order = List<AlbumColumn>.from(AlbumColumn.values);
+        final visible = Set<AlbumColumn>.from(
+          AlbumColumn.defaultVisibleColumns,
+        );
+        setState(() {
+          _albumColumnOrder = order;
+          _albumVisibleColumns = visible;
+        });
+        widget.preferencesService?.setAlbumColumnOrder(
+          order.map((c) => c.name).toList(),
+        );
+        widget.preferencesService?.setAlbumVisibleColumns(
+          visible.map((c) => c.name).toSet(),
+        );
+        break;
+      case ViewSettingsTarget.artists:
+        if (_artistsViewMode == ArtistViewMode.split) {
+          final order = List<ArtistColumn>.from(ArtistColumn.values);
+          final visible = Set<ArtistColumn>.from(
+            ArtistColumn.defaultSplitVisibleColumns,
+          );
+          const defaultWidth = PreferencesService.defaultArtistSplitPaneWidth;
+          setState(() {
+            _isDraggingSplitWidth = false;
+            _artistSplitColumnOrder = order;
+            _artistSplitVisibleColumns = visible;
+            _artistSplitPaneWidth = defaultWidth;
+          });
+          _splitPaneWidthSliderController.value = defaultWidth;
+          widget.preferencesService?.setArtistSplitColumnOrder(
+            order.map((c) => c.name).toList(),
+          );
+          widget.preferencesService?.setArtistSplitVisibleColumns(
+            visible.map((c) => c.name).toSet(),
+          );
+          widget.preferencesService?.resetArtistSplitPaneWidth();
+        } else {
+          final order = List<ArtistColumn>.from(ArtistColumn.values);
+          final visible = Set<ArtistColumn>.from(
+            ArtistColumn.defaultVisibleColumns,
+          );
+          setState(() {
+            _artistColumnOrder = order;
+            _artistVisibleColumns = visible;
+          });
+          widget.preferencesService?.setArtistColumnOrder(
+            order.map((c) => c.name).toList(),
+          );
+          widget.preferencesService?.setArtistVisibleColumns(
+            visible.map((c) => c.name).toSet(),
+          );
+        }
+        break;
+      case ViewSettingsTarget.tracks:
+      case ViewSettingsTarget.playlist:
+      case ViewSettingsTarget.upNext:
+        break;
+    }
+  }
+
+  List<({String name, String label, bool isMandatory, bool isVisible})>
+  _libraryColumnEntries(ViewSettingsTarget target) {
+    switch (target) {
+      case ViewSettingsTarget.works:
+        return [
+          for (final c in _workColumnOrder)
+            (
+              name: c.name,
+              label: c.label,
+              isMandatory: c.isMandatory,
+              isVisible: _workVisibleColumns.contains(c),
+            ),
+        ];
+      case ViewSettingsTarget.playlists:
+        return [
+          for (final c in _playlistListColumnOrder)
+            (
+              name: c.name,
+              label: c.label,
+              isMandatory: c.isMandatory,
+              isVisible: _playlistListVisibleColumns.contains(c),
+            ),
+        ];
+      case ViewSettingsTarget.albums:
+        return [
+          for (final c in _albumColumnOrder)
+            (
+              name: c.name,
+              label: c.label,
+              isMandatory: c.isMandatory,
+              isVisible: _albumVisibleColumns.contains(c),
+            ),
+        ];
+      case ViewSettingsTarget.artists:
+        final isSplit = _artistsViewMode == ArtistViewMode.split;
+        final order = isSplit ? _artistSplitColumnOrder : _artistColumnOrder;
+        final visible = isSplit
+            ? _artistSplitVisibleColumns
+            : _artistVisibleColumns;
+        return [
+          for (final c in order)
+            (
+              name: c.name,
+              label: c.label,
+              isMandatory: c.isMandatory,
+              isVisible: visible.contains(c),
+            ),
+        ];
+      case ViewSettingsTarget.tracks:
+      case ViewSettingsTarget.playlist:
+      case ViewSettingsTarget.upNext:
+        return const [];
+    }
+  }
+
+  Widget _buildLibraryViewsControls(
+    LyraThemeTokens tokens,
+    ViewSettingsTarget target,
+  ) {
+    final isArtists = target == ViewSettingsTarget.artists;
+    final isCard = isArtists
+        ? _artistsViewMode == ArtistViewMode.card
+        : _libraryViewModeForTarget(target) == LibraryViewMode.card;
+    final isArtistSplit = isArtists && _artistsViewMode == ArtistViewMode.split;
+    final showHeader = _showHeaderForTarget(target);
+    final entries = _libraryColumnEntries(target);
+    final visibleCount = entries.where((e) => e.isVisible).length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _SettingRow(
+          title: 'Display Mode',
+          trailing: isArtists
+              ? ArtistViewModeToggle(
+                  mode: _artistsViewMode,
+                  onModeChanged: _setArtistsViewMode,
+                  listButtonKey: const Key('settings_view_mode_list'),
+                  splitButtonKey: const Key('settings_view_mode_split'),
+                  cardButtonKey: const Key('settings_view_mode_card'),
+                )
+              : LibraryViewModeToggle(
+                  mode: _libraryViewModeForTarget(target),
+                  onModeChanged: (mode) =>
+                      _setLibraryViewModeForTarget(target, mode),
+                  listButtonKey: const Key('settings_view_mode_list'),
+                  cardButtonKey: const Key('settings_view_mode_card'),
+                ),
+          tokens: tokens,
+        ),
+        if (!isCard) ...[
+          const SizedBox(height: LyraSpacing.md),
+          _SettingRow(
+            title: 'Show Header Bar',
+            trailing: LyraSwitch(
+              key: _showHeaderSwitchKeyForTarget(target),
+              value: showHeader,
+              onChanged: (val) => _setShowHeaderForTarget(target, val),
+            ),
+            tokens: tokens,
+          ),
+          if (isArtistSplit) ...[
+            const SizedBox(height: LyraSpacing.md),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Sidebar Width',
+                    style: LyraTypography.p(
+                      tokens,
+                    ).copyWith(fontWeight: FontWeight.w500),
+                  ),
+                ),
+                Text(
+                  '${_artistSplitPaneWidth.round()} px',
+                  key: const Key('artists_split_pane_width_value'),
+                  style: LyraTypography.small(tokens).copyWith(
+                    color: tokens.textMuted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: LyraSpacing.xs),
+            Semantics(
+              label: 'Artist list pane width',
+              container: true,
+              child: Listener(
+                onPointerUp: (_) {
+                  if (!_isDraggingSplitWidth) return;
+                  final token = _splitWidthDragToken;
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && token == _splitWidthDragToken) {
+                      _finishSplitWidthDrag();
+                    }
+                  });
+                },
+                onPointerCancel: (_) => _finishSplitWidthDrag(),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ShadSlider(
+                    key: const Key('artists_split_pane_width_slider'),
+                    controller: _splitPaneWidthSliderController,
+                    min: PreferencesService.minArtistSplitPaneWidth,
+                    max: PreferencesService.maxArtistSplitPaneWidth,
+                    semanticFormatterCallback: (value) =>
+                        '${value.round()} pixels',
+                    onChangeStart: (_) {
+                      _splitWidthDragToken++;
+                      _isDraggingSplitWidth = true;
+                    },
+                    onChanged: (value) {
+                      _applyArtistSplitPaneWidth(
+                        value,
+                        persist: !_isDraggingSplitWidth,
+                        syncController: false,
+                      );
+                    },
+                    onChangeEnd: (value) {
+                      _isDraggingSplitWidth = false;
+                      _applyArtistSplitPaneWidth(
+                        value,
+                        persist: true,
+                        syncController: true,
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: LyraSpacing.lg),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isArtistSplit
+                          ? 'Displayed Attributes & Order (Split Pane)'
+                          : 'Displayed Attributes & Order',
+                      style: LyraTypography.p(
+                        tokens,
+                      ).copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    if (isArtistSplit) ...[
+                      const SizedBox(height: 2.0),
+                      Text(
+                        'Columns and sidebar width are saved separately from List view.',
+                        style: LyraTypography.small(
+                          tokens,
+                        ).copyWith(color: tokens.textMuted),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              KeyedSubtree(
+                key: const Key('settings_views_reset_columns_button'),
+                child: LyraButton.ghost(
+                  size: LyraButtonSize.sm,
+                  onPressed: () => _resetLibraryTargetColumns(target),
+                  child: Text(
+                    isArtistSplit ? 'Reset layout' : 'Reset',
+                    style: LyraTypography.small(
+                      tokens,
+                    ).copyWith(color: tokens.textMuted),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: LyraSpacing.sm),
+          Container(
+            height: 320.0,
+            decoration: BoxDecoration(
+              color: tokens.isDark ? LyraColors.charcoal900 : LyraColors.zinc50,
+              borderRadius: LyraRadius.mdRadius,
+              border: Border.all(color: tokens.border, width: 1.0),
+            ),
+            child: ReorderableListView.builder(
+              key: ValueKey(
+                'settings_library_columns_${target.name}_${_isArtistsSplitSelected ? 'split' : 'list'}',
+              ),
+              buildDefaultDragHandles: false,
+              padding: const EdgeInsets.all(LyraSpacing.xs),
+              itemCount: entries.length,
+              onReorder: (oldIndex, newIndex) =>
+                  _reorderLibraryColumns(target, oldIndex, newIndex),
+              proxyDecorator: (child, index, animation) =>
+                  DraggableColumnsOverlay.proxyDecorator(
+                    child,
+                    index,
+                    animation,
+                    tokens,
+                  ),
+              itemBuilder: (context, index) {
+                final entry = entries[index];
+                final canToggle =
+                    !entry.isMandatory &&
+                    (!entry.isVisible || visibleCount > 1);
+                return _ViewAttributeItem(
+                  key: ValueKey('settings_col_item_${entry.name}'),
+                  index: index,
+                  columnName: entry.name,
+                  label: entry.label,
+                  isChecked: entry.isVisible,
+                  canToggle: canToggle,
+                  onToggle: () => _toggleLibraryColumn(target, entry.name),
+                  tokens: tokens,
+                );
+              },
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   void _resetCurrentTargetColumns() {
@@ -1782,17 +2812,16 @@ class _SettingsViewState extends State<SettingsView>
     }
   }
 
-  Widget _buildViewsSection(BuildContext context, LyraThemeTokens tokens) {
-    final target = _selectedViewTarget;
+  Widget _buildTrackViewsControls(
+    LyraThemeTokens tokens,
+    ViewSettingsTarget target,
+  ) {
     final viewMode = _viewModeForTarget(target);
     final columnOrder = _columnOrderForTarget(target);
     final visibleColumns = _visibleColumnsForTarget(target);
-    final orderedVisibleColumns = columnOrder
-        .where(visibleColumns.contains)
-        .toList();
     final showHeader = _showHeaderForTarget(target);
 
-    final controlsContent = Column(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _SettingRow(
@@ -1884,7 +2913,8 @@ class _SettingsViewState extends State<SettingsView>
                 return _ViewAttributeItem(
                   key: ValueKey('settings_col_item_${col.name}'),
                   index: index,
-                  col: col,
+                  columnName: col.name,
+                  label: col.label,
                   isChecked: isVisible,
                   canToggle: canToggle,
                   onToggle: () {
@@ -1905,15 +2935,58 @@ class _SettingsViewState extends State<SettingsView>
         ],
       ],
     );
+  }
 
-    final previewPanel = ViewLayoutPreviewCard(
-      key: const ValueKey('view_layout_preview_card'),
-      target: target,
-      viewMode: viewMode,
-      showHeader: showHeader,
-      orderedVisibleColumns: orderedVisibleColumns,
-      tokens: tokens,
-    );
+  Widget _buildViewsSection(BuildContext context, LyraThemeTokens tokens) {
+    final target = _selectedViewTarget;
+    final isLibrary = _isLibraryTarget(target);
+    final controlsContent = isLibrary
+        ? _buildLibraryViewsControls(tokens, target)
+        : _buildTrackViewsControls(tokens, target);
+
+    final Widget previewPanel;
+    if (isLibrary) {
+      final isArtistSplit =
+          target == ViewSettingsTarget.artists &&
+          _artistsViewMode == ArtistViewMode.split;
+      final activeArtistCols = isArtistSplit
+          ? _artistSplitColumnOrder
+                .where(_artistSplitVisibleColumns.contains)
+                .toList()
+          : _artistColumnOrder.where(_artistVisibleColumns.contains).toList();
+      previewPanel = LibraryViewLayoutPreviewCard(
+        key: const ValueKey('view_layout_preview_card'),
+        target: target,
+        libraryViewMode: _libraryViewModeForTarget(target),
+        artistViewMode: _artistsViewMode,
+        showHeader: _showHeaderForTarget(target),
+        artistSplitPaneWidth: _artistSplitPaneWidth,
+        workColumns: _workColumnOrder
+            .where(_workVisibleColumns.contains)
+            .toList(),
+        playlistColumns: _playlistListColumnOrder
+            .where(_playlistListVisibleColumns.contains)
+            .toList(),
+        albumColumns: _albumColumnOrder
+            .where(_albumVisibleColumns.contains)
+            .toList(),
+        artistColumns: activeArtistCols,
+        tokens: tokens,
+      );
+    } else {
+      final columnOrder = _columnOrderForTarget(target);
+      final visibleColumns = _visibleColumnsForTarget(target);
+      previewPanel = ViewLayoutPreviewCard(
+        key: const ValueKey('view_layout_preview_card'),
+        target: target,
+        viewMode: _viewModeForTarget(target),
+        showHeader: _showHeaderForTarget(target),
+        orderedVisibleColumns: columnOrder
+            .where(visibleColumns.contains)
+            .toList(),
+        tokens: tokens,
+      );
+    }
 
     return LyraCard(
       padding: const EdgeInsets.all(LyraSpacing.lg),
@@ -1940,43 +3013,25 @@ class _SettingsViewState extends State<SettingsView>
             width: double.infinity,
             child: ShadTabs<ViewSettingsTarget>(
               value: target,
-              onChanged: (nextTarget) =>
-                  setState(() => _selectedViewTarget = nextTarget),
+              scrollable: true,
+              onChanged: (nextTarget) {
+                if (nextTarget != ViewSettingsTarget.artists) {
+                  _finishSplitWidthDrag();
+                }
+                setState(() => _selectedViewTarget = nextTarget);
+              },
               gap: 0,
-              tabs: const [
-                ShadTab(
-                  value: ViewSettingsTarget.tracks,
-                  padding: EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
-                  child: Flexible(
-                    child: Text(
-                      'Tracks Library',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+              tabs: [
+                for (final t in ViewSettingsTarget.values)
+                  ShadTab(
+                    key: ValueKey('settings_views_tab_${t.name}'),
+                    value: t,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10.0,
+                      vertical: 4.0,
                     ),
+                    child: Text(t.label, maxLines: 1, softWrap: false),
                   ),
-                ),
-                ShadTab(
-                  value: ViewSettingsTarget.playlist,
-                  padding: EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
-                  child: Flexible(
-                    child: Text(
-                      'Playlist Detail',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-                ShadTab(
-                  value: ViewSettingsTarget.upNext,
-                  padding: EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
-                  child: Flexible(
-                    child: Text(
-                      'Up Next Queue',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
               ],
             ),
           ),
@@ -4015,7 +5070,8 @@ class _KbdBadge extends StatelessWidget {
 
 class _ViewAttributeItem extends StatefulWidget {
   final int index;
-  final TrackColumn col;
+  final String columnName;
+  final String label;
   final bool isChecked;
   final bool canToggle;
   final VoidCallback onToggle;
@@ -4024,7 +5080,8 @@ class _ViewAttributeItem extends StatefulWidget {
   const _ViewAttributeItem({
     super.key,
     required this.index,
-    required this.col,
+    required this.columnName,
+    required this.label,
     required this.isChecked,
     required this.canToggle,
     required this.onToggle,
@@ -4082,7 +5139,9 @@ class _ViewAttributeItemState extends State<_ViewAttributeItem> {
                     child: Row(
                       children: [
                         LyraCheckbox(
-                          key: Key('settings_col_checkbox_${widget.col.name}'),
+                          key: Key(
+                            'settings_col_checkbox_${widget.columnName}',
+                          ),
                           value: widget.isChecked,
                           enabled: widget.canToggle,
                           onChanged: widget.canToggle
@@ -4092,7 +5151,7 @@ class _ViewAttributeItemState extends State<_ViewAttributeItem> {
                         const SizedBox(width: 8.0),
                         Expanded(
                           child: Text(
-                            widget.col.label,
+                            widget.label,
                             style: LyraTypography.small(tokens).copyWith(
                               color: widget.canToggle
                                   ? tokens.text

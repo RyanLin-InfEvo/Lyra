@@ -85,7 +85,7 @@ enum TrackListViewMode {
 }
 
 /// Display layout mode for library views that switch between List and Card layouts
-/// (Works, Albums, Playlists, Artists).
+/// (Works, Albums, Playlists).
 enum LibraryViewMode {
   /// Row/table-based vertical list layout.
   list,
@@ -124,11 +124,63 @@ enum LibraryViewMode {
   }
 }
 
+/// View layout mode for the Artists library view (List, Split, or Card).
+enum ArtistViewMode {
+  /// Full-width row/table-based vertical list layout.
+  list,
+
+  /// Two-pane master-detail split layout with an independent artist list pane.
+  split,
+
+  /// Responsive circular-portrait card grid layout.
+  card;
+
+  /// Parses an [ArtistViewMode] from a raw string, defaulting to [fallback].
+  static ArtistViewMode fromString(
+    String? value, {
+    ArtistViewMode fallback = ArtistViewMode.card,
+  }) {
+    if (value == null || value.isEmpty) {
+      return fallback;
+    }
+    final normalized = value
+        .trim()
+        .toLowerCase()
+        .replaceAll('_', '')
+        .replaceAll('-', '');
+    if (normalized == 'list' ||
+        normalized == 'table' ||
+        normalized == 'detail' ||
+        normalized == 'details') {
+      return ArtistViewMode.list;
+    }
+    if (normalized == 'split' ||
+        normalized == 'masterdetail' ||
+        normalized == 'column' ||
+        normalized == 'columns') {
+      return ArtistViewMode.split;
+    }
+    if (normalized == 'card' || normalized == 'cards' || normalized == 'grid') {
+      return ArtistViewMode.card;
+    }
+    for (final mode in ArtistViewMode.values) {
+      if (mode.name.toLowerCase() == normalized) {
+        return mode;
+      }
+    }
+    return fallback;
+  }
+}
+
 /// Target view selector for the Views & Layout settings section.
 enum ViewSettingsTarget {
   tracks('Tracks Library'),
   playlist('Playlist Detail'),
-  upNext('Up Next Queue');
+  upNext('Up Next Queue'),
+  works('Works'),
+  playlists('Playlists'),
+  albums('Albums'),
+  artists('Artists');
 
   final String label;
   const ViewSettingsTarget(this.label);
@@ -194,6 +246,23 @@ enum ImportCoverPreviewMode {
 
 /// Abstract service defining persistence operations for application preferences and table states.
 abstract class PreferencesService extends ChangeNotifier {
+  /// Default leading list-pane width for Artists split view.
+  static const double defaultArtistSplitPaneWidth = 260.0;
+
+  /// Minimum clamped leading list-pane width for Artists split view.
+  static const double minArtistSplitPaneWidth = 180.0;
+
+  /// Maximum clamped leading list-pane width for Artists split view.
+  static const double maxArtistSplitPaneWidth = 480.0;
+
+  /// Normalizes a candidate Artists split-pane width into the allowed range.
+  static double clampArtistSplitPaneWidth(double width) {
+    if (width.isNaN || width.isInfinite) {
+      return defaultArtistSplitPaneWidth;
+    }
+    return width.clamp(minArtistSplitPaneWidth, maxArtistSplitPaneWidth);
+  }
+
   // Theme mode & Accent
   ThemeMode get themeMode;
   Future<void> setThemeMode(ThemeMode mode);
@@ -207,6 +276,11 @@ abstract class PreferencesService extends ChangeNotifier {
   double get sidebarWidth;
   Future<void> setSidebarWidth(double width);
   Future<void> resetSidebarWidth();
+
+  // Artists split-pane width
+  double get artistSplitPaneWidth;
+  Future<void> setArtistSplitPaneWidth(double width);
+  Future<void> resetArtistSplitPaneWidth();
 
   // Inspector width
   double get inspectorWidth;
@@ -250,6 +324,12 @@ abstract class PreferencesService extends ChangeNotifier {
   Set<String>? getArtistVisibleColumns();
   Future<void> setArtistVisibleColumns(Set<String> columns);
 
+  List<String>? getArtistSplitColumnOrder();
+  Future<void> setArtistSplitColumnOrder(List<String> columns);
+
+  Set<String>? getArtistSplitVisibleColumns();
+  Future<void> setArtistSplitVisibleColumns(Set<String> columns);
+
   List<String>? getPlaylistListColumnOrder();
   Future<void> setPlaylistListColumnOrder(List<String> columns);
 
@@ -286,8 +366,8 @@ abstract class PreferencesService extends ChangeNotifier {
   LibraryViewMode get playlistsViewMode;
   Future<void> setPlaylistsViewMode(LibraryViewMode mode);
 
-  LibraryViewMode get artistsViewMode;
-  Future<void> setArtistsViewMode(LibraryViewMode mode);
+  ArtistViewMode get artistsViewMode;
+  Future<void> setArtistsViewMode(ArtistViewMode mode);
 
   bool get showTrackHeader;
   Future<void> setShowTrackHeader(bool show);
@@ -297,6 +377,21 @@ abstract class PreferencesService extends ChangeNotifier {
 
   bool get showUpNextHeader;
   Future<void> setShowUpNextHeader(bool show);
+
+  bool get showWorksHeader;
+  Future<void> setShowWorksHeader(bool show);
+
+  bool get showPlaylistsHeader;
+  Future<void> setShowPlaylistsHeader(bool show);
+
+  bool get showAlbumsHeader;
+  Future<void> setShowAlbumsHeader(bool show);
+
+  bool get showArtistsHeader;
+  Future<void> setShowArtistsHeader(bool show);
+
+  bool get showArtistSplitHeader;
+  Future<void> setShowArtistSplitHeader(bool show);
 
   Future<void> resetTableColumns();
 
@@ -419,6 +514,11 @@ class SharedPreferencesService extends PreferencesService {
   static const String keyAlbumVisibleColumns = 'lyra_album_visible_columns';
   static const String keyArtistColumnOrder = 'lyra_artist_column_order';
   static const String keyArtistVisibleColumns = 'lyra_artist_visible_columns';
+  static const String keyArtistSplitColumnOrder =
+      'lyra_artist_split_column_order';
+  static const String keyArtistSplitVisibleColumns =
+      'lyra_artist_split_visible_columns';
+  static const String keyArtistSplitPaneWidth = 'lyra_artist_split_pane_width';
   static const String keyPlaylistListColumnOrder =
       'lyra_playlist_list_column_order';
   static const String keyPlaylistListVisibleColumns =
@@ -438,6 +538,12 @@ class SharedPreferencesService extends PreferencesService {
   static const String keyShowTrackHeader = 'lyra_show_track_header';
   static const String keyShowPlaylistHeader = 'lyra_show_playlist_header';
   static const String keyShowUpNextHeader = 'lyra_show_up_next_header';
+  static const String keyShowWorksHeader = 'lyra_show_works_header';
+  static const String keyShowPlaylistsHeader = 'lyra_show_playlists_header';
+  static const String keyShowAlbumsHeader = 'lyra_show_albums_header';
+  static const String keyShowArtistsHeader = 'lyra_show_artists_header';
+  static const String keyShowArtistSplitHeader =
+      'lyra_show_artist_split_header';
   static const String keyShowNowPlayingWaveform =
       'lyra_show_now_playing_waveform';
   static const String keyShowInspectorWaveform = 'lyra_show_inspector_waveform';
@@ -576,6 +682,41 @@ class SharedPreferencesService extends PreferencesService {
   @override
   Future<void> resetSidebarWidth() async {
     await setSidebarWidth(210.0);
+  }
+
+  @override
+  double get artistSplitPaneWidth {
+    try {
+      final val = _prefs.get(keyArtistSplitPaneWidth);
+      if (val is num) {
+        return PreferencesService.clampArtistSplitPaneWidth(val.toDouble());
+      }
+      if (val is String) {
+        final parsed = double.tryParse(val);
+        if (parsed != null) {
+          return PreferencesService.clampArtistSplitPaneWidth(parsed);
+        }
+      }
+      return PreferencesService.defaultArtistSplitPaneWidth;
+    } catch (_) {
+      return PreferencesService.defaultArtistSplitPaneWidth;
+    }
+  }
+
+  @override
+  Future<void> setArtistSplitPaneWidth(double width) async {
+    final normalized = PreferencesService.clampArtistSplitPaneWidth(width);
+    try {
+      await _prefs.setDouble(keyArtistSplitPaneWidth, normalized);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  Future<void> resetArtistSplitPaneWidth() async {
+    await setArtistSplitPaneWidth(
+      PreferencesService.defaultArtistSplitPaneWidth,
+    );
   }
 
   @override
@@ -806,6 +947,33 @@ class SharedPreferencesService extends PreferencesService {
   }
 
   @override
+  List<String>? getArtistSplitColumnOrder() =>
+      _getStringListSafe(keyArtistSplitColumnOrder);
+
+  @override
+  Future<void> setArtistSplitColumnOrder(List<String> columns) async {
+    try {
+      await _prefs.setStringList(keyArtistSplitColumnOrder, columns);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getArtistSplitVisibleColumns() =>
+      _getStringListSafe(keyArtistSplitVisibleColumns)?.toSet();
+
+  @override
+  Future<void> setArtistSplitVisibleColumns(Set<String> columns) async {
+    try {
+      await _prefs.setStringList(
+        keyArtistSplitVisibleColumns,
+        columns.toList(),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
   List<String>? getPlaylistListColumnOrder() =>
       _getStringListSafe(keyPlaylistListColumnOrder);
 
@@ -1003,14 +1171,27 @@ class SharedPreferencesService extends PreferencesService {
     notifyListeners();
   }
 
-  @override
-  LibraryViewMode get artistsViewMode => _getLibraryViewModeSafe(
-    keyArtistsViewMode,
-    fallback: LibraryViewMode.card,
-  );
+  ArtistViewMode _getArtistViewModeSafe(
+    String key, {
+    ArtistViewMode fallback = ArtistViewMode.card,
+  }) {
+    try {
+      final val = _prefs.get(key);
+      if (val is String) {
+        return ArtistViewMode.fromString(val, fallback: fallback);
+      }
+      return fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
 
   @override
-  Future<void> setArtistsViewMode(LibraryViewMode mode) async {
+  ArtistViewMode get artistsViewMode =>
+      _getArtistViewModeSafe(keyArtistsViewMode, fallback: ArtistViewMode.card);
+
+  @override
+  Future<void> setArtistsViewMode(ArtistViewMode mode) async {
     try {
       await _prefs.setString(keyArtistsViewMode, mode.name);
     } catch (_) {}
@@ -1077,6 +1258,64 @@ class SharedPreferencesService extends PreferencesService {
     notifyListeners();
   }
 
+  bool _getShowHeaderSafe(String key) {
+    try {
+      final val = _prefs.get(key);
+      if (val is bool) return val;
+      if (val is String) {
+        final normalized = val.trim().toLowerCase();
+        if (normalized == 'false') return false;
+        if (normalized == 'true') return true;
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> _setShowHeaderSafe(String key, bool show) async {
+    try {
+      await _prefs.setBool(key, show);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  @override
+  bool get showWorksHeader => _getShowHeaderSafe(keyShowWorksHeader);
+
+  @override
+  Future<void> setShowWorksHeader(bool show) =>
+      _setShowHeaderSafe(keyShowWorksHeader, show);
+
+  @override
+  bool get showPlaylistsHeader => _getShowHeaderSafe(keyShowPlaylistsHeader);
+
+  @override
+  Future<void> setShowPlaylistsHeader(bool show) =>
+      _setShowHeaderSafe(keyShowPlaylistsHeader, show);
+
+  @override
+  bool get showAlbumsHeader => _getShowHeaderSafe(keyShowAlbumsHeader);
+
+  @override
+  Future<void> setShowAlbumsHeader(bool show) =>
+      _setShowHeaderSafe(keyShowAlbumsHeader, show);
+
+  @override
+  bool get showArtistsHeader => _getShowHeaderSafe(keyShowArtistsHeader);
+
+  @override
+  Future<void> setShowArtistsHeader(bool show) =>
+      _setShowHeaderSafe(keyShowArtistsHeader, show);
+
+  @override
+  bool get showArtistSplitHeader =>
+      _getShowHeaderSafe(keyShowArtistSplitHeader);
+
+  @override
+  Future<void> setShowArtistSplitHeader(bool show) =>
+      _setShowHeaderSafe(keyShowArtistSplitHeader, show);
+
   @override
   Future<void> resetTableColumns() async {
     try {
@@ -1091,6 +1330,8 @@ class SharedPreferencesService extends PreferencesService {
       await _prefs.remove(keyAlbumVisibleColumns);
       await _prefs.remove(keyArtistColumnOrder);
       await _prefs.remove(keyArtistVisibleColumns);
+      await _prefs.remove(keyArtistSplitColumnOrder);
+      await _prefs.remove(keyArtistSplitVisibleColumns);
       await _prefs.remove(keyPlaylistListColumnOrder);
       await _prefs.remove(keyPlaylistListVisibleColumns);
       await _prefs.remove(keyPlaylistColumnOrder);
@@ -1729,6 +1970,7 @@ class InMemoryPreferencesService extends PreferencesService {
   String _accentColor;
   bool _isSidebarCollapsed;
   double _sidebarWidth;
+  double _artistSplitPaneWidth;
   double _inspectorWidth;
   double _volume;
   List<String>? _trackColumnOrder;
@@ -1742,6 +1984,8 @@ class InMemoryPreferencesService extends PreferencesService {
   Set<String>? _albumVisibleColumns;
   List<String>? _artistColumnOrder;
   Set<String>? _artistVisibleColumns;
+  List<String>? _artistSplitColumnOrder;
+  Set<String>? _artistSplitVisibleColumns;
   List<String>? _playlistListColumnOrder;
   Set<String>? _playlistListVisibleColumns;
   List<String>? _playlistColumnOrder;
@@ -1754,10 +1998,15 @@ class InMemoryPreferencesService extends PreferencesService {
   LibraryViewMode _worksViewMode;
   LibraryViewMode _albumsViewMode;
   LibraryViewMode _playlistsViewMode;
-  LibraryViewMode _artistsViewMode;
+  ArtistViewMode _artistsViewMode;
   bool _showTrackHeader;
   bool _showPlaylistHeader;
   bool _showUpNextHeader;
+  bool _showWorksHeader;
+  bool _showPlaylistsHeader;
+  bool _showAlbumsHeader;
+  bool _showArtistsHeader;
+  bool _showArtistSplitHeader;
   bool _showNowPlayingWaveform;
   bool _showInspectorWaveform;
   int _nowPlayingWaveformPoints;
@@ -1789,6 +2038,8 @@ class InMemoryPreferencesService extends PreferencesService {
     String accentColor = 'zinc',
     bool isSidebarCollapsed = false,
     double sidebarWidth = 210.0,
+    double artistSplitPaneWidth =
+        PreferencesService.defaultArtistSplitPaneWidth,
     double inspectorWidth = 420.0,
     double volume = 0.85,
     List<String>? trackColumnOrder,
@@ -1802,6 +2053,8 @@ class InMemoryPreferencesService extends PreferencesService {
     Set<String>? albumVisibleColumns,
     List<String>? artistColumnOrder,
     Set<String>? artistVisibleColumns,
+    List<String>? artistSplitColumnOrder,
+    Set<String>? artistSplitVisibleColumns,
     List<String>? playlistListColumnOrder,
     Set<String>? playlistListVisibleColumns,
     List<String>? playlistColumnOrder,
@@ -1814,10 +2067,15 @@ class InMemoryPreferencesService extends PreferencesService {
     LibraryViewMode worksViewMode = LibraryViewMode.list,
     LibraryViewMode albumsViewMode = LibraryViewMode.card,
     LibraryViewMode playlistsViewMode = LibraryViewMode.card,
-    LibraryViewMode artistsViewMode = LibraryViewMode.card,
+    ArtistViewMode artistsViewMode = ArtistViewMode.card,
     bool showTrackHeader = true,
     bool showPlaylistHeader = true,
     bool showUpNextHeader = true,
+    bool showWorksHeader = true,
+    bool showPlaylistsHeader = true,
+    bool showAlbumsHeader = true,
+    bool showArtistsHeader = true,
+    bool showArtistSplitHeader = true,
     bool showNowPlayingWaveform = true,
     bool showInspectorWaveform = true,
     int nowPlayingWaveformPoints = 140,
@@ -1849,6 +2107,9 @@ class InMemoryPreferencesService extends PreferencesService {
        _accentColor = accentColor,
        _isSidebarCollapsed = isSidebarCollapsed,
        _sidebarWidth = sidebarWidth,
+       _artistSplitPaneWidth = PreferencesService.clampArtistSplitPaneWidth(
+         artistSplitPaneWidth,
+       ),
        _inspectorWidth = inspectorWidth,
        _volume = volume,
        _trackColumnOrder = trackColumnOrder != null
@@ -1884,6 +2145,12 @@ class InMemoryPreferencesService extends PreferencesService {
        _artistVisibleColumns = artistVisibleColumns != null
            ? Set<String>.from(artistVisibleColumns)
            : null,
+       _artistSplitColumnOrder = artistSplitColumnOrder != null
+           ? List<String>.from(artistSplitColumnOrder)
+           : null,
+       _artistSplitVisibleColumns = artistSplitVisibleColumns != null
+           ? Set<String>.from(artistSplitVisibleColumns)
+           : null,
        _playlistListColumnOrder = playlistListColumnOrder != null
            ? List<String>.from(playlistListColumnOrder)
            : null,
@@ -1916,6 +2183,11 @@ class InMemoryPreferencesService extends PreferencesService {
        _showTrackHeader = showTrackHeader,
        _showPlaylistHeader = showPlaylistHeader,
        _showUpNextHeader = showUpNextHeader,
+       _showWorksHeader = showWorksHeader,
+       _showPlaylistsHeader = showPlaylistsHeader,
+       _showAlbumsHeader = showAlbumsHeader,
+       _showArtistsHeader = showArtistsHeader,
+       _showArtistSplitHeader = showArtistSplitHeader,
        _showNowPlayingWaveform = showNowPlayingWaveform,
        _showInspectorWaveform = showInspectorWaveform,
        _nowPlayingWaveformPoints = nowPlayingWaveformPoints.clamp(10, 1200),
@@ -2006,6 +2278,22 @@ class InMemoryPreferencesService extends PreferencesService {
   @override
   Future<void> resetSidebarWidth() async {
     await setSidebarWidth(210.0);
+  }
+
+  @override
+  double get artistSplitPaneWidth => _artistSplitPaneWidth;
+
+  @override
+  Future<void> setArtistSplitPaneWidth(double width) async {
+    _artistSplitPaneWidth = PreferencesService.clampArtistSplitPaneWidth(width);
+    notifyListeners();
+  }
+
+  @override
+  Future<void> resetArtistSplitPaneWidth() async {
+    await setArtistSplitPaneWidth(
+      PreferencesService.defaultArtistSplitPaneWidth,
+    );
   }
 
   @override
@@ -2145,6 +2433,29 @@ class InMemoryPreferencesService extends PreferencesService {
   }
 
   @override
+  List<String>? getArtistSplitColumnOrder() => _artistSplitColumnOrder != null
+      ? List<String>.from(_artistSplitColumnOrder!)
+      : null;
+
+  @override
+  Future<void> setArtistSplitColumnOrder(List<String> columns) async {
+    _artistSplitColumnOrder = List<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
+  Set<String>? getArtistSplitVisibleColumns() =>
+      _artistSplitVisibleColumns != null
+      ? Set<String>.from(_artistSplitVisibleColumns!)
+      : null;
+
+  @override
+  Future<void> setArtistSplitVisibleColumns(Set<String> columns) async {
+    _artistSplitVisibleColumns = Set<String>.from(columns);
+    notifyListeners();
+  }
+
+  @override
   List<String>? getPlaylistListColumnOrder() => _playlistListColumnOrder != null
       ? List<String>.from(_playlistListColumnOrder!)
       : null;
@@ -2270,10 +2581,10 @@ class InMemoryPreferencesService extends PreferencesService {
   }
 
   @override
-  LibraryViewMode get artistsViewMode => _artistsViewMode;
+  ArtistViewMode get artistsViewMode => _artistsViewMode;
 
   @override
-  Future<void> setArtistsViewMode(LibraryViewMode mode) async {
+  Future<void> setArtistsViewMode(ArtistViewMode mode) async {
     _artistsViewMode = mode;
     notifyListeners();
   }
@@ -2306,6 +2617,51 @@ class InMemoryPreferencesService extends PreferencesService {
   }
 
   @override
+  bool get showWorksHeader => _showWorksHeader;
+
+  @override
+  Future<void> setShowWorksHeader(bool show) async {
+    _showWorksHeader = show;
+    notifyListeners();
+  }
+
+  @override
+  bool get showPlaylistsHeader => _showPlaylistsHeader;
+
+  @override
+  Future<void> setShowPlaylistsHeader(bool show) async {
+    _showPlaylistsHeader = show;
+    notifyListeners();
+  }
+
+  @override
+  bool get showAlbumsHeader => _showAlbumsHeader;
+
+  @override
+  Future<void> setShowAlbumsHeader(bool show) async {
+    _showAlbumsHeader = show;
+    notifyListeners();
+  }
+
+  @override
+  bool get showArtistsHeader => _showArtistsHeader;
+
+  @override
+  Future<void> setShowArtistsHeader(bool show) async {
+    _showArtistsHeader = show;
+    notifyListeners();
+  }
+
+  @override
+  bool get showArtistSplitHeader => _showArtistSplitHeader;
+
+  @override
+  Future<void> setShowArtistSplitHeader(bool show) async {
+    _showArtistSplitHeader = show;
+    notifyListeners();
+  }
+
+  @override
   Future<void> resetTableColumns() async {
     _trackColumnOrder = null;
     _trackVisibleColumns = null;
@@ -2318,6 +2674,8 @@ class InMemoryPreferencesService extends PreferencesService {
     _albumVisibleColumns = null;
     _artistColumnOrder = null;
     _artistVisibleColumns = null;
+    _artistSplitColumnOrder = null;
+    _artistSplitVisibleColumns = null;
     _playlistListColumnOrder = null;
     _playlistListVisibleColumns = null;
     _playlistColumnOrder = null;

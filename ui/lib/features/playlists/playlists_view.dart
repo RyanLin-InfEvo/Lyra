@@ -142,6 +142,7 @@ class PlaylistsView extends StatefulWidget {
   final ValueChanged<Playlist>? onDeletePlaylist;
   final LibraryViewMode? viewMode;
   final ValueChanged<LibraryViewMode>? onViewModeChanged;
+  final bool? showHeader;
   final PreferencesService? preferencesService;
 
   const PlaylistsView({
@@ -162,6 +163,7 @@ class PlaylistsView extends StatefulWidget {
     this.onDeletePlaylist,
     this.viewMode,
     this.onViewModeChanged,
+    this.showHeader,
     this.preferencesService,
   });
 
@@ -174,12 +176,14 @@ class _PlaylistsViewState extends State<PlaylistsView> {
   String? _selectionAnchorId;
   bool _isModifierSelectionActive = false;
   late LibraryViewMode _localViewMode;
+  late bool _localShowHeader;
   late List<PlaylistColumn> _columnOrder;
   late Set<PlaylistColumn> _visibleColumns;
   late final OverlayPortalController _columnsOverlayController;
   late final ValueNotifier<Offset> _columnsPositionNotifier;
 
   LibraryViewMode get _effectiveViewMode => widget.viewMode ?? _localViewMode;
+  bool get _effectiveShowHeader => widget.showHeader ?? _localShowHeader;
 
   bool get _hasSelection => _selectedPlaylistIds.isNotEmpty;
 
@@ -296,6 +300,9 @@ class _PlaylistsViewState extends State<PlaylistsView> {
       if (widget.viewMode == null && widget.preferencesService != null) {
         _localViewMode = widget.preferencesService!.playlistsViewMode;
       }
+      if (widget.showHeader == null && widget.preferencesService != null) {
+        _localShowHeader = widget.preferencesService!.showPlaylistsHeader;
+      }
       _syncColumnsFromPreferences();
     });
     if ((_effectiveViewMode == LibraryViewMode.card ||
@@ -338,12 +345,31 @@ class _PlaylistsViewState extends State<PlaylistsView> {
         widget.viewMode ??
         widget.preferencesService?.playlistsViewMode ??
         LibraryViewMode.card;
+    _localShowHeader =
+        widget.showHeader ??
+        widget.preferencesService?.showPlaylistsHeader ??
+        true;
     _columnOrder = _normalizeColumnOrder(
       widget.preferencesService?.getPlaylistListColumnOrder(),
     );
     _visibleColumns = _normalizeVisibleColumns(
       widget.preferencesService?.getPlaylistListVisibleColumns(),
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled &&
+        _columnsOverlayController.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !TickerMode.valuesOf(context).enabled &&
+            _columnsOverlayController.isShowing) {
+          _columnsOverlayController.hide();
+        }
+      });
+    }
   }
 
   @override
@@ -355,10 +381,21 @@ class _PlaylistsViewState extends State<PlaylistsView> {
       if (widget.viewMode == null && widget.preferencesService != null) {
         _localViewMode = widget.preferencesService!.playlistsViewMode;
       }
+      if (widget.showHeader == null) {
+        _localShowHeader =
+            widget.preferencesService?.showPlaylistsHeader ?? true;
+      }
       _syncColumnsFromPreferences();
     }
     if (widget.viewMode != null && widget.viewMode != oldWidget.viewMode) {
       _localViewMode = widget.viewMode!;
+    }
+    if (widget.showHeader != null) {
+      if (widget.showHeader != oldWidget.showHeader) {
+        _localShowHeader = widget.showHeader!;
+      }
+    } else if (oldWidget.showHeader != null) {
+      _localShowHeader = widget.preferencesService?.showPlaylistsHeader ?? true;
     }
     if ((_effectiveViewMode == LibraryViewMode.card ||
             widget.playlists.isEmpty) &&
@@ -681,31 +718,40 @@ class _PlaylistsViewState extends State<PlaylistsView> {
                       );
                     },
                   ),
-                  child: Container(
-                    key: const Key('playlists_table_header'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: LyraSpacing.xl,
-                      vertical: LyraSpacing.sm,
-                    ),
-                    decoration: BoxDecoration(
-                      color: tokens.background,
-                      border: Border(
-                        bottom: BorderSide(color: tokens.border, width: 1.0),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        for (int i = 0; i < orderedVisible.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 12.0),
-                          _buildPlaylistHeaderCell(
-                            orderedVisible[i],
-                            headerStyle,
-                            textScale,
+                  child: _effectiveShowHeader
+                      ? Container(
+                          key: const Key('playlists_table_header'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: LyraSpacing.xl,
+                            vertical: LyraSpacing.sm,
                           ),
-                        ],
-                      ],
-                    ),
-                  ),
+                          decoration: BoxDecoration(
+                            color: tokens.background,
+                            border: Border(
+                              bottom: BorderSide(
+                                color: tokens.border,
+                                width: 1.0,
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              for (
+                                int i = 0;
+                                i < orderedVisible.length;
+                                i++
+                              ) ...[
+                                if (i > 0) const SizedBox(width: 12.0),
+                                _buildPlaylistHeaderCell(
+                                  orderedVisible[i],
+                                  headerStyle,
+                                  textScale,
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      : const SizedBox.shrink(),
                 ),
                 Expanded(
                   child: NotificationListener<ScrollStartNotification>(
@@ -839,7 +885,9 @@ class _PlaylistsViewState extends State<PlaylistsView> {
             GestureDetector(
               key: const Key('playlists_view_header'),
               behavior: HitTestBehavior.opaque,
-              onSecondaryTapDown: _effectiveViewMode == LibraryViewMode.list
+              onSecondaryTapDown:
+                  _effectiveViewMode == LibraryViewMode.list &&
+                      widget.playlists.isNotEmpty
                   ? (details) => DraggableColumnsOverlay.showAt(
                       controller: _columnsOverlayController,
                       positionNotifier: _columnsPositionNotifier,

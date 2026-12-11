@@ -77,7 +77,7 @@ class LyraSegmentedViewToggle<T> extends StatelessWidget {
   }
 }
 
-/// Standard two-way List / Card view switcher for Works, Albums, Playlists, and Artists.
+/// Standard two-way List / Card view switcher for Works, Albums, and Playlists.
 class LibraryViewModeToggle extends StatelessWidget {
   final LibraryViewMode mode;
   final ValueChanged<LibraryViewMode> onModeChanged;
@@ -106,6 +106,52 @@ class LibraryViewModeToggle extends StatelessWidget {
         ),
         LyraViewModeOption<LibraryViewMode>(
           value: LibraryViewMode.card,
+          tooltip: 'Card View',
+          icon: LucideIcons.layoutGrid,
+          buttonKey: cardButtonKey,
+        ),
+      ],
+    );
+  }
+}
+
+/// Three-way List / Split / Card view switcher for the Artists library view.
+class ArtistViewModeToggle extends StatelessWidget {
+  final ArtistViewMode mode;
+  final ValueChanged<ArtistViewMode> onModeChanged;
+  final Key? listButtonKey;
+  final Key? splitButtonKey;
+  final Key? cardButtonKey;
+
+  const ArtistViewModeToggle({
+    super.key,
+    required this.mode,
+    required this.onModeChanged,
+    this.listButtonKey,
+    this.splitButtonKey,
+    this.cardButtonKey,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LyraSegmentedViewToggle<ArtistViewMode>(
+      selected: mode,
+      onChanged: onModeChanged,
+      options: [
+        LyraViewModeOption<ArtistViewMode>(
+          value: ArtistViewMode.list,
+          tooltip: 'List View',
+          icon: LucideIcons.list,
+          buttonKey: listButtonKey,
+        ),
+        LyraViewModeOption<ArtistViewMode>(
+          value: ArtistViewMode.split,
+          tooltip: 'Split View',
+          icon: LucideIcons.columns2,
+          buttonKey: splitButtonKey,
+        ),
+        LyraViewModeOption<ArtistViewMode>(
+          value: ArtistViewMode.card,
           tooltip: 'Card View',
           icon: LucideIcons.layoutGrid,
           buttonKey: cardButtonKey,

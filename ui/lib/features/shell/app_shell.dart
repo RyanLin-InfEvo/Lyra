@@ -156,6 +156,9 @@ class AppShellState extends State<AppShell> {
   Album? _transientAlbum;
   String? _albumReturnArtistId;
   Artist? _albumReturnArtist;
+  bool _albumReturnToArtistSplit = false;
+  String? _activeSplitArtistId;
+  int _splitArtistRestoreRevision = 0;
   String? _selectedArtistId;
   Artist? _transientArtist;
   String? _selectedTagDetailId;
@@ -169,6 +172,17 @@ class AppShellState extends State<AppShell> {
   int _entityTagsRevision = 0;
   Map<String, List<Track>> _albumTracksById = {};
   Map<String, List<Track>> _artistTracksById = {};
+  final Set<String> _hydratingSplitAlbumIds = <String>{};
+  final Set<String> _failedSplitAlbumIds = <String>{};
+  final Set<String> _scheduledSplitAlbumIds = <String>{};
+  int _splitAlbumHydrationEpoch = 0;
+  List<Track>? _splitCacheTracksRef;
+  List<Album>? _splitCacheAlbumsRef;
+  Map<String, List<Track>>? _splitCacheAlbumTracksRef;
+  Map<String, List<Track>>? _splitCacheArtistTracksRef;
+  Map<String, Track> _splitCacheTracksById = const <String, Track>{};
+  final Map<String, ArtistSplitData> _artistSplitDataCache =
+      <String, ArtistSplitData>{};
 
   // Table Customization State
   late Set<TrackColumn> _trackVisibleColumns;
@@ -689,14 +703,14 @@ class AppShellState extends State<AppShell> {
         albums.map((album) async {
           try {
             final linked = await widget.musicService.getAlbumTracks(album.id);
-            return (album: album, tracks: linked);
+            return (album: album, tracks: linked, ok: true);
           } catch (_) {
-            return (album: album, tracks: const <Track>[]);
+            return (album: album, tracks: const <Track>[], ok: false);
           }
         }),
       );
       for (final entry in albumTrackResults) {
-        if (entry.tracks.isNotEmpty) {
+        if (entry.ok) {
           albumTracksById[entry.album.id] = entry.tracks;
           for (final t in entry.tracks) {
             albumTitleByTrackId.putIfAbsent(t.id, () => entry.album.title);
@@ -905,6 +919,10 @@ class AppShellState extends State<AppShell> {
       }
       _tagTrackCounts = tagTrackCounts;
       if (query == null || query.isEmpty) {
+        _splitAlbumHydrationEpoch++;
+        _hydratingSplitAlbumIds.clear();
+        _failedSplitAlbumIds.clear();
+        _scheduledSplitAlbumIds.clear();
         _albumTracksById = albumTracksById;
         _artistTracksById = artistTracksById;
       } else {
@@ -953,6 +971,7 @@ class AppShellState extends State<AppShell> {
         _transientAlbum = null;
         _albumReturnArtistId = null;
         _albumReturnArtist = null;
+        _albumReturnToArtistSplit = false;
       }
       if (_albumReturnArtistId != null &&
           (_albumReturnArtist == null ||
@@ -960,11 +979,25 @@ class AppShellState extends State<AppShell> {
           _resolveArtistById(_albumReturnArtistId!) == null) {
         _albumReturnArtistId = null;
         _albumReturnArtist = null;
+        _albumReturnToArtistSplit = false;
       }
       if (_selectedArtistId != null &&
           _resolveArtistById(_selectedArtistId!) == null) {
         _selectedArtistId = null;
         _transientArtist = null;
+      }
+      final activeSplitArtist = _activeSplitArtistId != null
+          ? _resolveArtistById(_activeSplitArtistId!)
+          : null;
+      if (_activeSplitArtistId != null && activeSplitArtist == null) {
+        _activeSplitArtistId = null;
+      } else if (activeSplitArtist != null &&
+          (widget.preferencesService?.artistsViewMode ??
+                  ArtistViewMode.split) ==
+              ArtistViewMode.split) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _hydrateAlbumsForSplitArtist(activeSplitArtist);
+        });
       }
       if (_selectedTagDetailId != null &&
           _resolveTagById(_selectedTagDetailId!) == null) {
@@ -1152,6 +1185,7 @@ class AppShellState extends State<AppShell> {
     _transientAlbum = null;
     _albumReturnArtistId = null;
     _albumReturnArtist = null;
+    _albumReturnToArtistSplit = false;
     _selectedArtistId = null;
     _transientArtist = null;
     _selectedTagDetailId = null;
@@ -1310,15 +1344,30 @@ class AppShellState extends State<AppShell> {
   }
 
   List<Album> _albumsForArtist(Artist artist, List<Track> artistTracks) {
-    final trackAlbums = artistTracks
-        .map((t) => t.album.trim().toLowerCase())
-        .where((a) => a.isNotEmpty)
-        .toSet();
+    final artistTrackIds = <String>{
+      for (final t in artistTracks)
+        if (t.id.trim().isNotEmpty) t.id.trim(),
+    };
     return _albumCatalogSource.where((album) {
       if (_artistMatchesName(album.artist, artist.name)) {
         return true;
       }
-      return trackAlbums.contains(album.title.trim().toLowerCase());
+      if (album.id.isNotEmpty && _albumTracksById.containsKey(album.id)) {
+        final linked = _albumTracksById[album.id]!;
+        return linked.any(
+          (t) => t.id.trim().isNotEmpty && artistTrackIds.contains(t.id.trim()),
+        );
+      }
+      final normalizedTitle = album.title.trim().toLowerCase();
+      if (normalizedTitle.isEmpty) return false;
+      final albumArtist = album.artist.trim();
+      return artistTracks.any((track) {
+        if (track.album.trim().toLowerCase() != normalizedTitle) return false;
+        final trackArtist = track.artist.trim();
+        if (albumArtist.isEmpty || trackArtist.isEmpty) return true;
+        return _artistMatchesName(albumArtist, trackArtist) ||
+            _artistMatchesName(trackArtist, albumArtist);
+      });
     }).toList();
   }
 
@@ -1356,7 +1405,137 @@ class AppShellState extends State<AppShell> {
     }
   }
 
-  void _openAlbumDetail(Album album, {String? returnArtistId}) {
+  void _hydrateAlbumsForSplitArtist(Artist artist) {
+    final artistTracks = _tracksForArtist(artist, _trackCatalogSource);
+    final trackAlbumTitles = <String>{
+      for (final t in artistTracks)
+        if (t.album.trim().isNotEmpty) t.album.trim().toLowerCase(),
+    };
+    final candidateIds = <String>[];
+    for (final album in _albumCatalogSource) {
+      if (album.id.trim().isEmpty ||
+          _albumTracksById.containsKey(album.id) ||
+          _hydratingSplitAlbumIds.contains(album.id) ||
+          _failedSplitAlbumIds.contains(album.id)) {
+        continue;
+      }
+      final titleMatches =
+          album.title.trim().isNotEmpty &&
+          trackAlbumTitles.contains(album.title.trim().toLowerCase());
+      if (_artistMatchesName(album.artist, artist.name) || titleMatches) {
+        candidateIds.add(album.id);
+      }
+    }
+    if (candidateIds.isEmpty) return;
+    _hydratingSplitAlbumIds.addAll(candidateIds);
+    final epoch = _splitAlbumHydrationEpoch;
+    Future.wait(
+      candidateIds.map((albumId) async {
+        try {
+          final linked = await widget.musicService.getAlbumTracks(albumId);
+          return (albumId: albumId, tracks: linked, ok: true);
+        } catch (_) {
+          return (albumId: albumId, tracks: const <Track>[], ok: false);
+        }
+      }),
+    ).then((results) {
+      if (!mounted || epoch != _splitAlbumHydrationEpoch) return;
+      final additions = <String, List<Track>>{};
+      for (final entry in results) {
+        _hydratingSplitAlbumIds.remove(entry.albumId);
+        _scheduledSplitAlbumIds.remove(entry.albumId);
+        if (entry.ok) {
+          _failedSplitAlbumIds.remove(entry.albumId);
+          additions[entry.albumId] = entry.tracks;
+        } else {
+          _failedSplitAlbumIds.add(entry.albumId);
+        }
+      }
+      if (additions.isNotEmpty) {
+        setState(() {
+          _albumTracksById = {..._albumTracksById, ...additions};
+        });
+      }
+    });
+  }
+
+  ArtistSplitData _buildArtistSplitData(Artist artist) {
+    final trackSource = _trackCatalogSource;
+    final albumSource = _albumCatalogSource;
+    if (!identical(_splitCacheTracksRef, trackSource) ||
+        !identical(_splitCacheAlbumsRef, albumSource) ||
+        !identical(_splitCacheAlbumTracksRef, _albumTracksById) ||
+        !identical(_splitCacheArtistTracksRef, _artistTracksById)) {
+      _splitCacheTracksRef = trackSource;
+      _splitCacheAlbumsRef = albumSource;
+      _splitCacheAlbumTracksRef = _albumTracksById;
+      _splitCacheArtistTracksRef = _artistTracksById;
+      _artistSplitDataCache.clear();
+      _splitCacheTracksById = <String, Track>{
+        for (final t in trackSource)
+          if (t.id.trim().isNotEmpty) t.id.trim(): t,
+      };
+    }
+    final cacheKey = '${artist.id}\u0000${artist.name}';
+    final cached = _artistSplitDataCache[cacheKey];
+    if (cached != null) return cached;
+
+    final artistTracks = _tracksForArtist(artist, trackSource);
+    final artistAlbums = _albumsForArtist(artist, artistTracks);
+    final sourceById = _splitCacheTracksById;
+    final tracksByAlbumId = <String, List<Track>>{};
+    for (final album in artistAlbums) {
+      if (album.id.isEmpty) continue;
+      final relational = _albumTracksById[album.id];
+      if (relational != null) {
+        tracksByAlbumId[album.id] = [
+          for (final track in relational)
+            track.id.trim().isNotEmpty
+                ? (sourceById[track.id.trim()] ?? track)
+                : track,
+        ];
+      }
+    }
+    final built = ArtistSplitData(
+      albums: artistAlbums,
+      tracks: artistTracks,
+      tracksByAlbumId: tracksByAlbumId,
+    );
+    _artistSplitDataCache[cacheKey] = built;
+    final trackAlbumTitles = <String>{
+      for (final t in artistTracks)
+        if (t.album.trim().isNotEmpty) t.album.trim().toLowerCase(),
+    };
+    final unscheduled = <String>[
+      for (final album in albumSource)
+        if (album.id.trim().isNotEmpty &&
+            !_albumTracksById.containsKey(album.id) &&
+            !_hydratingSplitAlbumIds.contains(album.id) &&
+            !_failedSplitAlbumIds.contains(album.id) &&
+            !_scheduledSplitAlbumIds.contains(album.id) &&
+            (_artistMatchesName(album.artist, artist.name) ||
+                (album.title.trim().isNotEmpty &&
+                    trackAlbumTitles.contains(
+                      album.title.trim().toLowerCase(),
+                    ))))
+          album.id,
+    ];
+    if (unscheduled.isNotEmpty) {
+      _scheduledSplitAlbumIds.addAll(unscheduled);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _hydrateAlbumsForSplitArtist(artist);
+        }
+      });
+    }
+    return built;
+  }
+
+  void _openAlbumDetail(
+    Album album, {
+    String? returnArtistId,
+    bool returnToArtistSplit = false,
+  }) {
     _collapseNowPlaying();
     final isKnown = _albumCatalogSource.any((a) => a.id == album.id);
     final returnArtist = returnArtistId != null
@@ -1369,6 +1548,7 @@ class AppShellState extends State<AppShell> {
       _transientAlbum = isKnown ? null : album;
       _albumReturnArtistId = returnArtistId;
       _albumReturnArtist = returnArtist;
+      _albumReturnToArtistSplit = returnToArtistSplit && returnArtist != null;
       _currentTab = AppTab.albums;
     });
   }
@@ -2850,23 +3030,32 @@ class AppShellState extends State<AppShell> {
                 onBack: () {
                   setState(() {
                     if (returnArtist != null) {
-                      _selectedArtistId = returnArtist.id;
-                      _transientArtist =
-                          _artistCatalogSource.any(
-                            (a) => a.id == returnArtist.id,
-                          )
-                          ? null
-                          : returnArtist;
+                      if (_albumReturnToArtistSplit) {
+                        _activeSplitArtistId = returnArtist.id;
+                        _splitArtistRestoreRevision++;
+                        _selectedArtistId = null;
+                        _transientArtist = null;
+                      } else {
+                        _selectedArtistId = returnArtist.id;
+                        _transientArtist =
+                            _artistCatalogSource.any(
+                              (a) => a.id == returnArtist.id,
+                            )
+                            ? null
+                            : returnArtist;
+                      }
                       _selectedAlbumId = null;
                       _transientAlbum = null;
                       _albumReturnArtistId = null;
                       _albumReturnArtist = null;
+                      _albumReturnToArtistSplit = false;
                       _currentTab = AppTab.artists;
                     } else {
                       _selectedAlbumId = null;
                       _transientAlbum = null;
                       _albumReturnArtistId = null;
                       _albumReturnArtist = null;
+                      _albumReturnToArtistSplit = false;
                     }
                   });
                 },
@@ -3072,7 +3261,69 @@ class AppShellState extends State<AppShell> {
             artists: _artists,
             musicService: widget.musicService,
             preferencesService: widget.preferencesService,
+            initialSplitArtistId: _activeSplitArtistId,
+            splitArtistRestoreRevision: _splitArtistRestoreRevision,
+            isNowPlayingExpanded: _isNowPlayingExpanded,
+            onSplitArtistChanged: (artist) {
+              _activeSplitArtistId = artist?.id;
+              if (artist != null) {
+                _failedSplitAlbumIds.clear();
+                _hydrateAlbumsForSplitArtist(artist);
+              }
+            },
+            artistSplitDataBuilder: _buildArtistSplitData,
             onArtistSelected: (artist) => _openArtistDetail(artist),
+            onPlayArtist: (artist) =>
+                _playCollectionAll(_tracksForArtists([artist])),
+            onShuffleArtist: (artist) =>
+                _shuffleCollectionAll(_tracksForArtists([artist])),
+            onSplitAlbumSelected: (artist, album) => _openAlbumDetail(
+              album,
+              returnArtistId: artist.id,
+              returnToArtistSplit: true,
+            ),
+            onPlayAlbum: (album, tracks) => _playCollectionAll(
+              tracks.isNotEmpty
+                  ? tracks
+                  : _tracksForAlbum(album, _trackCatalogSource),
+            ),
+            onPlayNextAlbum: (album) {
+              final tracks = _tracksForAlbums([album]);
+              if (tracks.isNotEmpty) {
+                _playbackController.playAllNext(tracks);
+              }
+            },
+            onAddToQueueAlbum: (album) {
+              final tracks = _tracksForAlbums([album]);
+              if (tracks.isNotEmpty) {
+                _playbackController.addAllToQueue(tracks);
+              }
+            },
+            onManageAlbumTags: (album) => _showManageEntityTagsDialog(
+              entityId: album.id,
+              entityType: 'album',
+              entityName: album.displayTitle,
+            ),
+            onManageAlbumArtwork: (album) => _showManageArtworkDialog(
+              entityId: album.id,
+              entityType: 'album',
+              entityTitle: album.displayTitle,
+            ),
+            onEditAlbum: _showEditAlbumDialog,
+            onDeleteAlbum: _showDeleteAlbumDialog,
+            onPlayTrack: _playCollectionTrack,
+            onPlayNextTrack: (track) => _playbackController.playNext(track),
+            onAddToQueueTrack: (track) => _playbackController.addToQueue(track),
+            onInspectAudio: _openInspectorForAudio,
+            onManageTrackTags: (track) => _showManageEntityTagsDialog(
+              entityId: track.id,
+              entityType: 'track',
+              entityName: track.displayTitle,
+            ),
+            onAssignTrackWork: _showAssignWorkDialog,
+            currentTrack: _currentTrack,
+            isPlaying: _isPlaying,
+            onTogglePlay: _togglePlay,
             onManageArtwork: (artist) => _showManageArtworkDialog(
               entityId: artist.id,
               entityType: 'artist',

@@ -156,6 +156,7 @@ class WorksView extends StatefulWidget {
   final ValueChanged<List<WorkColumn>>? onColumnOrderChanged;
   final LibraryViewMode? viewMode;
   final ValueChanged<LibraryViewMode>? onViewModeChanged;
+  final bool? showHeader;
   final PreferencesService? preferencesService;
 
   const WorksView({
@@ -173,6 +174,7 @@ class WorksView extends StatefulWidget {
     this.onColumnOrderChanged,
     this.viewMode,
     this.onViewModeChanged,
+    this.showHeader,
     this.preferencesService,
   });
 
@@ -184,10 +186,12 @@ class _WorksViewState extends State<WorksView> {
   late List<WorkColumn> _internalColumnOrder;
   late Set<WorkColumn> _internalVisibleColumns;
   late LibraryViewMode _localViewMode;
+  late bool _localShowHeader;
   late final OverlayPortalController _columnsOverlayController;
   late final ValueNotifier<Offset> _columnsPositionNotifier;
 
   LibraryViewMode get _effectiveViewMode => widget.viewMode ?? _localViewMode;
+  bool get _effectiveShowHeader => widget.showHeader ?? _localShowHeader;
 
   void _syncColumnsFromPreferences() {
     final prefs = widget.preferencesService;
@@ -234,6 +238,9 @@ class _WorksViewState extends State<WorksView> {
       if (widget.viewMode == null && widget.preferencesService != null) {
         _localViewMode = widget.preferencesService!.worksViewMode;
       }
+      if (widget.showHeader == null && widget.preferencesService != null) {
+        _localShowHeader = widget.preferencesService!.showWorksHeader;
+      }
       _syncColumnsFromPreferences();
     });
     _scheduleHideColumnsOverlayIfNeeded();
@@ -262,11 +269,28 @@ class _WorksViewState extends State<WorksView> {
         widget.viewMode ??
         widget.preferencesService?.worksViewMode ??
         LibraryViewMode.list;
+    _localShowHeader =
+        widget.showHeader ?? widget.preferencesService?.showWorksHeader ?? true;
     _columnsOverlayController = OverlayPortalController();
     _columnsPositionNotifier = ValueNotifier<Offset>(Offset.zero);
     _internalColumnOrder = _normalizeColumnOrder(widget.columnOrder);
     _internalVisibleColumns = _normalizeVisibleColumns(widget.visibleColumns);
     _syncColumnsFromPreferences();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled &&
+        _columnsOverlayController.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !TickerMode.valuesOf(context).enabled &&
+            _columnsOverlayController.isShowing) {
+          _columnsOverlayController.hide();
+        }
+      });
+    }
   }
 
   @override
@@ -278,10 +302,20 @@ class _WorksViewState extends State<WorksView> {
       if (widget.viewMode == null && widget.preferencesService != null) {
         _localViewMode = widget.preferencesService!.worksViewMode;
       }
+      if (widget.showHeader == null) {
+        _localShowHeader = widget.preferencesService?.showWorksHeader ?? true;
+      }
       _syncColumnsFromPreferences();
     }
     if (widget.viewMode != null && widget.viewMode != oldWidget.viewMode) {
       _localViewMode = widget.viewMode!;
+    }
+    if (widget.showHeader != null) {
+      if (widget.showHeader != oldWidget.showHeader) {
+        _localShowHeader = widget.showHeader!;
+      }
+    } else if (oldWidget.showHeader != null) {
+      _localShowHeader = widget.preferencesService?.showWorksHeader ?? true;
     }
     _scheduleHideColumnsOverlayIfNeeded();
     if (widget.columnOrder != null &&
@@ -505,40 +539,56 @@ class _WorksViewState extends State<WorksView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // Header
-        Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: LyraSpacing.xl,
-            vertical: LyraSpacing.lg,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Musical Works',
-                      style: LyraTypography.h2(tokens),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: LyraSpacing.xs),
-                    Text(
-                      '${widget.works.length} compositions',
-                      style: LyraTypography.muted(tokens),
-                    ),
-                  ],
+        GestureDetector(
+          key: const Key('works_view_header'),
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapDown:
+              _effectiveViewMode == LibraryViewMode.list &&
+                  widget.works.isNotEmpty
+              ? (details) => DraggableColumnsOverlay.showAt(
+                  controller: _columnsOverlayController,
+                  positionNotifier: _columnsPositionNotifier,
+                  globalPosition: details.globalPosition,
+                  context: context,
+                  estimatedCardHeight:
+                      60.0 + _effectiveColumnOrder.length * 36.0,
+                )
+              : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: LyraSpacing.xl,
+              vertical: LyraSpacing.lg,
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Musical Works',
+                        style: LyraTypography.h2(tokens),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: LyraSpacing.xs),
+                      Text(
+                        '${widget.works.length} compositions',
+                        style: LyraTypography.muted(tokens),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: LyraSpacing.md),
-              LibraryViewModeToggle(
-                key: const Key('works_view_mode_toggle'),
-                mode: _effectiveViewMode,
-                onModeChanged: _handleViewModeChanged,
-                listButtonKey: const Key('works_view_mode_list'),
-                cardButtonKey: const Key('works_view_mode_card'),
-              ),
-            ],
+                const SizedBox(width: LyraSpacing.md),
+                LibraryViewModeToggle(
+                  key: const Key('works_view_mode_toggle'),
+                  mode: _effectiveViewMode,
+                  onModeChanged: _handleViewModeChanged,
+                  listButtonKey: const Key('works_view_mode_list'),
+                  cardButtonKey: const Key('works_view_mode_card'),
+                ),
+              ],
+            ),
           ),
         ),
 
@@ -643,26 +693,31 @@ class _WorksViewState extends State<WorksView> {
                     );
                   },
                 ),
-                child: Container(
-                  key: const Key('works_table_header'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: LyraSpacing.xl,
-                    vertical: LyraSpacing.sm,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.background,
-                    border: Border(
-                      bottom: BorderSide(color: tokens.border, width: 1.0),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      for (final col in _effectiveColumnOrder)
-                        if (_effectiveVisibleColumns.contains(col))
-                          _buildHeaderCell(col, tokens),
-                    ],
-                  ),
-                ),
+                child: _effectiveShowHeader
+                    ? Container(
+                        key: const Key('works_table_header'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: LyraSpacing.xl,
+                          vertical: LyraSpacing.sm,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.background,
+                          border: Border(
+                            bottom: BorderSide(
+                              color: tokens.border,
+                              width: 1.0,
+                            ),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            for (final col in _effectiveColumnOrder)
+                              if (_effectiveVisibleColumns.contains(col))
+                                _buildHeaderCell(col, tokens),
+                          ],
+                        ),
+                      )
+                    : const SizedBox.shrink(),
               ),
               itemCount: widget.works.length,
               itemExtent: 60.0 * textScale,

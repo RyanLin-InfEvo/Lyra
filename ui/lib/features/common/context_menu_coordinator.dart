@@ -46,6 +46,10 @@ class LyraContextMenuCoordinator {
   static bool isActive(ShadContextMenuController controller) =>
       _activeController == controller;
 
+  /// Whether any coordinated context menu is currently open.
+  static bool get hasActive =>
+      _activeController != null && _activeController!.isOpen;
+
   @visibleForTesting
   static ShadContextMenuController? get activeController => _activeController;
 
