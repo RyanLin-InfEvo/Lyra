@@ -53,6 +53,9 @@ core/tests/manual_api_request_test.py
 lyra_storage/
 *.old
 
+# Git
+*.patch
+
 # Agents
 .agents/skills/
 .agents/plugins/*
