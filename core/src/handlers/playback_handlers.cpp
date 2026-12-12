@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -14,12 +15,8 @@
 #include <utility>
 #include <vector>
 
-#include "../services/audio_engine.h"
 #include "../services/configuration_service.h"
 #include "../services/playback_service.h"
-#include "../services/repositories/i_audio_repository.h"
-#include "../services/repositories/i_track_repository.h"
-#include "../services/waveform_service.h"
 #include "../utils/json_helper.h"
 #include "../utils/json_validator.h"
 #include "../utils/make_error.h"
@@ -108,16 +105,9 @@ json handle_audio_pause(PlaybackService &playback_service, [[maybe_unused]] cons
     return ApiResponse::success(playback_service.get_state_json());
 }
 
-json handle_audio_resume(PlaybackService &playback_service, AudioEngine &audio_engine, [[maybe_unused]] const json &p) {
-    if (!playback_service.resume()) {
-        if (audio_engine.get_last_error() == AudioEngineError::DeviceUnavailable) {
-            return ApiResponse::error(Error{
-                ErrorType::DeviceUnavailable,
-                "Audio output device is unavailable: " + audio_engine.get_output_device()});
-        }
-        return ApiResponse::error(Error{
-            ErrorType::InvalidValue,
-            "Cannot resume playback: audio is not paused"});
+json handle_audio_resume(PlaybackService &playback_service, [[maybe_unused]] const json &p) {
+    if (auto res = playback_service.resume(); !res) {
+        return handlers::api_error_from_playback_error(res.error(), std::nullopt);
     }
     return ApiResponse::success(playback_service.get_state_json());
 }
@@ -174,7 +164,7 @@ json handle_audio_stop(PlaybackService &playback_service, [[maybe_unused]] const
 }
 
 json handle_audio_set_volume(PlaybackService &playback_service,
-                             ConfigurationService *configuration_service,
+                             ConfigurationService &configuration_service,
                              const json &p) {
     const json *vol_val = JsonHelper::find_value(p, "volume");
     if (!vol_val) {
@@ -183,19 +173,9 @@ json handle_audio_set_volume(PlaybackService &playback_service,
     if (!vol_val->is_number()) {
         return ApiResponse::error(Error{ErrorType::InvalidValue, "Invalid type for parameter 'volume': expected number"});
     }
-    double vol = vol_val->get<double>();
-    if (configuration_service) {
-        if (auto res = configuration_service->update_config(
-                json{{"audio", {{"volume", vol}}}});
-            !res) {
-            return res.error();
-        }
-    } else {
-        if (std::isnan(vol) || !std::isfinite(vol) || vol < 0.0 || vol > 1.0) {
-            return ApiResponse::error(
-                {ErrorType::OutOfRange, "audio.volume must be between 0.0 and 1.0"});
-        }
-        playback_service.set_volume(static_cast<float>(vol));
+    const double vol = vol_val->get<double>();
+    if (auto res = configuration_service.update_config(json{{"audio", {{"volume", vol}}}}); !res) {
+        return res.error();
     }
     return ApiResponse::success(playback_service.get_state_json());
 }
@@ -269,48 +249,27 @@ json handle_audio_compare_versions(PlaybackService &playback_service, const json
                                  {"versions", versions_array}});
 }
 
-json handle_audio_get_waveform(PlaybackService &playback_service,
-                               ITrackRepository &track_repo,
-                               IAudioRepository &audio_repo,
-                               const std::string &storage_root,
-                               const json &p) {
+json handle_audio_get_waveform(PlaybackService &playback_service, const json &p) {
     if (auto err = JsonValidator::validate(
             p, {{.key = "track_id", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::UUID, .allow_empty = true},
                 {.key = "pcm_hash", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::SingleLineText, .allow_empty = true},
-                {.key = "points", .expected_type = Type::Integer, .is_required = false, .min_int = 30, .max_int = 1200},
+                {.key = "points", .expected_type = Type::Integer, .is_required = false, .min_int = static_cast<int64_t>(PlaybackService::kMinWaveformPoints), .max_int = static_cast<int64_t>(PlaybackService::kMaxWaveformPoints)},
                 {"preferred_format", Type::String, false, StringFormat::SingleLineText},
                 {"format", Type::String, false, StringFormat::SingleLineText}});
         err) return *err;
 
-    uint32_t points = JsonHelper::get_safe<uint32_t>(p, "points", 300);
+    const uint32_t points = JsonHelper::get_safe<uint32_t>(p, "points", PlaybackService::kDefaultWaveformPoints);
 
     if (auto empty_err = handlers::reject_empty_string_keys(p, {{"track_id", "track_id"},
                                                                 {"pcm_hash", "pcm_hash"}})) {
         return *empty_err;
     }
 
-    std::string pcm_hash;
-
+    PlaybackTarget target;
     if (auto track_id = JsonHelper::get_optional<std::string>(p, "track_id")) {
-        auto track_res = track_repo.get(*track_id);
-        if (!track_res) {
-            return ApiResponse::error({ErrorType::TrackNotFound, "Track not found: " + *track_id});
-        }
-        if (track_res->pcm_hash.empty()) {
-            return ApiResponse::error({ErrorType::AudioNotFound, "Track has no associated audio"});
-        }
-        pcm_hash = track_res->pcm_hash;
-        // Verify referential integrity: ensure the referenced Audio entity exists in the database.
-        auto audio_res = audio_repo.get(pcm_hash);
-        if (!audio_res) {
-            return ApiResponse::error({ErrorType::AudioNotFound, "Audio not found for track: " + pcm_hash});
-        }
-    } else if (auto pcm_hash_opt = JsonHelper::get_optional<std::string>(p, "pcm_hash")) {
-        pcm_hash = std::move(*pcm_hash_opt);
-        // Verify that the requested Audio entity exists before attempting asset resolution and waveform generation.
-        if (auto audio_res = audio_repo.get(pcm_hash); !audio_res) {
-            return ApiResponse::error({ErrorType::AudioNotFound, "Audio not found: " + pcm_hash});
-        }
+        target = PlaybackTarget::from_track(std::move(*track_id));
+    } else if (auto pcm_hash = JsonHelper::get_optional<std::string>(p, "pcm_hash")) {
+        target = PlaybackTarget::from_audio(std::move(*pcm_hash));
     } else {
         return ApiResponse::error({ErrorType::MissingParameter, "Missing 'pcm_hash' or 'track_id' parameter"});
     }
@@ -318,19 +277,13 @@ json handle_audio_get_waveform(PlaybackService &playback_service,
     PlaybackOptions options;
     options.preferred_format = JsonHelper::get_first_optional<std::string>(p, {"preferred_format", "format"});
 
-    PlaybackTarget target = PlaybackTarget::from_audio(pcm_hash);
-    auto resolved_res = playback_service.resolve(target, options);
-    if (!resolved_res) {
-        return handlers::api_error_from_playback_error(resolved_res.error(), target.type);
-    }
-
-    auto wf_res = WaveformService::get_or_compute_waveform(storage_root, pcm_hash, resolved_res->file_path, points);
+    auto wf_res = playback_service.get_waveform(target, points, options);
     if (!wf_res) {
-        return ApiResponse::error({ErrorType::NotFound, "Failed to compute waveform: " + wf_res.error()});
+        return handlers::api_error_from_playback_error(wf_res.error(), target.type);
     }
 
     json data;
-    data["pcm_hash"] = pcm_hash;
+    data["pcm_hash"] = wf_res->pcm_hash;
     data["points"] = wf_res->points;
     json peaks_array = json::array();
     for (const auto &pk : wf_res->peaks) {
@@ -350,8 +303,7 @@ json handle_audio_list_devices(PlaybackService &playback_service, [[maybe_unused
     return ApiResponse::success(data);
 }
 
-json handle_audio_set_output_device(PlaybackService &playback_service,
-                                    ConfigurationService *configuration_service,
+json handle_audio_set_output_device(ConfigurationService &configuration_service,
                                     const json &params) {
     if (auto err = JsonValidator::validate(params,
                                            {{"device_id", Type::String, true, StringFormat::SingleLineText}});
@@ -359,14 +311,9 @@ json handle_audio_set_output_device(PlaybackService &playback_service,
 
     std::string device_id = params["device_id"].get<std::string>();
 
-    if (configuration_service) {
-        if (auto res = configuration_service->update_config(
-                json{{"audio", {{"output_device_id", device_id}}}});
-            !res) {
-            return res.error();
-        }
-    } else if (!playback_service.set_output_device(device_id)) {
-        return ApiResponse::error({ErrorType::InvalidValue, "Failed to set audio output device: " + device_id});
+    if (auto res = configuration_service.update_config(json{{"audio", {{"output_device_id", device_id}}}});
+        !res) {
+        return res.error();
     }
 
     json data;
@@ -454,33 +401,29 @@ json handle_audio_queue_next(PlaybackService &playback_service, const json &para
 
 void register_playback_handlers(CommandRegistry &registry,
                                 PlaybackService &playback_service,
-                                AudioEngine &audio_engine,
-                                ITrackRepository &track_repo,
-                                IAudioRepository &audio_repo,
-                                ConfigurationService *configuration_service,
-                                std::string storage_root) {
+                                ConfigurationService &configuration_service) {
     register_command(registry, "audio.play", [&playback_service](const json &p) { return handle_audio_play(playback_service, p); });
     register_command(registry, "audio.pause", [&playback_service](const json &p) { return handle_audio_pause(playback_service, p); });
-    register_command(registry, "audio.resume", [&playback_service, &audio_engine](const json &p) {
-        return handle_audio_resume(playback_service, audio_engine, p);
+    register_command(registry, "audio.resume", [&playback_service](const json &p) {
+        return handle_audio_resume(playback_service, p);
     });
     register_command(registry, "audio.seek", [&playback_service](const json &p) { return handle_audio_seek(playback_service, p); });
     register_command(registry, "audio.stop", [&playback_service](const json &p) { return handle_audio_stop(playback_service, p); });
-    register_command(registry, "audio.set_volume", [&playback_service, configuration_service](const json &p) {
+    register_command(registry, "audio.set_volume", [&playback_service, &configuration_service](const json &p) {
         return handle_audio_set_volume(playback_service, configuration_service, p);
     });
     register_command(registry, "audio.get_state", [&playback_service](const json &p) { return handle_audio_get_state(playback_service, p); });
     register_command(registry, "audio.compare_versions", [&playback_service](const json &p) {
         return handle_audio_compare_versions(playback_service, p);
     });
-    register_command(registry, "audio.get_waveform", [&playback_service, &track_repo, &audio_repo, storage_root = std::move(storage_root)](const json &p) {
-        return handle_audio_get_waveform(playback_service, track_repo, audio_repo, storage_root, p);
+    register_command(registry, "audio.get_waveform", [&playback_service](const json &p) {
+        return handle_audio_get_waveform(playback_service, p);
     });
     register_command(registry, "audio.list_devices", [&playback_service](const json &p) {
         return handle_audio_list_devices(playback_service, p);
     });
-    register_command(registry, "audio.set_output_device", [&playback_service, configuration_service](const json &p) {
-        return handle_audio_set_output_device(playback_service, configuration_service, p);
+    register_command(registry, "audio.set_output_device", [&configuration_service](const json &p) {
+        return handle_audio_set_output_device(configuration_service, p);
     });
     register_command(registry, "audio.preload_next", [&playback_service](const json &p) {
         return handle_audio_queue_next(playback_service, p);

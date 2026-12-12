@@ -15,8 +15,9 @@ namespace lyra::handlers {
  *
  * Implements layered boundary defense between core domain errors and HTTP/API error codes:
  *
- * 1. **Fail-Fast Parameter Validation (HTTP 400 - ErrorType::InvalidValue):**
+ * 1. **Fail-Fast Parameter & State Validation (HTTP 400 - ErrorType::InvalidValue):**
  *    Invalid client parameters (empty identifiers, malformed UUIDs, non-hex hashes, invalid options)
+ *    and invalid transport state preconditions (`PlaybackErrorCode::InvalidState`)
  *    are immediately mapped to `ErrorType::InvalidValue`. This ensures client protocol errors fail
  *    fast before any database query or storage lookup is initiated.
  *
@@ -27,18 +28,23 @@ namespace lyra::handlers {
  *    - Track target / "Track not found": `ErrorType::TrackNotFound`
  *    - Audio target / "Audio not found" / NoPlayableAsset: `ErrorType::AudioNotFound`
  *    - Asset target / CasObjectMissing: `ErrorType::AssetNotFound`
+ *    - WaveformError: Generic `NotFound` (preserves waveform RPC contract)
  *
  * 3. **Decoder / Engine Execution Errors (HTTP 400 - ErrorType::InvalidValue):**
  *    If the underlying AudioEngine fails to initialize the decoder (corrupted audio headers,
  *    unsupported codecs, truncated bitstreams), it maps to `ErrorType::InvalidValue` to indicate
  *    an unprocessable media resource to the client.
  */
-json api_error_from_playback_error(const PlaybackError &err, PlaybackTargetType type) {
+json api_error_from_playback_error(const PlaybackError &err, std::optional<PlaybackTargetType> type) {
     if (err.code == PlaybackErrorCode::DeviceUnavailable) {
         return ApiResponse::error(Error{ErrorType::DeviceUnavailable, err.message});
     }
-    if (err.code == PlaybackErrorCode::InvalidParameter) {
+    if (err.code == PlaybackErrorCode::InvalidParameter ||
+        err.code == PlaybackErrorCode::InvalidState) {
         return ApiResponse::error(Error{ErrorType::InvalidValue, err.message});
+    }
+    if (err.code == PlaybackErrorCode::WaveformError) {
+        return ApiResponse::error(Error{ErrorType::NotFound, err.message});
     }
 
     if (type == PlaybackTargetType::DirectFile) {
@@ -48,7 +54,8 @@ json api_error_from_playback_error(const PlaybackError &err, PlaybackTargetType 
         return ApiResponse::error(Error{ErrorType::NotFound, err.message});
     }
 
-    if (err.message.find("Track not found") != std::string::npos) {
+    if (err.code == PlaybackErrorCode::TargetNotFound &&
+        err.message.rfind("Track not found: ", 0) == 0) {
         return ApiResponse::error(Error{ErrorType::TrackNotFound, err.message});
     }
 
@@ -61,13 +68,13 @@ json api_error_from_playback_error(const PlaybackError &err, PlaybackTargetType 
 
     switch (err.code) {
         case PlaybackErrorCode::TargetNotFound: {
-            if (err.message.find("Audio not found") != std::string::npos || type == PlaybackTargetType::Audio) { // TODO: String matching, Fragile!
+            if (err.message.rfind("Audio not found", 0) == 0 || type == PlaybackTargetType::Audio) { // TODO: String matching, Fragile!
                 return ApiResponse::error(Error{ErrorType::AudioNotFound, err.message});
             }
             if (type == PlaybackTargetType::Track) {
                 return ApiResponse::error(Error{ErrorType::TrackNotFound, err.message});
             }
-            return ApiResponse::error(Error{ErrorType::AssetNotFound, err.message});
+            return ApiResponse::error(Error{ErrorType::NotFound, err.message});
         }
         case PlaybackErrorCode::NoPlayableAsset: {
             return ApiResponse::error(Error{ErrorType::AudioNotFound, err.message});
@@ -76,9 +83,6 @@ json api_error_from_playback_error(const PlaybackError &err, PlaybackTargetType 
             return ApiResponse::error(Error{ErrorType::AssetNotFound, err.message});
         }
         case PlaybackErrorCode::EngineError: {
-            return ApiResponse::error(Error{ErrorType::InvalidValue, err.message});
-        }
-        case PlaybackErrorCode::InvalidParameter: {
             return ApiResponse::error(Error{ErrorType::InvalidValue, err.message});
         }
         case PlaybackErrorCode::Success:

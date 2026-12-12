@@ -14,6 +14,8 @@
 #include "services/repositories/i_asset_repository.h"
 #include "services/repositories/i_audio_repository.h"
 #include "services/repositories/i_track_repository.h"
+#include "services/waveform_service.h"
+#include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -115,7 +117,9 @@ enum class PlaybackErrorCode {
     CasObjectMissing,  ///< Referenced CAS storage file is missing from physical disk.
     EngineError,       ///< Low-level audio engine failed to open or initialize the decoder.
     DeviceUnavailable, ///< Configured audio output device is offline or unavailable.
-    InvalidParameter   ///< Client provided invalid or malformed request parameters.
+    InvalidParameter,  ///< Client provided invalid or malformed request parameters.
+    InvalidState,      ///< Transport command is invalid for the current playback state.
+    WaveformError      ///< Waveform extraction or cache lookup failed for the resolved audio file.
 };
 
 /**
@@ -258,9 +262,30 @@ class PlaybackService {
         const std::vector<Audio> &candidate_audios,
         const PlaybackOptions &options = {});
 
+    static constexpr uint32_t kMinWaveformPoints = 30;
+    static constexpr uint32_t kMaxWaveformPoints = 1200;
+    static constexpr uint32_t kDefaultWaveformPoints = 300;
+
+    /**
+     * @brief Retrieves a cached waveform or computes one for a Track or Audio target.
+     *
+     * Track targets resolve strictly to their assigned `pcm_hash` without Star Topology
+     * version arbitration. Runs outside `m_mutex`.
+     */
+    tl::expected<WaveformData, PlaybackError> get_waveform(
+        const PlaybackTarget &target,
+        uint32_t points = kDefaultWaveformPoints,
+        const PlaybackOptions &options = {});
+
     // Transport forwarding methods (thin facades to AudioEngine)
     bool pause();
-    bool resume();
+    /**
+     * @brief Resumes paused playback via the underlying `AudioEngine`.
+     *
+     * @return Empty expected on success, `DeviceUnavailable` if restarting the output sink
+     *         failed, or `InvalidState` if playback is not currently paused.
+     */
+    tl::expected<void, PlaybackError> resume();
     bool stop();
     bool seek(double pos, bool relative = false);
     bool set_volume(float vol);

@@ -790,6 +790,11 @@ class TestAudioController(BaseLyraTestCase):
         self.assertResponseCode(res, 404)
         self.assertEqual(res["error"]["type"], "AudioNotFound")
 
+        # 8b. Non-existent pcm_hash embedding "Track not found: " still maps to AudioNotFound
+        res = self.dispatch("audio.get_waveform", {"pcm_hash": "Track not found: probe"})
+        self.assertResponseCode(res, 404)
+        self.assertEqual(res["error"]["type"], "AudioNotFound")
+
         # 9. Audio exists but has no linked assets
         res_audio = self.dispatch("CreateAudio", {
             "pcm_hash": "pcm-audio-no-assets",
@@ -821,6 +826,31 @@ class TestAudioController(BaseLyraTestCase):
         res = self.dispatch("audio.get_waveform", {"pcm_hash": "pcm-audio-missing-file"})
         self.assertResponseCode(res, 404)
         self.assertEqual(res["error"]["type"], "AssetNotFound")
+
+        # 10b. Corrupt CAS file maps WaveformError to 404 NotFound
+        corrupt_hash = "9999888877776666555544443333222211110000aaaabbbbccccddddeeeeffff"
+        cas_dir = os.path.join(self.test_db_dir, "objects", corrupt_hash[:2], corrupt_hash[2:4])
+        os.makedirs(cas_dir, exist_ok=True)
+        with open(os.path.join(cas_dir, f"{corrupt_hash}.wav"), "wb") as f:
+            f.write(b"corrupt-audio-payload")
+        res_audio_corrupt = self.dispatch("CreateAudio", {
+            "pcm_hash": "pcm-audio-corrupt-wf",
+            "quality_score": 80,
+            "sample_rate": 44100
+        })
+        self.assertResponseCode(res_audio_corrupt, 201)
+        res_asset_corrupt = self.dispatch("CreateAsset", {
+            "file_hash": corrupt_hash,
+            "pcm_hash": "pcm-audio-corrupt-wf",
+            "mime_type": "audio/wav",
+            "asset_type": "audio",
+            "file_size": 21
+        })
+        self.assertResponseCode(res_asset_corrupt, 201)
+        res = self.dispatch("audio.get_waveform", {"pcm_hash": "pcm-audio-corrupt-wf"})
+        self.assertResponseCode(res, 404)
+        self.assertEqual(res["error"]["type"], "NotFound")
+        self.assertTrue(res["error"]["message"].startswith("Failed to compute waveform: "))
 
         # 11. Valid audio ingested, but invalid points type / range
         wav_path = self._generate_wav_file("valid_for_err.wav", 1.0)

@@ -271,12 +271,76 @@ tl::expected<VersionComparisonResult, PlaybackError> PlaybackService::compare_ve
     return result;
 }
 
+tl::expected<WaveformData, PlaybackError> PlaybackService::get_waveform(
+    const PlaybackTarget &target,
+    uint32_t points,
+    const PlaybackOptions &options) {
+    if (points < kMinWaveformPoints || points > kMaxWaveformPoints) {
+        return tl::unexpected(PlaybackError{
+            PlaybackErrorCode::InvalidParameter,
+            "points must be between " + std::to_string(kMinWaveformPoints) +
+                " and " + std::to_string(kMaxWaveformPoints)});
+    }
+
+    std::string pcm_hash;
+    if (target.type == PlaybackTargetType::Track) {
+        if (target.identifier.empty()) {
+            return tl::unexpected(PlaybackError{PlaybackErrorCode::InvalidParameter, "track_id cannot be empty"});
+        }
+        auto track_res = m_track_repo.get(target.identifier);
+        if (!track_res) {
+            return tl::unexpected(PlaybackError{PlaybackErrorCode::TargetNotFound, "Track not found: " + target.identifier});
+        }
+        if (track_res->pcm_hash.empty()) {
+            return tl::unexpected(PlaybackError{PlaybackErrorCode::NoPlayableAsset, "Track has no associated audio"});
+        }
+        pcm_hash = track_res->pcm_hash;
+    } else if (target.type == PlaybackTargetType::Audio) {
+        pcm_hash = target.identifier;
+    } else {
+        return tl::unexpected(PlaybackError{
+            PlaybackErrorCode::InvalidParameter,
+            "get_waveform requires Track or Audio target"});
+    }
+
+    // Resolve the concrete PCM entity directly without Star Topology auto-promotion.
+    auto resolved_res = resolve_audio(pcm_hash, options);
+    if (!resolved_res) {
+        if (target.type == PlaybackTargetType::Track &&
+            resolved_res.error().code == PlaybackErrorCode::TargetNotFound) {
+            return tl::unexpected(
+                PlaybackError{PlaybackErrorCode::TargetNotFound, "Audio not found for track: " + pcm_hash});
+        }
+        return tl::unexpected(resolved_res.error());
+    }
+
+    auto wf_res = WaveformService::get_or_compute_waveform(m_storage_root, pcm_hash, resolved_res->file_path, points);
+    if (!wf_res) {
+        return tl::unexpected(PlaybackError{
+            PlaybackErrorCode::WaveformError,
+            "Failed to compute waveform: " + wf_res.error()});
+    }
+
+    wf_res->pcm_hash = std::move(pcm_hash);
+    return std::move(*wf_res);
+}
+
 bool PlaybackService::pause() {
     return m_audio_engine.pause();
 }
 
-bool PlaybackService::resume() {
-    return m_audio_engine.resume();
+tl::expected<void, PlaybackError> PlaybackService::resume() {
+    if (!m_audio_engine.resume()) {
+        if (m_audio_engine.get_last_error() == AudioEngineError::DeviceUnavailable) {
+            return tl::unexpected(PlaybackError{
+                PlaybackErrorCode::DeviceUnavailable,
+                "Audio output device is unavailable: " + m_audio_engine.get_output_device()});
+        }
+        return tl::unexpected(PlaybackError{
+            PlaybackErrorCode::InvalidState,
+            "Cannot resume playback: audio is not paused"});
+    }
+    return {};
 }
 
 bool PlaybackService::stop() {

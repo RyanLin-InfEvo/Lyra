@@ -24,7 +24,7 @@ using namespace lyra;
 
 namespace {
 
-void write_dummy_wav(const std::string &filepath, double duration = 1.0, int sample_rate = 44100, int channels = 2) {
+void write_dummy_wav(const std::string &filepath, double duration = 1.0, int sample_rate = 44100, int channels = 2, int16_t amplitude = 0) {
     std::filesystem::create_directories(std::filesystem::path(filepath).parent_path());
     std::ofstream out(filepath, std::ios::binary);
     int num_samples = static_cast<int>(duration * sample_rate * channels);
@@ -56,6 +56,15 @@ void write_dummy_wav(const std::string &filepath, double duration = 1.0, int sam
     out.write(reinterpret_cast<const char *>(&ds), 4);
 
     std::vector<int16_t> samples(num_samples, 0);
+    if (amplitude != 0) {
+        const int total_frames = static_cast<int>(duration * sample_rate);
+        for (int f = 0; f < total_frames; ++f) {
+            const int16_t val = ((f / 16) % 2 == 0) ? amplitude : static_cast<int16_t>(-amplitude);
+            for (int c = 0; c < channels; ++c) {
+                samples[static_cast<size_t>(f) * channels + c] = val;
+            }
+        }
+    }
     out.write(reinterpret_cast<const char *>(samples.data()), data_size);
     out.close();
 }
@@ -421,18 +430,31 @@ void test_transport_controls(const std::string &base_dir) {
     assert(ctx.service->get_state() == AudioEngineState::STOPPED);
     assert(ctx.service->get_state_string() == "STOPPED");
 
+    // Resume while stopped returns InvalidState
+    auto resume_stopped = ctx.service->resume();
+    assert(!resume_stopped.has_value());
+    assert(resume_stopped.error().code == PlaybackErrorCode::InvalidState);
+    assert(resume_stopped.error().message == "Cannot resume playback: audio is not paused");
+
     // Play
     auto play_res = ctx.service->play(PlaybackTarget::from_file(wav1));
     assert(play_res.has_value());
     assert(ctx.service->get_state() == AudioEngineState::PLAYING);
     assert(ctx.service->get_state_string() == "PLAYING");
 
+    // Resume while already playing returns InvalidState
+    auto resume_playing = ctx.service->resume();
+    assert(!resume_playing.has_value());
+    assert(resume_playing.error().code == PlaybackErrorCode::InvalidState);
+    assert(resume_playing.error().message == "Cannot resume playback: audio is not paused");
+
     // Pause & Resume
     assert(ctx.service->pause() == true);
     assert(ctx.service->get_state() == AudioEngineState::PAUSED);
     assert(ctx.service->get_state_string() == "PAUSED");
 
-    assert(ctx.service->resume() == true);
+    auto resume_ok = ctx.service->resume();
+    assert(resume_ok.has_value());
     assert(ctx.service->get_state() == AudioEngineState::PLAYING);
 
     // Seek
@@ -572,6 +594,213 @@ void test_repeat_one_gapless_preload(const std::string &base_dir) {
     assert(!ctx.service->get_current_resolved().has_value());
 }
 
+void test_resume_device_unavailable(const std::string &base_dir) {
+    std::cout << "[Test J] Resume device unavailable mapping..." << std::endl;
+    TestContext ctx(base_dir, "test_j_resume_dev");
+    const std::string wav = (std::filesystem::path(ctx.temp_dir) / "resume_dev.wav").string();
+    write_dummy_wav(wav, 1.0, 44100, 2);
+
+    int start_calls = 0;
+    LyraAudioSink sink{};
+    sink.struct_size = sizeof(LyraAudioSink);
+    sink.user_data = &start_calls;
+    sink.open = [](LyraAudioSink *, const LyraAudioSpec *) { return 0; };
+    sink.start = [](LyraAudioSink *s) {
+        auto *calls = static_cast<int *>(s->user_data);
+        return (++(*calls) == 1) ? 0 : -1;
+    };
+    sink.stop = [](LyraAudioSink *) { return 0; };
+    sink.close = [](LyraAudioSink *) { return 0; };
+    // Return 0 so pump_loop() stays parked in backpressure sleep and cannot race to EOF before pause().
+    sink.write_pcm = [](LyraAudioSink *, const void *, uint32_t) { return 0; };
+    sink.set_volume = [](LyraAudioSink *, float) { return 0; };
+
+    AudioEngine engine(&sink, [](LyraAudioSink *) {});
+    PlaybackService service(ctx.temp_dir, engine, *ctx.track_repo, *ctx.audio_repo, *ctx.asset_repo);
+
+    auto play_res = service.play(PlaybackTarget::from_file(wav));
+    assert(play_res.has_value());
+    const bool paused = service.pause();
+    assert(paused);
+    auto res = service.resume();
+    assert(!res.has_value());
+    assert(res.error().code == PlaybackErrorCode::DeviceUnavailable);
+    assert(res.error().message == "Audio output device is unavailable: " + engine.get_output_device());
+    assert(service.get_state() == AudioEngineState::PAUSED);
+    service.stop();
+}
+
+void test_get_waveform(const std::string &base_dir) {
+    std::cout << "[Test K] Waveform service orchestration..." << std::endl;
+    TestContext ctx(base_dir, "test_k_waveform");
+
+    const std::string master_pcm = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
+    const std::string secondary_pcm = "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222";
+    const std::string corrupt_pcm = "cccc3333cccc3333cccc3333cccc3333cccc3333cccc3333cccc3333cccc3333";
+    const std::string pref_pcm = "dddd4444dddd4444dddd4444dddd4444dddd4444dddd4444dddd4444dddd4444";
+    const std::string master_file = "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa";
+    const std::string secondary_file = "2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb";
+    const std::string corrupt_file = "3333cccc3333cccc3333cccc3333cccc3333cccc3333cccc3333cccc3333cccc";
+    const std::string pref_wav_file = "4444dddd4444dddd4444dddd4444dddd4444dddd4444dddd4444dddd4444dddd";
+    const std::string pref_mp3_file = "5555eeee5555eeee5555eeee5555eeee5555eeee5555eeee5555eeee5555eeee";
+
+    auto insert_audio = [&](const std::string &pcm_hash, int bit_depth, int sample_rate, const std::string &parent = "") {
+        Audio audio;
+        audio.pcm_hash = pcm_hash;
+        audio.bit_depth = bit_depth;
+        audio.sample_rate = sample_rate;
+        audio.channels = 2;
+        audio.duration = 1.0;
+        if (!parent.empty()) {
+            audio.parent_hash = parent;
+        }
+        auto ins = ctx.audio_repo->insert(audio);
+        assert(ins.has_value());
+        return audio;
+    };
+
+    const Audio master_audio = insert_audio(master_pcm, 24, 96000);
+    const Audio sec_audio = insert_audio(secondary_pcm, 16, 44100, master_pcm);
+    const Audio corrupt_audio = insert_audio(corrupt_pcm, 16, 44100);
+    const Audio pref_audio = insert_audio(pref_pcm, 16, 44100);
+
+    auto seed_asset = [&](const Audio &audio,
+                          const std::string &file_hash,
+                          const std::string &ext,
+                          const std::string &mime_type,
+                          bool corrupt,
+                          int16_t amplitude) {
+        const auto dir = utils::StorageHelper::resolve_cas_dir(ctx.temp_dir, file_hash);
+        std::filesystem::create_directories(dir);
+        const auto path = (dir / (file_hash + ext)).string();
+        if (corrupt) {
+            std::ofstream out(path, std::ios::binary);
+            out << "not-valid-audio-bytes";
+        } else {
+            write_dummy_wav(path, 1.0, audio.sample_rate, audio.channels, amplitude);
+        }
+        Asset asset;
+        asset.file_hash = file_hash;
+        asset.mime_type = mime_type;
+        asset.asset_type = "audio";
+        asset.file_size = static_cast<int64_t>(std::filesystem::file_size(path));
+        auto ins = ctx.asset_repo->insert_asset_with_audio(asset, audio);
+        assert(ins.has_value());
+    };
+
+    // Distinct amplitudes prove Track waveform decodes secondary_file rather than master_file.
+    seed_asset(master_audio, master_file, ".wav", "audio/wav", false, 26000);
+    seed_asset(sec_audio, secondary_file, ".wav", "audio/wav", false, 4000);
+    seed_asset(corrupt_audio, corrupt_file, ".wav", "audio/wav", true, 0);
+    // For preferred_format forwarding: corrupt WAV (would win default lossless ranking) vs decodable MP3-ext fixture.
+    seed_asset(pref_audio, pref_wav_file, ".wav", "audio/wav", true, 0);
+    seed_asset(pref_audio, pref_mp3_file, ".mp3", "audio/mpeg", false, 12000);
+
+    auto insert_track = [&](const std::string &id, const std::string &title, const std::string &pcm_hash = "") {
+        Track track;
+        track.id = id;
+        track.title = title;
+        track.pcm_hash = pcm_hash;
+        auto ins = ctx.track_repo->insert(track);
+        assert(ins.has_value());
+        return track;
+    };
+
+    const Track track = insert_track("track-wf-01", "Waveform Track", secondary_pcm);
+    const Track empty_audio_track = insert_track("track-wf-empty", "No Audio Track");
+    const Track dangling_track = insert_track("track-wf-dangling", "Dangling Track", "missing-pcm-hash");
+
+    // Sanity check: regular Track resolve promotes to master_pcm via Star Topology.
+    auto resolved = ctx.service->resolve(PlaybackTarget::from_track(track.id));
+    assert(resolved.has_value());
+    assert(resolved->pcm_hash == master_pcm);
+
+    // Track waveform stays strictly pinned to track.pcm_hash (no Star Topology jump).
+    auto wf_track = ctx.service->get_waveform(PlaybackTarget::from_track(track.id));
+    assert(wf_track.has_value());
+    assert(wf_track->pcm_hash == secondary_pcm);
+    assert(wf_track->points == PlaybackService::kDefaultWaveformPoints);
+    assert(wf_track->peaks.size() == PlaybackService::kDefaultWaveformPoints);
+    assert(wf_track->rms.size() == PlaybackService::kDefaultWaveformPoints);
+    const float sec_max_peak = wf_track->peaks[wf_track->peaks.size() / 2].second;
+    assert(sec_max_peak > 0.08f && sec_max_peak < 0.20f);
+    assert(std::filesystem::exists(WaveformService::get_cache_path(ctx.temp_dir, secondary_pcm)));
+    assert(!std::filesystem::exists(WaveformService::get_cache_path(ctx.temp_dir, master_pcm)));
+
+    // Audio target with custom point count reflects master_file's higher amplitude.
+    auto wf_audio = ctx.service->get_waveform(PlaybackTarget::from_audio(master_pcm), 120);
+    assert(wf_audio.has_value());
+    assert(wf_audio->pcm_hash == master_pcm);
+    assert(wf_audio->points == 120);
+    assert(wf_audio->peaks.size() == 120);
+    assert(wf_audio->rms.size() == 120);
+    const float master_max_peak = wf_audio->peaks[wf_audio->peaks.size() / 2].second;
+    assert(master_max_peak > 0.70f);
+    assert(std::filesystem::exists(WaveformService::get_cache_path(ctx.temp_dir, master_pcm)));
+
+    // preferred_format option is forwarded to resolve_audio() (default ranking picks the corrupt WAV).
+    auto wf_pref_default = ctx.service->get_waveform(PlaybackTarget::from_audio(pref_pcm), 60);
+    assert(!wf_pref_default.has_value());
+    assert(wf_pref_default.error().code == PlaybackErrorCode::WaveformError);
+    PlaybackOptions mp3_opts;
+    mp3_opts.preferred_format = "mp3";
+    auto wf_pref = ctx.service->get_waveform(PlaybackTarget::from_audio(pref_pcm), 60, mp3_opts);
+    assert(wf_pref.has_value());
+    assert(wf_pref->pcm_hash == pref_pcm);
+    assert(wf_pref->points == 60);
+    const float pref_max_peak = wf_pref->peaks[wf_pref->peaks.size() / 2].second;
+    assert(pref_max_peak > 0.30f && pref_max_peak < 0.45f);
+
+    // Points bounds checks.
+    auto wf_low = ctx.service->get_waveform(PlaybackTarget::from_audio(master_pcm), PlaybackService::kMinWaveformPoints - 1);
+    assert(!wf_low.has_value());
+    assert(wf_low.error().code == PlaybackErrorCode::InvalidParameter);
+    auto wf_high = ctx.service->get_waveform(PlaybackTarget::from_audio(master_pcm), PlaybackService::kMaxWaveformPoints + 1);
+    assert(!wf_high.has_value());
+    assert(wf_high.error().code == PlaybackErrorCode::InvalidParameter);
+
+    // Empty identifiers and unsupported target types.
+    auto wf_empty_track_id = ctx.service->get_waveform(PlaybackTarget::from_track(""));
+    assert(!wf_empty_track_id.has_value());
+    assert(wf_empty_track_id.error().code == PlaybackErrorCode::InvalidParameter);
+    auto wf_empty_pcm = ctx.service->get_waveform(PlaybackTarget::from_audio(""));
+    assert(!wf_empty_pcm.has_value());
+    assert(wf_empty_pcm.error().code == PlaybackErrorCode::InvalidParameter);
+    auto wf_file_target = ctx.service->get_waveform(PlaybackTarget::from_file("/tmp/unused.wav"));
+    assert(!wf_file_target.has_value());
+    assert(wf_file_target.error().code == PlaybackErrorCode::InvalidParameter);
+    auto wf_asset_target = ctx.service->get_waveform(PlaybackTarget::from_asset(master_file));
+    assert(!wf_asset_target.has_value());
+    assert(wf_asset_target.error().code == PlaybackErrorCode::InvalidParameter);
+
+    // Missing Track, Track without audio, dangling Track audio, and missing Audio.
+    auto wf_missing_track = ctx.service->get_waveform(PlaybackTarget::from_track("no-such-track"));
+    assert(!wf_missing_track.has_value());
+    assert(wf_missing_track.error().code == PlaybackErrorCode::TargetNotFound);
+    assert(wf_missing_track.error().message == "Track not found: no-such-track");
+
+    auto wf_no_audio = ctx.service->get_waveform(PlaybackTarget::from_track(empty_audio_track.id));
+    assert(!wf_no_audio.has_value());
+    assert(wf_no_audio.error().code == PlaybackErrorCode::NoPlayableAsset);
+    assert(wf_no_audio.error().message == "Track has no associated audio");
+
+    auto wf_dangling = ctx.service->get_waveform(PlaybackTarget::from_track(dangling_track.id));
+    assert(!wf_dangling.has_value());
+    assert(wf_dangling.error().code == PlaybackErrorCode::TargetNotFound);
+    assert(wf_dangling.error().message == "Audio not found for track: missing-pcm-hash");
+
+    auto wf_missing_audio = ctx.service->get_waveform(PlaybackTarget::from_audio("no-such-audio"));
+    assert(!wf_missing_audio.has_value());
+    assert(wf_missing_audio.error().code == PlaybackErrorCode::TargetNotFound);
+    assert(wf_missing_audio.error().message == "Audio not found: no-such-audio");
+
+    // Corrupt audio data maps to WaveformError.
+    auto wf_corrupt = ctx.service->get_waveform(PlaybackTarget::from_audio(corrupt_pcm));
+    assert(!wf_corrupt.has_value());
+    assert(wf_corrupt.error().code == PlaybackErrorCode::WaveformError);
+    assert(wf_corrupt.error().message.rfind("Failed to compute waveform: ", 0) == 0);
+}
+
 int main(int argc, char *argv[]) {
     std::string temp_dir;
     bool created_temp = false;
@@ -595,6 +824,8 @@ int main(int argc, char *argv[]) {
         test_transport_controls(temp_dir);
         test_seamless_promotion_and_preload_reset(temp_dir);
         test_repeat_one_gapless_preload(temp_dir);
+        test_resume_device_unavailable(temp_dir);
+        test_get_waveform(temp_dir);
     } catch (const std::exception &e) {
         std::cerr << "Exception in PlaybackService tests: " << e.what() << std::endl;
         if (created_temp) {

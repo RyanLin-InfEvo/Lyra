@@ -145,9 +145,7 @@ void Router::init_handlers() {
     register_work_handlers(m_handlers, *m_work_repo);
     register_playlist_handlers(m_handlers, *m_playlist_repo);
     register_image_handlers(m_handlers, *m_cover_art_service, *m_image_service);
-    register_playback_handlers(m_handlers, *m_playback_service, *m_audio_engine,
-                               *m_track_repo, *m_audio_repo,
-                               m_configuration_service.get(), m_storage_root);
+    register_playback_handlers(m_handlers, *m_playback_service, *m_configuration_service);
     register_system_handlers(m_handlers, *m_configuration_service);
     register_tag_handlers(m_handlers, *m_tag_repo);
     register_source_data_handlers(m_handlers, *m_source_data_repo);
