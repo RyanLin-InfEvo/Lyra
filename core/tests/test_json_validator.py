@@ -13,19 +13,19 @@ class TestJsonValidator(BaseLyraTestCase):
 
     def test_missing_required_field(self):
         """Test missing required field: Should return 400 with MissingParameter"""
-        # ArtistController::create requires 'name'
+        # CreateArtist handler requires 'name'
         res = self.dispatch("CreateArtist", {})
         self.assertValidationError(res, expected_type="MissingParameter", expected_message_content="Missing required field")
 
     def test_type_mismatch_string(self):
         """Test type mismatch for String field"""
-        # ArtistController::create requires 'name' (String)
+        # CreateArtist handler requires 'name' (String)
         res = self.dispatch("CreateArtist", {"name": 1234})
         self.assertValidationError(res, expected_type="InvalidValue", expected_message_content="is not a expected type")
 
     def test_type_mismatch_number(self):
         """Test type mismatch for Number field"""
-        # TrackController::create optional 'duration' (Number)
+        # CreateTrack handler optional 'duration' (Number)
         res = self.dispatch("CreateTrack", {
             "pcm_hash": "hash_123",
             "title": "Title",
@@ -35,13 +35,13 @@ class TestJsonValidator(BaseLyraTestCase):
 
     def test_string_format_uuid(self):
         """Test invalid UUID format"""
-        # ArtistController::get requires 'id' (StringFormat::UUID)
+        # GetArtist handler requires 'id' (StringFormat::UUID)
         res = self.dispatch("GetArtist", {"id": "invalid-uuid-format"})
         self.assertValidationError(res, expected_type="InvalidValue", expected_message_content="not a vaild UUID")
 
     def test_string_empty(self):
         """Test empty string validation"""
-        # TrackController::create requires 'pcm_hash' not to be empty
+        # CreateTrack handler requires 'pcm_hash' not to be empty
         res = self.dispatch("CreateTrack", {
             "pcm_hash": "",
             "title": "Title" # title is optional but we test required string

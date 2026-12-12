@@ -1,0 +1,518 @@
+// SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#include "track_handlers.h"
+
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "../models/relation_types.h"
+#include "../models/track.h"
+#include "../services/ingestion_service.h"
+#include "../services/repositories/i_track_repository.h"
+#include "../utils/json_helper.h"
+#include "../utils/json_validator.h"
+#include "../utils/make_error.h"
+#include "../utils/uuid_generator.h"
+#include "handler_helpers.h"
+
+namespace lyra {
+namespace {
+
+using Type = JsonFieldType;
+
+template <typename T>
+void populate_track_fields(T &dst, const json &params) {
+    JsonHelper::assign_if_present(dst.pcm_hash, params, "pcm_hash");
+    JsonHelper::assign_if_present(dst.work_id, params, "work_id");
+    JsonHelper::assign_if_present(dst.title, params, "title");
+    JsonHelper::assign_if_present(dst.recording_year, params, "recording_year");
+    JsonHelper::assign_if_present(dst.recording_month, params, "recording_month");
+    JsonHelper::assign_if_present(dst.recording_day, params, "recording_day");
+    JsonHelper::assign_if_present(dst.recording_location, params, "recording_location");
+    JsonHelper::assign_if_present(dst.duration, params, "duration");
+    JsonHelper::assign_if_present(dst.isrc, params, "isrc");
+    JsonHelper::assign_if_present(dst.musicbrainz_id, params, "musicbrainz_id");
+    JsonHelper::assign_if_present(dst.ytm_id, params, "ytm_id");
+    JsonHelper::assign_if_present(dst.spotify_id, params, "spotify_id");
+}
+
+json handle_create_track(ITrackRepository &track_repo, const json &params) {
+    // TODO: Once audio file upload or decoding is implemented, calculate pcm_hash
+    // on the server side from the audio payload to prevent client-side manipulation/attacks.
+    if (auto err = JsonValidator::validate(params, {{"pcm_hash", Type::String, true, StringFormat::SingleLineText},
+                                                    {"title", Type::String, false, StringFormat::SingleLineText},
+                                                    {"work_id", Type::String, false, StringFormat::UUID},
+                                                    {"recording_year", Type::Year, false},
+                                                    {"recording_month", Type::Month, false},
+                                                    {"recording_day", Type::Day, false},
+                                                    {"recording_location", Type::String, false, StringFormat::SingleLineText},
+                                                    {.key = "duration", .expected_type = Type::Integer, .is_required = false, .min_int = 0, .max_int = handlers::kUint32Max},
+                                                    {"isrc", Type::String, false, StringFormat::SingleLineText},
+                                                    {"musicbrainz_id", Type::String, false, StringFormat::SingleLineText},
+                                                    {"ytm_id", Type::String, false, StringFormat::SingleLineText},
+                                                    {"spotify_id", Type::String, false, StringFormat::SingleLineText}});
+        err) return *err;
+
+    Track track;
+    populate_track_fields(track, params);
+    track.id = UuidGenerator::generate_v4();
+    auto res = track_repo.insert(track);
+    if (res) {
+        json response;
+        response["code"] = 201;
+        response["data"]["id"] = track.id;
+        response["data"]["pcm_hash"] = track.pcm_hash;
+        response["data"]["title"] = track.title;
+        response["message"] = "Create Track success.";
+        return response;
+    }
+    if (res.error().find("Work not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
+json handle_get_track(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(params,
+                                           {{"id", Type::String, true, StringFormat::UUID}});
+        err) return *err;
+
+    auto res = track_repo.get(params["id"].get<std::string>());
+    if (res) {
+        return ApiResponse::success(res.value());
+    }
+    return ApiResponse::error({ErrorType::TrackNotFound, res.error()});
+}
+
+json handle_update_track(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"id", Type::String, true, StringFormat::UUID},
+                                                    {"pcm_hash", Type::String, false, StringFormat::SingleLineText},
+                                                    {"title", Type::String, false, StringFormat::SingleLineText},
+                                                    {"work_id", Type::String, false, StringFormat::UUID},
+                                                    {"recording_year", Type::Year, false},
+                                                    {"recording_month", Type::Month, false},
+                                                    {"recording_day", Type::Day, false},
+                                                    {"recording_location", Type::String, false, StringFormat::SingleLineText},
+                                                    {.key = "duration", .expected_type = Type::Integer, .is_required = false, .min_int = 0, .max_int = handlers::kUint32Max},
+                                                    {"isrc", Type::String, false, StringFormat::SingleLineText},
+                                                    {"musicbrainz_id", Type::String, false, StringFormat::SingleLineText},
+                                                    {"ytm_id", Type::String, false, StringFormat::SingleLineText},
+                                                    {"spotify_id", Type::String, false, StringFormat::SingleLineText}});
+        err) return *err;
+
+    TrackUpdate update_data;
+    update_data.id = params["id"].get<std::string>();
+    populate_track_fields(update_data, params);
+    if (params.contains("work_id") && params["work_id"].is_null()) {
+        update_data.clear_work_id = true;
+    }
+    if (!update_data.has_updates()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "No fields provided to update."});
+    }
+
+    auto res = track_repo.update(update_data);
+    if (res) {
+        json response = ApiResponse::success({{"id", update_data.id}});
+        response["message"] = "Update Track success.";
+        return response;
+    }
+    if (res.error().find("Work not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
+json handle_list_tracks(ITrackRepository &track_repo, const json &params) {
+    auto parse_res = handlers::parse_pagination(params);
+    if (!parse_res) {
+        return parse_res.error();
+    }
+    const auto &p = parse_res.value();
+    auto res = track_repo.list(p.offset, p.limit, p.search);
+    if (res) {
+        return ApiResponse::success(res.value());
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
+json handle_get_tracks_by_title(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(params,
+                                           {{"title", Type::String, true, StringFormat::SingleLineText}});
+        err) return *err;
+
+    auto res = track_repo.get_by_title(params["title"].get<std::string>());
+    if (res) return ApiResponse::success(res.value());
+
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
+/**
+ * @brief Handles 'ProbeTrackMetadata' to inspect embedded audio tags, acoustic specs, CAS dedup status,
+ *        and optional cover thumbnail without mutating the database or CAS storage.
+ */
+json handle_probe_track_metadata(IngestionService &ingestion_service, const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"source_path", Type::String, true, StringFormat::SingleLineText},
+                     {"include_cover_thumbnail", Type::Boolean, false},
+                     {.key = "cover_thumbnail_max_dim",
+                      .expected_type = Type::Integer,
+                      .is_required = false,
+                      .min_int = 32,
+                      .max_int = 512}});
+        err) {
+        return *err;
+    }
+
+    if (params.contains("include_cover_thumbnail") && params["include_cover_thumbnail"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'include_cover_thumbnail' must be a boolean, not null."});
+    }
+    if (params.contains("cover_thumbnail_max_dim") && params["cover_thumbnail_max_dim"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'cover_thumbnail_max_dim' must be an integer, not null."});
+    }
+
+    TrackProbeRequest req;
+    req.source_path = params["source_path"].get<std::string>();
+    req.include_cover_thumbnail = JsonHelper::get_safe<bool>(params, "include_cover_thumbnail", false);
+    req.cover_thumbnail_max_dim = JsonHelper::get_safe<int>(params, "cover_thumbnail_max_dim", 128);
+
+    auto res = ingestion_service.probe_track_metadata(req);
+    if (!res) {
+        return ApiResponse::error(res.error());
+    }
+
+    const auto &val = res.value();
+    json response_data;
+    response_data["source_path"] = val.source_path;
+    response_data["file_name"] = val.file_name;
+    response_data["fallback_title"] = val.fallback_title;
+    response_data["file_size"] = val.file_size;
+    response_data["file_hash"] = val.file_hash;
+    response_data["already_in_cas"] = val.already_in_cas;
+
+    response_data["duration"] = val.duration;
+    response_data["sample_rate"] = val.sample_rate;
+    response_data["channels"] = val.channels;
+    response_data["format"] = val.format;
+
+    response_data["title"] = val.title.has_value() ? json(*val.title) : json(nullptr);
+    response_data["artist"] = val.artist.has_value() ? json(*val.artist) : json(nullptr);
+    response_data["album"] = val.album.has_value() ? json(*val.album) : json(nullptr);
+    response_data["date"] = val.date.has_value() ? json(*val.date) : json(nullptr);
+    response_data["recording_year"] = val.recording_year.has_value() ? json(*val.recording_year) : json(nullptr);
+    response_data["recording_month"] = val.recording_month.has_value() ? json(*val.recording_month) : json(nullptr);
+    response_data["recording_day"] = val.recording_day.has_value() ? json(*val.recording_day) : json(nullptr);
+    response_data["track_number"] = val.track_number.has_value() ? json(*val.track_number) : json(nullptr);
+    response_data["parsed_track_position"] =
+        val.parsed_track_position.has_value() ? json(*val.parsed_track_position) : json(nullptr);
+
+    response_data["has_cover_art"] = val.has_cover_art;
+    response_data["cover_width"] = val.cover_width.has_value() ? json(*val.cover_width) : json(nullptr);
+    response_data["cover_height"] = val.cover_height.has_value() ? json(*val.cover_height) : json(nullptr);
+    response_data["cover_codec"] = val.cover_codec.has_value() ? json(*val.cover_codec) : json(nullptr);
+    response_data["cover_thumbnail_base64"] =
+        val.cover_thumbnail_base64.has_value() ? json(*val.cover_thumbnail_base64) : json(nullptr);
+    response_data["cover_thumbnail_mime"] =
+        val.cover_thumbnail_mime.has_value() ? json(*val.cover_thumbnail_mime) : json(nullptr);
+
+    json lyrics_json = json::array();
+    for (const auto &lyr : val.embedded_lyrics) {
+        lyrics_json.push_back({
+            {"language", lyr.language},
+            {"format", lyr.format},
+            {"line_count", lyr.line_count},
+            {"preview", lyr.preview},
+        });
+    }
+    response_data["embedded_lyrics"] = std::move(lyrics_json);
+
+    return ApiResponse::success(response_data);
+}
+
+/**
+ * @brief Handles 'ImportTrack' to ingest an audio file into CAS and create Track/Artist/Album metadata.
+ *
+ * UI Usage Notes:
+ * - Pre-import toggles: Pass optional boolean flags (`import_embedded_title`, `import_embedded_artist`,
+ *   `import_embedded_album`, `import_embedded_date`, `import_embedded_cover`, `import_embedded_lyrics`,
+ *   all defaulting to `true`) to match the UI preview table checkboxes for which embedded tags to import.
+ * - Sibling `.lrc` sidecar files on disk are intentionally NOT scanned by Core; UI should handle sidecar
+ *   discovery/encoding conversion and call `text.save` after user confirmation.
+ * - Post-import undo: `data.imported_texts` lists every `Text` metadata record auto-attached during import
+ *   (may be empty). UI can display a toast/banner and let the user remove any unwanted item via `text.unlink`.
+ */
+json handle_import_track(IngestionService &ingestion_service, const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"source_path", Type::String, true, StringFormat::SingleLineText},
+                     {.key = "source_type", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::SingleLineText, .allow_empty = true},
+                     {.key = "note", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::MultilineText, .allow_empty = true},
+                     {"import_embedded_title", Type::Boolean, false},
+                     {"import_embedded_artist", Type::Boolean, false},
+                     {"import_embedded_album", Type::Boolean, false},
+                     {"import_embedded_date", Type::Boolean, false},
+                     {"import_embedded_cover", Type::Boolean, false},
+                     {"import_embedded_lyrics", Type::Boolean, false}});
+        err) return *err;
+
+    static constexpr const char *kImportBoolKeys[] = {
+        "import_embedded_title",
+        "import_embedded_artist",
+        "import_embedded_album",
+        "import_embedded_date",
+        "import_embedded_cover",
+        "import_embedded_lyrics",
+    };
+    for (const char *key : kImportBoolKeys) {
+        if (params.contains(key) && params[key].is_null()) {
+            return ApiResponse::error(
+                {ErrorType::InvalidValue, std::string("Value of key '") + key + "' must be a boolean, not null."});
+        }
+    }
+
+    TrackImportRequest req;
+    req.source_path = params["source_path"].get<std::string>();
+    req.source_type = JsonHelper::get_safe<std::string>(params, "source_type", "");
+    req.note = JsonHelper::get_safe<std::string>(params, "note", "");
+    req.import_embedded_title = JsonHelper::get_safe<bool>(params, "import_embedded_title", true);
+    req.import_embedded_artist = JsonHelper::get_safe<bool>(params, "import_embedded_artist", true);
+    req.import_embedded_album = JsonHelper::get_safe<bool>(params, "import_embedded_album", true);
+    req.import_embedded_date = JsonHelper::get_safe<bool>(params, "import_embedded_date", true);
+    req.import_embedded_cover = JsonHelper::get_safe<bool>(params, "import_embedded_cover", true);
+    req.import_embedded_lyrics = JsonHelper::get_safe<bool>(params, "import_embedded_lyrics", true);
+
+    auto res = ingestion_service.import_track(req);
+    if (!res) return ApiResponse::error({ErrorType::InvalidValue, res.error()});
+
+    const auto &val = res.value();
+    json response_data;
+    response_data["track_id"] = val.track_id;
+    response_data["pcm_hash"] = val.pcm_hash;
+    response_data["title"] = val.title;
+    if (val.artist_id.has_value()) response_data["artist_id"] = *val.artist_id;
+    if (val.album_id.has_value()) response_data["album_id"] = *val.album_id;
+    if (val.cover_image_hash.has_value()) response_data["cover_image_hash"] = *val.cover_image_hash;
+
+    json imported_texts_json = json::array();
+    for (const auto &t : val.imported_texts) {
+        imported_texts_json.push_back(t);
+    }
+    response_data["imported_texts"] = std::move(imported_texts_json);
+
+    return ApiResponse::success(response_data);
+}
+
+json handle_add_track_artist(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
+                                                    {"artist_id", Type::String, true, StringFormat::UUID},
+                                                    {"role", Type::String, true, StringFormat::SingleLineText},
+                                                    {.key = "position", .expected_type = Type::Integer, .is_required = false, .min_int = handlers::kIntMin, .max_int = handlers::kIntMax}});
+        err) return *err;
+
+    std::string role_str = params["role"].get<std::string>();
+    auto role_opt = ArtistRoleMapper::from_string(role_str);
+    if (!role_opt) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Invalid artist role: " + role_str});
+    }
+
+    TrackArtistParams track_artist;
+    track_artist.track_id = params["track_id"].get<std::string>();
+    track_artist.artist_id = params["artist_id"].get<std::string>();
+    track_artist.role = *role_opt;
+    track_artist.position = JsonHelper::get_optional<int>(params, "position");
+    auto res = track_repo.add_artist(track_artist);
+    if (res) {
+        json response;
+        response["code"] = 201;
+        response["data"]["track_id"] = track_artist.track_id;
+        response["data"]["artist_id"] = track_artist.artist_id;
+        if (track_artist.role)
+            response["data"]["role"] = *track_artist.role;
+        if (track_artist.position)
+            response["data"]["position"] = *track_artist.position;
+        response["message"] = "Add Track_Artist success.";
+        return response;
+    }
+    std::string err_msg = res.error();
+    if (err_msg.find("Track not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TrackNotFound, err_msg});
+    } else if (err_msg.find("Artist not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::ArtistNotFound, err_msg});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+json handle_remove_track_artist(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
+                                                    {"artist_id", Type::String, true, StringFormat::UUID}});
+        err) return *err;
+
+    const std::string track_id = params["track_id"].get<std::string>();
+    const std::string artist_id = params["artist_id"].get<std::string>();
+    auto res = track_repo.remove_artist(track_id, artist_id);
+    if (res) {
+        json response;
+        response["code"] = 200;
+        response["message"] = "Remove Track_Artist success.";
+        return response;
+    }
+    std::string err_msg = res.error();
+    if (err_msg.find("Relation not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::RelationNotFound, "Relation between Track and Artist not found."});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+json handle_update_track_artist(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
+                                                    {"artist_id", Type::String, true, StringFormat::UUID},
+                                                    {"role", Type::String, false, StringFormat::SingleLineText},
+                                                    {.key = "position", .expected_type = Type::Integer, .is_required = false, .min_int = handlers::kIntMin, .max_int = handlers::kIntMax}});
+        err) return *err;
+
+    std::optional<ArtistRole> role_opt;
+    if (auto role_str = JsonHelper::get_optional<std::string>(params, "role")) {
+        role_opt = ArtistRoleMapper::from_string(*role_str);
+        if (!role_opt) {
+            return ApiResponse::error({ErrorType::InvalidValue, "Invalid artist role: " + *role_str});
+        }
+    }
+
+    auto pos_opt = JsonHelper::get_optional<int>(params, "position");
+    if (!role_opt.has_value() && !pos_opt.has_value()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "No fields provided to update."});
+    }
+
+    TrackArtistParams track_artist;
+    track_artist.track_id = params["track_id"].get<std::string>();
+    track_artist.artist_id = params["artist_id"].get<std::string>();
+    track_artist.role = role_opt;
+    track_artist.position = pos_opt;
+    auto res = track_repo.update_artist(track_artist);
+    if (res) {
+        json response;
+        response["code"] = 200;
+        response["data"]["track_id"] = track_artist.track_id;
+        response["data"]["artist_id"] = track_artist.artist_id;
+        if (track_artist.role)
+            response["data"]["role"] = *track_artist.role;
+        if (track_artist.position)
+            response["data"]["position"] = *track_artist.position;
+        response["message"] = "Update Track_Artist success.";
+        return response;
+    }
+    std::string err_msg = res.error();
+    if (err_msg.find("Relation not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::RelationNotFound, "Relation between Track and Artist not found."});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+json handle_add_track_album(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
+                                                    {"album_id", Type::String, true, StringFormat::UUID},
+                                                    {.key = "position", .expected_type = Type::Integer, .is_required = false, .min_int = handlers::kIntMin, .max_int = handlers::kIntMax}});
+        err) return *err;
+
+    TrackAlbumParams track_album;
+    track_album.track_id = params["track_id"].get<std::string>();
+    track_album.album_id = params["album_id"].get<std::string>();
+    track_album.position = JsonHelper::get_optional<int>(params, "position");
+    auto res = track_repo.add_album(track_album);
+    if (res) {
+        json response;
+        response["code"] = 201;
+        response["data"]["track_id"] = track_album.track_id;
+        response["data"]["album_id"] = track_album.album_id;
+        if (track_album.position)
+            response["data"]["position"] = *track_album.position;
+        response["message"] = "Add Track_Album success.";
+        return response;
+    }
+    std::string err_msg = res.error();
+    if (err_msg.find("Track not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TrackNotFound, err_msg});
+    } else if (err_msg.find("Album not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AlbumNotFound, err_msg});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+json handle_remove_track_album(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
+                                                    {"album_id", Type::String, false, StringFormat::UUID}});
+        err) return *err;
+    if (params.contains("album_id") && params["album_id"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Key 'album_id' cannot be null."});
+    }
+
+    const std::string track_id = params["track_id"].get<std::string>();
+    auto album_id_opt = JsonHelper::get_optional<std::string>(params, "album_id");
+    auto res = album_id_opt.has_value() ? track_repo.remove_album(track_id, *album_id_opt)
+                                        : track_repo.remove_all_albums(track_id);
+    if (res) {
+        json response;
+        response["code"] = 200;
+        response["message"] = "Remove Track_Album success.";
+        return response;
+    }
+    std::string err_msg = res.error();
+    if (err_msg.find("Track not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TrackNotFound, err_msg});
+    }
+    if (err_msg.find("Relation not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::RelationNotFound, "Relation between Track and Album not found."});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+json handle_update_track_album(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
+                                                    {"album_id", Type::String, true, StringFormat::UUID},
+                                                    {.key = "position", .expected_type = Type::Integer, .is_required = true, .min_int = handlers::kIntMin, .max_int = handlers::kIntMax}});
+        err) return *err;
+
+    TrackAlbumParams track_album;
+    track_album.track_id = params["track_id"].get<std::string>();
+    track_album.album_id = params["album_id"].get<std::string>();
+    track_album.position = params["position"].get<int>();
+    auto res = track_repo.update_album(track_album);
+    if (res) {
+        json response;
+        response["code"] = 200;
+        response["data"]["track_id"] = track_album.track_id;
+        response["data"]["album_id"] = track_album.album_id;
+        if (track_album.position)
+            response["data"]["position"] = *track_album.position;
+        response["message"] = "Update Track_Album success.";
+        return response;
+    }
+    std::string err_msg = res.error();
+    if (err_msg.find("Relation not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::RelationNotFound, "Relation between Track and Album not found."});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+} // namespace
+
+void register_track_handlers(CommandRegistry &registry,
+                             ITrackRepository &track_repo,
+                             IngestionService &ingestion_service) {
+    register_command(registry, "CreateTrack", [&track_repo](const json &p) { return handle_create_track(track_repo, p); });
+    register_command(registry, "UpdateTrack", [&track_repo](const json &p) { return handle_update_track(track_repo, p); });
+    register_command(registry, "GetTrack", [&track_repo](const json &p) { return handle_get_track(track_repo, p); });
+    register_command(registry, "ListTracks", [&track_repo](const json &p) { return handle_list_tracks(track_repo, p); });
+    register_command(registry, "GetTracksByTitle", [&track_repo](const json &p) { return handle_get_tracks_by_title(track_repo, p); });
+    register_command(registry, "ProbeTrackMetadata", [&ingestion_service](const json &p) { return handle_probe_track_metadata(ingestion_service, p); });
+    register_command(registry, "ImportTrack", [&ingestion_service](const json &p) { return handle_import_track(ingestion_service, p); });
+    register_command(registry, "AddTrackArtist", [&track_repo](const json &p) { return handle_add_track_artist(track_repo, p); });
+    register_command(registry, "RemoveTrackArtist", [&track_repo](const json &p) { return handle_remove_track_artist(track_repo, p); });
+    register_command(registry, "UpdateTrackArtist", [&track_repo](const json &p) { return handle_update_track_artist(track_repo, p); });
+    register_command(registry, "AddTrackAlbum", [&track_repo](const json &p) { return handle_add_track_album(track_repo, p); });
+    register_command(registry, "RemoveTrackAlbum", [&track_repo](const json &p) { return handle_remove_track_album(track_repo, p); });
+    register_command(registry, "UpdateTrackAlbum", [&track_repo](const json &p) { return handle_update_track_album(track_repo, p); });
+}
+
+} // namespace lyra

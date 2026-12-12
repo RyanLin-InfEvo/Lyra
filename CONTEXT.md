@@ -44,12 +44,12 @@ Lyra/
 │   │   └── lyra_c_api.h
 │   ├── src/                 # Backend implementations
 │   │   ├── cli/             # CLI entry point, command parser & interactive REPL
-│   │   ├── controllers/     # Controller layer (routes JSON inputs, executes use cases)
+│   │   ├── handlers/        # Domain JSON command handlers (validation, DTO mapping, route registration)
 │   │   ├── models/          # Plain-Old-Data (POD) domain structures
 │   │   ├── services/        # SQLite connection context & transaction manager
 │   │   │   └── repositories/# Repository layer (SQLite Data Access Objects)
 │   │   ├── utils/           # Utilities: JSON validation, SHA-256, UUIDs
-│   │   └── router.cpp       # JSON command dispatcher & central router
+│   │   └── router.cpp       # Composition root & central JSON command dispatcher
 │   └── tests/               # C++ unit tests & Python integration tests
 ├── ui/                      # Flutter Desktop & Mobile UI
 │   ├── lib/                 # Modular design system, themes, semantic tokens, views & FFI bridge
@@ -64,8 +64,8 @@ Lyra/
 ### Components Summary
 1.  **Flutter Presentation Layer (`ui/`):** Cross-platform desktop and mobile interface built with a modular design system (facade contracts, semantic design tokens, dark/light themes, and Apple HIG alignment) communicating with the core engine via Dart FFI.
 2.  **FFI C Boundary ([lyra_c_api.h](file:///home/ryan/Documents/Lyra/core/include/lyra_c_api.h)):** Exposes stable `extern "C"` functions. Inputs/outputs are exchanged as raw JSON strings to minimize ABI mismatches and memory leak risks across languages (C++ to Python/Rust/Flutter).
-3.  **Central Dispatcher ([router.cpp](file:///home/ryan/Documents/Lyra/core/src/router.cpp)):** Dispatches all FFI requests to corresponding Controller methods based on the JSON `action` field.
-4.  **Controllers (`core/src/controllers/`):** Translate JSON payloads, handle business flow, validate inputs using `json_validator`, and communicate with Repositories.
+3.  **Central Dispatcher ([router.cpp](file:///home/ryan/Documents/Lyra/core/src/router.cpp)):** Wires repositories, services, and domain handlers, and dispatches FFI requests based on the JSON `command` field.
+4.  **Handlers (`core/src/handlers/`):** Validate JSON payloads using `JsonValidator`, map DTOs and lightweight creation rules (such as UUIDv4 generation), and delegate to Services or Repositories.
 5.  **Repositories (`core/src/services/repositories/`):** SQLite database access logic (DAOs) using the `SQLiteCpp` library wrapper.
 6.  **Database Context (`core/src/services/database_context.cpp`):** Manages connection lifetime, WAL mode, and thread-local nested transactions.
 
@@ -93,7 +93,7 @@ To call the backend, external layers (like the CLI or UI) invoke:
 ```cpp
 const char* lyra_execute_command(const char* json_request);
 ```
-*   **Format:** The input is a JSON string of format `{"action": "ActionName", "params": {...}}`.
+*   **Format:** The input is a JSON string of format `{"command": "CommandName", "params": {...}}`.
 *   **Response:** Returns a heap-allocated JSON string response.
 *   **Memory Management:** The caller must free returned strings by calling `lyra_free_string(const char* str)` to prevent memory leaks.
 
@@ -117,5 +117,5 @@ The core CLI (`lyra-cli`) supports two interfaces:
 ## 📖 5. Design Documentation & Reference
 
 *   **[Lyra_Design_Document.md](file:///home/ryan/Documents/Lyra/docs/00_overview/Lyra_Design_Document.md)**: The original, comprehensive, and highly detailed design draft. It contains detailed philosophy discussions, early implementation ideas, and complete background details of the Lyra asset management model. Agents should refer to this file when looking for deep context on original design intents.
-*   **[core_api_reference.md](file:///home/ryan/Documents/Lyra/docs/api/core_api_reference.md)**: The authoritative reference for Core FFI JSON actions, request parameters, response payloads, and semantic error codes.
+*   **[core_api_reference.md](file:///home/ryan/Documents/Lyra/docs/api/core_api_reference.md)**: The authoritative reference for Core FFI JSON commands, request parameters, response payloads, and semantic error codes.
 *   **[Lyra_Design_Document_AI.md](file:///home/ryan/Documents/Lyra/docs/archive/drafts/Lyra_Design_Document_AI.md)**: A condensed, AI-oriented summary of core design decisions and database columns.

@@ -63,16 +63,23 @@ set(CPP
     src/utils/audio_helper.cpp
     src/utils/storage_helper.cpp
     src/models/relation_types.cpp
-    src/controllers/album_controller.cpp
-    src/controllers/artist_controller.cpp
-    src/controllers/asset_controller.cpp
-    src/controllers/audio_controller.cpp
-    src/controllers/image_controller.cpp
-    src/controllers/track_controller.cpp
-    src/controllers/work_controller.cpp
-    src/controllers/playlist_controller.cpp
-    src/controllers/source_data_controller.cpp
-    src/controllers/tag_controller.cpp
+    src/handlers/album_handlers.cpp
+    src/handlers/artist_handlers.cpp
+    src/handlers/asset_handlers.cpp
+    src/handlers/audio_handlers.cpp
+    src/handlers/cas_handlers.cpp
+    src/handlers/db_handlers.cpp
+    src/handlers/handler_helpers.cpp
+    src/handlers/image_handlers.cpp
+    src/handlers/playback_error_mapper.cpp
+    src/handlers/playback_handlers.cpp
+    src/handlers/playlist_handlers.cpp
+    src/handlers/source_data_handlers.cpp
+    src/handlers/system_handlers.cpp
+    src/handlers/tag_handlers.cpp
+    src/handlers/text_handlers.cpp
+    src/handlers/track_handlers.cpp
+    src/handlers/work_handlers.cpp
     src/services/audio_sinks/null_audio_sink.cpp
     src/services/audio_sinks/local_audio_sink.cpp
     src/services/audio_decoder.cpp
@@ -213,6 +220,10 @@ if(BUILD_TESTING)
     add_executable(tag_repository_test tests/tag_repository_test.cpp)
     target_link_libraries(tag_repository_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt SQLiteCpp)
     target_include_directories(tag_repository_test PRIVATE include src)
+
+    add_executable(command_registry_test tests/command_registry_test.cpp)
+    target_link_libraries(command_registry_test PRIVATE nlohmann_json::nlohmann_json)
+    target_include_directories(command_registry_test PRIVATE include src)
 
     add_executable(source_data_repository_test tests/source_data_repository_test.cpp)
     target_link_libraries(source_data_repository_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt SQLiteCpp)
