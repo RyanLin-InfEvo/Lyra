@@ -6,5 +6,12 @@
 # Root build wrapper script for Lyra
 # Ensures compilation is always executed inside the Nix environment
 
+set -euo pipefail
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-nix-shell "${SCRIPT_DIR}/core/shell.nix" --run "cd '${SCRIPT_DIR}/core' && ./build.sh"
+printf -v CORE_DIR_Q '%q' "${SCRIPT_DIR}/core"
+ARGS=""
+if [ "$#" -gt 0 ]; then
+    printf -v ARGS ' %q' "$@"
+fi
+nix-shell "${SCRIPT_DIR}/core/shell.nix" --run "cd ${CORE_DIR_Q} && ./build.sh${ARGS}"

@@ -14,9 +14,31 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(BUILD_TESTING "Build the testing suite" ON)
 option(ENABLE_ASAN "Enable AddressSanitizer and LeakSanitizer" OFF)
+option(ENABLE_PCH "Enable precompiled headers for faster builds" ON)
+option(ENABLE_FAST_LINKER "Use mold or lld linker if available" ON)
 if(ENABLE_ASAN)
     add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address)
+endif()
+
+if(ENABLE_FAST_LINKER AND UNIX AND NOT APPLE AND NOT CMAKE_LINKER_TYPE)
+    find_program(MOLD_EXECUTABLE mold)
+    find_program(LLD_EXECUTABLE ld.lld)
+    if(MOLD_EXECUTABLE)
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.29")
+            set(CMAKE_LINKER_TYPE MOLD)
+        else()
+            add_link_options("-fuse-ld=mold")
+        endif()
+        message(STATUS "Using fast linker: mold (${MOLD_EXECUTABLE})")
+    elseif(LLD_EXECUTABLE)
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.29")
+            set(CMAKE_LINKER_TYPE LLD)
+        else()
+            add_link_options("-fuse-ld=lld")
+        endif()
+        message(STATUS "Using fast linker: lld (${LLD_EXECUTABLE})")
+    endif()
 endif()
 
 # load FetchContent module
@@ -100,6 +122,28 @@ add_library(lyra_core SHARED ${CPP})
 
 # .h files in include/ and src/ directory
 target_include_directories(lyra_core PUBLIC include src)
+
+if(ENABLE_PCH)
+    target_precompile_headers(lyra_core PRIVATE
+        <algorithm>
+        <cstdint>
+        <filesystem>
+        <memory>
+        <optional>
+        <string>
+        <string_view>
+        <utility>
+        <vector>
+        <fmt/core.h>
+        <nlohmann/json.hpp>
+        <SQLiteCpp/SQLiteCpp.h>
+        <tl/expected.hpp>
+    )
+    # Required for ccache to cache GCC precompiled header consumers
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(lyra_core PRIVATE -fpch-preprocess)
+    endif()
+endif()
 
 # link vcpkg packages with our code
 target_link_libraries(lyra_core PRIVATE 

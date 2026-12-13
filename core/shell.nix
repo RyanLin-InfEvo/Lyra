@@ -4,7 +4,11 @@ pkgs.mkShell rec {
   nativeBuildInputs = with pkgs; [
     cmake
     gnumake
+    ninja
+    ccache
     pkg-config
+  ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+    mold
   ];
 
   buildInputs = with pkgs; [
