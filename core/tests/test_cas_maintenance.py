@@ -253,6 +253,7 @@ class TestCasMaintenanceApi(BaseLyraTestCase):
         self.assertEqual(dd["deleted_count"], 2)
         self.assertEqual(dd["freed_bytes"], orphan_wav_size + len(disk_orphan_bytes))
         self.assertEqual(len(dd["orphans"]), 2)
+        self.assertEqual(dd["failed_files"], [])
 
         by_hash = {o["file_hash"]: o for o in dd["orphans"]}
         self.assertIn(orphan_wav_hash, by_hash)
@@ -282,6 +283,7 @@ class TestCasMaintenanceApi(BaseLyraTestCase):
         self.assertResponseCode(empty_sel, 200)
         self.assertEqual(empty_sel["data"]["deleted_count"], 0)
         self.assertEqual(empty_sel["data"]["freed_bytes"], 0)
+        self.assertEqual(empty_sel["data"]["failed_files"], [])
         self.assertTrue(os.path.exists(orphan_wav_path))
         self.assertTrue(os.path.exists(disk_orphan_path))
 
@@ -300,6 +302,7 @@ class TestCasMaintenanceApi(BaseLyraTestCase):
         self.assertFalse(pruned["data"]["dry_run"])
         self.assertEqual(pruned["data"]["deleted_count"], 2)
         self.assertEqual(pruned["data"]["freed_bytes"], orphan_wav_size + len(disk_orphan_bytes))
+        self.assertEqual(pruned["data"]["failed_files"], [])
         self.assertFalse(os.path.exists(orphan_wav_path))
         self.assertFalse(os.path.exists(disk_orphan_path))
 
@@ -313,6 +316,77 @@ class TestCasMaintenanceApi(BaseLyraTestCase):
         missing_orphan_res = self.dispatch("GetAsset", {"file_hash": orphan_wav_hash})
         self.assertResponseCode(missing_orphan_res, 404)
         self.assertEqual(missing_orphan_res["error"]["type"], "AssetNotFound")
+
+    def test_cas_prune_orphans_reports_failed_files_and_preserves_db_orphan(self):
+        if os.name != "posix" or os.geteuid() == 0:
+            self.skipTest("Requires non-root POSIX permissions enforcement")
+
+        db_payload = b"ffi-readonly-db-orphan-payload"
+        db_hash = hashlib.sha256(db_payload).hexdigest()
+        db_orphan_path = _cas_path(self.test_db_dir, db_hash, ".txt")
+        os.makedirs(os.path.dirname(db_orphan_path), exist_ok=True)
+        with open(db_orphan_path, "wb") as f:
+            f.write(db_payload)
+
+        self.execute_raw_sqls([
+            (
+                "INSERT INTO Asset (file_hash, mime_type, asset_type, file_size) VALUES (?, 'text/plain', 'text', ?)",
+                (db_hash, len(db_payload)),
+            ),
+            (
+                "INSERT INTO Source_Data (id, file_hash, source_type, original_path) VALUES ('ffi-sd-ro', ?, 'file', '/notes/ro.txt')",
+                (db_hash,),
+            ),
+        ])
+
+        disk_payload = b"ffi-readonly-disk-orphan-payload"
+        disk_hash = hashlib.sha256(disk_payload).hexdigest()
+        disk_orphan_path = _cas_path(self.test_db_dir, disk_hash, ".txt")
+        os.makedirs(os.path.dirname(disk_orphan_path), exist_ok=True)
+        with open(disk_orphan_path, "wb") as f:
+            f.write(disk_payload)
+
+        db_shard = os.path.dirname(db_orphan_path)
+        disk_shard = os.path.dirname(disk_orphan_path)
+        os.chmod(db_shard, 0o555)
+        os.chmod(disk_shard, 0o555)
+        try:
+            res = self.dispatch("cas.prune_orphans", {"dry_run": False})
+        finally:
+            os.chmod(db_shard, 0o755)
+            os.chmod(disk_shard, 0o755)
+
+        self.assertResponseCode(res, 200)
+        data = res["data"]
+        self.assertEqual(data["deleted_count"], 0)
+        self.assertEqual(data["freed_bytes"], 0)
+        self.assertEqual(data["orphans"], [])
+        self.assertEqual(len(data["failed_files"]), 2)
+        failed_by_hash = {f["file_hash"]: f for f in data["failed_files"]}
+        self.assertEqual(failed_by_hash[db_hash]["source"], "db_orphan")
+        self.assertEqual(failed_by_hash[db_hash]["path"], db_orphan_path)
+        self.assertEqual(failed_by_hash[db_hash]["stage"], "stage_rename")
+        self.assertTrue(len(failed_by_hash[db_hash]["reason"]) > 0)
+        self.assertEqual(failed_by_hash[disk_hash]["source"], "disk_untracked")
+        self.assertEqual(failed_by_hash[disk_hash]["path"], disk_orphan_path)
+        self.assertEqual(failed_by_hash[disk_hash]["stage"], "stage_rename")
+        self.assertTrue(len(failed_by_hash[disk_hash]["reason"]) > 0)
+
+        self.assertResponseCode(self.dispatch("GetAsset", {"file_hash": db_hash}), 200)
+        self.assertTrue(os.path.exists(db_orphan_path))
+        self.assertTrue(os.path.exists(disk_orphan_path))
+
+        retry = self.dispatch("cas.prune_orphans", {"dry_run": False})
+        self.assertResponseCode(retry, 200)
+        self.assertEqual(retry["data"]["deleted_count"], 2)
+        self.assertEqual(retry["data"]["freed_bytes"], len(db_payload) + len(disk_payload))
+        self.assertEqual(retry["data"]["failed_files"], [])
+        retried_by_hash = {o["file_hash"]: o for o in retry["data"]["orphans"]}
+        self.assertEqual(retried_by_hash[db_hash]["source"], "db_orphan")
+        self.assertEqual(len(retried_by_hash[db_hash]["source_data"]), 1)
+        self.assertEqual(retried_by_hash[disk_hash]["source"], "disk_untracked")
+        self.assertFalse(os.path.exists(db_orphan_path))
+        self.assertFalse(os.path.exists(disk_orphan_path))
 
     def test_cas_clear_waveforms(self):
         track_id, pcm_hash, _ = self._import_referenced_track("wf_song.wav")

@@ -62,7 +62,7 @@ struct OrphanSourceDataInfo {
 
 struct OrphanItem {
     std::string file_hash;
-    std::string source; // "db_orphan" | "disk_untracked"
+    std::string source; // "db_orphan" | "disk_untracked" | "prune_staging"
     std::optional<std::string> path;
     bool file_exists = false;
     int64_t file_size = 0;
@@ -73,11 +73,20 @@ struct OrphanItem {
     json inspection = nullptr;
 };
 
+struct CasPruneFailedFile {
+    std::string file_hash;
+    std::string source; // "db_orphan" | "disk_untracked" | "prune_staging"
+    std::string path;
+    std::string stage; // "stage_rename" | "remove" | "cleanup_staging" | "restore_staging"
+    std::string reason;
+};
+
 struct CasPruneOrphansResult {
     bool dry_run = false;
     int64_t deleted_count = 0;
     int64_t freed_bytes = 0;
     std::vector<OrphanItem> orphans;
+    std::vector<CasPruneFailedFile> failed_files;
 };
 
 struct CasClearWaveformsResult {

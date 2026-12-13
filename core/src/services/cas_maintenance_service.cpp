@@ -10,6 +10,8 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
+#include <sqlite3.h>
 #include <system_error>
 #include <unordered_map>
 #include <unordered_set>
@@ -22,6 +24,25 @@
 #include "utils/sqlite_helper.h"
 #include "utils/storage_helper.h"
 #include "utils/utf8_helper.h"
+#include "utils/uuid_generator.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#endif
+#ifdef __APPLE__
+#include <cstdio>
+#endif
+#endif
 
 namespace lyra {
 
@@ -30,6 +51,9 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr size_t kTextPreviewMaxBytes = 512;
+constexpr std::string_view kPruneStagingPrefix = ".tmp_prune_";
+constexpr size_t kUuidStringLength = 36;
+constexpr int kMaxStagingNameAttempts = 4;
 
 std::string to_ascii_lower(std::string_view input) {
     std::string out;
@@ -50,6 +74,578 @@ bool is_valid_sha256_hex(std::string_view value) {
         }
     }
     return true;
+}
+
+bool is_uuid_shape(std::string_view value) {
+    if (value.size() != kUuidStringLength) {
+        return false;
+    }
+    for (size_t i = 0; i < kUuidStringLength; ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (value[i] != '-') {
+                return false;
+            }
+        } else if (!std::isxdigit(static_cast<unsigned char>(value[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_prune_staging_filename(std::string_view filename) {
+    if (filename.rfind(kPruneStagingPrefix, 0) != 0) {
+        return false;
+    }
+    const std::string_view rest = filename.substr(kPruneStagingPrefix.size());
+    if (rest.size() < kUuidStringLength || !is_uuid_shape(rest.substr(0, kUuidStringLength))) {
+        return false;
+    }
+    return rest.size() == kUuidStringLength ||
+           (rest[kUuidStringLength] == '_' && rest.size() > kUuidStringLength + 1);
+}
+
+std::optional<std::string> parse_prune_staging_original_filename(std::string_view staged_filename) {
+    if (!is_prune_staging_filename(staged_filename)) {
+        return std::nullopt;
+    }
+    const std::string_view rest = staged_filename.substr(kPruneStagingPrefix.size());
+    if (rest.size() <= kUuidStringLength + 1) {
+        return std::nullopt;
+    }
+    const std::string_view orig = rest.substr(kUuidStringLength + 1);
+    if (orig == "." || orig == ".." ||
+        orig.find('/') != std::string_view::npos ||
+        orig.find('\\') != std::string_view::npos ||
+        orig.find('\0') != std::string_view::npos) {
+        return std::nullopt;
+    }
+    return std::string(orig);
+}
+
+// Always preserves the full original filename so crash recovery can map the staging file
+// back to its exact canonical target; if the resulting filename exceeds the filesystem limit,
+// staging fails cleanly with ENAMETOOLONG and the DB savepoint rolls back untouched.
+fs::path make_prune_staging_path(const fs::path &original_path) {
+    const std::string token = UuidGenerator::generate_v4();
+    const std::string orig_name = original_path.filename().string();
+    std::string staged_name;
+    staged_name.reserve(kPruneStagingPrefix.size() + token.size() + 1 + orig_name.size());
+    staged_name.append(kPruneStagingPrefix);
+    staged_name.append(token);
+    staged_name.push_back('_');
+    staged_name.append(orig_name);
+    return original_path.parent_path() / staged_name;
+}
+
+std::string normalize_staging_registry_key(const fs::path &path) {
+    std::error_code ec;
+    const fs::path parent = path.parent_path();
+    if (!parent.empty()) {
+        const fs::path canonical_parent = fs::weakly_canonical(parent, ec);
+        if (!ec) {
+            return (canonical_parent / path.filename()).lexically_normal().string();
+        }
+    }
+    return path.lexically_normal().string();
+}
+
+std::pair<std::mutex &, std::unordered_set<std::string> &> active_prune_staging_registry() {
+    static std::mutex mu;
+    static std::unordered_set<std::string> paths;
+    return {mu, paths};
+}
+
+class ActiveStagedPathsGuard {
+  public:
+    ActiveStagedPathsGuard() = default;
+    ActiveStagedPathsGuard(const ActiveStagedPathsGuard &) = delete;
+    ActiveStagedPathsGuard &operator=(const ActiveStagedPathsGuard &) = delete;
+
+    ~ActiveStagedPathsGuard() {
+        if (m_owned.empty()) {
+            return;
+        }
+        auto [mu, registry] = active_prune_staging_registry();
+        std::lock_guard<std::mutex> lock(mu);
+        for (const auto &key : m_owned) {
+            registry.erase(key);
+        }
+    }
+
+    static bool is_tracked(const fs::path &path) {
+        const std::string key = normalize_staging_registry_key(path);
+        auto [mu, registry] = active_prune_staging_registry();
+        std::lock_guard<std::mutex> lock(mu);
+        return registry.count(key) > 0;
+    }
+
+    bool try_track(const fs::path &path) {
+        const std::string key = normalize_staging_registry_key(path);
+        auto [mu, registry] = active_prune_staging_registry();
+        std::lock_guard<std::mutex> lock(mu);
+        if (!registry.insert(key).second) {
+            return false;
+        }
+        try {
+            m_owned.push_back(key);
+        } catch (...) {
+            registry.erase(key);
+            throw;
+        }
+        return true;
+    }
+
+    void untrack(const fs::path &path) {
+        const std::string key = normalize_staging_registry_key(path);
+        auto [mu, registry] = active_prune_staging_registry();
+        std::lock_guard<std::mutex> lock(mu);
+        auto it = std::find(m_owned.begin(), m_owned.end(), key);
+        if (it == m_owned.end()) {
+            return;
+        }
+        m_owned.erase(it);
+        registry.erase(key);
+    }
+
+  private:
+    std::vector<std::string> m_owned;
+};
+
+struct StagedPruneFile {
+    std::string file_hash;
+    std::string source; // "db_orphan" | "disk_untracked" | "prune_staging"
+    fs::path original_path;
+    fs::path staged_path;
+    int64_t file_size = 0;
+    bool remove_failed = false;
+    std::optional<OrphanItem> staging_orphan_item;
+};
+
+enum class CanonicalPrefixStatus {
+    kVerifiedMatch,
+    kUnverifiedOnly,
+    kAbsent,
+    kError,
+};
+
+struct CanonicalPrefixResult {
+    CanonicalPrefixStatus status = CanonicalPrefixStatus::kAbsent;
+    std::string error;
+};
+
+// Scans a CAS shard without following symlinks and requires at least one matching regular file
+// whose SHA-256 digest matches exact_hash before treating the canonical slot as satisfied.
+CanonicalPrefixResult inspect_canonical_prefix(const fs::path &dir, const std::string &exact_hash) {
+    if (exact_hash.empty()) {
+        return {CanonicalPrefixStatus::kError, "Canonical hash prefix must not be empty."};
+    }
+    std::error_code dir_ec;
+    const fs::file_status dir_st = fs::symlink_status(dir, dir_ec);
+    if (dir_ec == std::errc::no_such_file_or_directory || (!dir_ec && dir_st.type() == fs::file_type::not_found)) {
+        return {CanonicalPrefixStatus::kAbsent, ""};
+    }
+    if (dir_ec) {
+        return {CanonicalPrefixStatus::kError,
+                "Failed to inspect shard directory '" + dir.string() + "': " + dir_ec.message()};
+    }
+    if (fs::is_symlink(dir_st) || !fs::is_directory(dir_st)) {
+        return {CanonicalPrefixStatus::kError,
+                "CAS shard path is a symlink or not a directory: " + dir.string()};
+    }
+
+    const std::string expected_lower = to_ascii_lower(exact_hash);
+    bool saw_stat_error = false;
+    std::string first_stat_error;
+    bool saw_unverified_regular = false;
+    std::string first_unverified_error;
+
+    std::error_code iter_ec;
+    fs::directory_iterator it(dir, iter_ec);
+    if (iter_ec) {
+        return {CanonicalPrefixStatus::kError,
+                "Failed to open shard directory '" + dir.string() + "': " + iter_ec.message()};
+    }
+    for (; !iter_ec && it != fs::directory_iterator(); it.increment(iter_ec)) {
+        const fs::path entry_path = it->path();
+        const std::string filename = entry_path.filename().string();
+        if (filename.rfind(exact_hash, 0) != 0 ||
+            (filename.size() != exact_hash.size() && filename[exact_hash.size()] != '.')) {
+            continue;
+        }
+        std::error_code st_ec;
+        const fs::file_status st = it->symlink_status(st_ec);
+        if (st_ec == std::errc::no_such_file_or_directory) {
+            continue;
+        }
+        if (st_ec) {
+            if (!saw_stat_error) {
+                saw_stat_error = true;
+                first_stat_error =
+                    "Failed to stat canonical candidate '" + entry_path.string() + "': " + st_ec.message();
+            }
+            continue;
+        }
+        if (fs::is_symlink(st) || !fs::is_regular_file(st)) {
+            continue;
+        }
+        const std::string actual_hash = utils::Sha256::hash_file(entry_path.string());
+        if (!actual_hash.empty() && to_ascii_lower(actual_hash) == expected_lower) {
+            return {CanonicalPrefixStatus::kVerifiedMatch, ""};
+        }
+        if (!saw_unverified_regular) {
+            saw_unverified_regular = true;
+            first_unverified_error =
+                actual_hash.empty()
+                    ? "Existing canonical file could not be hashed for SHA-256 verification; preserving staged copy."
+                    : "Existing canonical file failed SHA-256 verification; preserving staged copy.";
+        }
+    }
+    if (iter_ec) {
+        return {CanonicalPrefixStatus::kError,
+                "Failed to scan shard directory '" + dir.string() + "': " + iter_ec.message()};
+    }
+    if (saw_stat_error) {
+        return {CanonicalPrefixStatus::kError, first_stat_error};
+    }
+    if (saw_unverified_regular) {
+        return {CanonicalPrefixStatus::kUnverifiedOnly, first_unverified_error};
+    }
+    return {CanonicalPrefixStatus::kAbsent, ""};
+}
+
+enum class RestoreOutcome {
+    kRestored,
+    kRemovedDuplicate,
+    kAlreadyGone,
+    kFailed,
+};
+
+struct RestoreResult {
+    RestoreOutcome outcome = RestoreOutcome::kAlreadyGone;
+    std::string error;
+};
+
+RestoreResult remove_duplicate_staging_copy(const fs::path &staged_path) {
+    std::error_code rm_ec;
+    const bool removed = fs::remove(staged_path, rm_ec);
+    if (rm_ec) {
+        return {RestoreOutcome::kFailed,
+                "Target file already exists, but failed to remove staging copy: " + rm_ec.message()};
+    }
+    if (!removed) {
+        return {RestoreOutcome::kAlreadyGone, ""};
+    }
+    return {RestoreOutcome::kRemovedDuplicate, ""};
+}
+
+RestoreResult handle_existing_restore_destination(const fs::path &staged_path, const fs::path &original_path) {
+    std::error_code dst_ec;
+    const fs::file_status dst_st = fs::symlink_status(original_path, dst_ec);
+    if (dst_ec) {
+        return {RestoreOutcome::kFailed,
+                "Restore target already exists, but status check failed: " + dst_ec.message()};
+    }
+    if (fs::is_symlink(dst_st) || !fs::is_regular_file(dst_st)) {
+        return {RestoreOutcome::kFailed,
+                "Restore target is occupied by a symlink or non-regular file; preserving staged copy."};
+    }
+    const std::string staged_hash = utils::Sha256::hash_file(staged_path.string());
+    const std::string target_hash = utils::Sha256::hash_file(original_path.string());
+    if (staged_hash.empty() || target_hash.empty()) {
+        return {RestoreOutcome::kFailed,
+                "Restore target already exists, but SHA-256 verification failed; preserving staged copy."};
+    }
+    if (to_ascii_lower(staged_hash) != to_ascii_lower(target_hash)) {
+        return {RestoreOutcome::kFailed,
+                "Restore target already exists with different SHA-256 content; preserving staged copy."};
+    }
+    return remove_duplicate_staging_copy(staged_path);
+}
+
+// Restores a staged sibling file back to original_path without ever overwriting an existing entry
+// (including dangling symlinks) and without falling back to overwrite-existing file copy.
+RestoreResult restore_staged_file_no_overwrite(const fs::path &staged_path, const fs::path &original_path) {
+    std::error_code st_ec;
+    const fs::file_status st = fs::symlink_status(staged_path, st_ec);
+    if (st_ec == std::errc::no_such_file_or_directory || (!st_ec && !fs::exists(st))) {
+        return {RestoreOutcome::kAlreadyGone, ""};
+    }
+    if (st_ec) {
+        return {RestoreOutcome::kFailed, st_ec.message()};
+    }
+    if (fs::is_symlink(st) || !fs::is_regular_file(st)) {
+        return {RestoreOutcome::kFailed, "Staged prune entry is not a regular file."};
+    }
+
+    auto check_staged_vanished = [&]() -> bool {
+        std::error_code post_ec;
+        const fs::file_status post_st = fs::symlink_status(staged_path, post_ec);
+        return post_ec == std::errc::no_such_file_or_directory || (!post_ec && !fs::exists(post_st));
+    };
+
+#ifdef _WIN32
+    if (::MoveFileExW(staged_path.c_str(), original_path.c_str(), 0) != 0) {
+        return {RestoreOutcome::kRestored, ""};
+    }
+    const DWORD win_err = ::GetLastError();
+    if (win_err == ERROR_FILE_EXISTS || win_err == ERROR_ALREADY_EXISTS) {
+        return handle_existing_restore_destination(staged_path, original_path);
+    }
+    if (check_staged_vanished()) {
+        return {RestoreOutcome::kAlreadyGone, ""};
+    }
+    return {RestoreOutcome::kFailed, std::error_code(static_cast<int>(win_err), std::system_category()).message()};
+#else
+#if defined(__linux__) && defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
+    if (::syscall(SYS_renameat2, AT_FDCWD, staged_path.c_str(), AT_FDCWD, original_path.c_str(), RENAME_NOREPLACE) == 0) {
+        return {RestoreOutcome::kRestored, ""};
+    } else {
+        const int err = errno;
+        if (err == EEXIST) {
+            return handle_existing_restore_destination(staged_path, original_path);
+        }
+        if (err == ENOENT && check_staged_vanished()) {
+            return {RestoreOutcome::kAlreadyGone, ""};
+        }
+        if (err != ENOSYS && err != EINVAL && err != EOPNOTSUPP) {
+            return {RestoreOutcome::kFailed, std::error_code(err, std::generic_category()).message()};
+        }
+    }
+#elif defined(__APPLE__)
+    if (::renamex_np(staged_path.c_str(), original_path.c_str(), RENAME_EXCL) == 0) {
+        return {RestoreOutcome::kRestored, ""};
+    } else {
+        const int err = errno;
+        if (err == EEXIST) {
+            return handle_existing_restore_destination(staged_path, original_path);
+        }
+        if (err == ENOENT && check_staged_vanished()) {
+            return {RestoreOutcome::kAlreadyGone, ""};
+        }
+        if (err != ENOTSUP && err != EINVAL && err != ENOSYS) {
+            return {RestoreOutcome::kFailed, std::error_code(err, std::generic_category()).message()};
+        }
+    }
+#endif
+
+    if (::link(staged_path.c_str(), original_path.c_str()) == 0) {
+        std::error_code rm_ec;
+        fs::remove(staged_path, rm_ec);
+        if (rm_ec) {
+            return {RestoreOutcome::kFailed,
+                    "Restored target file, but failed to remove staging copy: " + rm_ec.message()};
+        }
+        return {RestoreOutcome::kRestored, ""};
+    }
+
+    const int err = errno;
+    if (err == EEXIST) {
+        return handle_existing_restore_destination(staged_path, original_path);
+    }
+    if (err == ENOENT && check_staged_vanished()) {
+        return {RestoreOutcome::kAlreadyGone, ""};
+    }
+    if (err == EPERM || err == EOPNOTSUPP || err == ENOTSUP || err == ENOSYS) {
+        std::error_code dst_ec;
+        const fs::file_status dst_st = fs::symlink_status(original_path, dst_ec);
+        if (!dst_ec && dst_st.type() != fs::file_type::not_found) {
+            return handle_existing_restore_destination(staged_path, original_path);
+        }
+        if (dst_ec && dst_ec != std::errc::no_such_file_or_directory) {
+            return {RestoreOutcome::kFailed, dst_ec.message()};
+        }
+        std::error_code rn_ec;
+        fs::rename(staged_path, original_path, rn_ec);
+        if (rn_ec) {
+            if (check_staged_vanished()) {
+                return {RestoreOutcome::kAlreadyGone, ""};
+            }
+            return {RestoreOutcome::kFailed, rn_ec.message()};
+        }
+        return {RestoreOutcome::kRestored, ""};
+    }
+    return {RestoreOutcome::kFailed, std::error_code(err, std::generic_category()).message()};
+#endif
+}
+
+struct AssetSnapshot {
+    std::unordered_set<std::string> exact_hashes;
+    std::unordered_map<std::string, int64_t> lower_counts;
+    std::unordered_map<std::string, std::vector<std::string>> exact_by_lower;
+};
+
+AssetSnapshot load_asset_snapshot(SQLite::Database &db) {
+    AssetSnapshot snap;
+    SQLite::Statement stmt(db, "SELECT file_hash FROM Asset");
+    while (stmt.executeStep()) {
+        std::string exact = stmt.getColumn(0).getString();
+        const std::string lower = to_ascii_lower(exact);
+        snap.lower_counts[lower]++;
+        snap.exact_by_lower[lower].push_back(exact);
+        snap.exact_hashes.insert(std::move(exact));
+    }
+    stmt.reset();
+    return snap;
+}
+
+void reconcile_staged_on_failure(
+    SQLite::Database &db,
+    IDatabaseContext &db_context,
+    std::unique_ptr<ITransaction> &tx,
+    const std::vector<StagedPruneFile> &staged_files) noexcept {
+    if (staged_files.empty()) {
+        return;
+    }
+    try {
+        const bool write_lock_still_held = (tx != nullptr) && (sqlite3_get_autocommit(db.getHandle()) == 0);
+        if (write_lock_still_held) {
+            for (auto it = staged_files.rbegin(); it != staged_files.rend(); ++it) {
+                (void)restore_staged_file_no_overwrite(it->staged_path, it->original_path);
+            }
+            return;
+        }
+
+        // SQLite already auto-rolled back and released BEGIN IMMEDIATE. Drop the guard to reset
+        // transaction depth, then re-acquire BEGIN IMMEDIATE before touching disk; if locking fails,
+        // leave files safely in staging for Phase 7d recovery rather than mutating unlocked.
+        tx.reset();
+        auto rec_tx = db_context.begin_transaction();
+        const AssetSnapshot snap = load_asset_snapshot(db);
+        std::unordered_set<std::string> restored_db_exact;
+        for (auto it = staged_files.rbegin(); it != staged_files.rend(); ++it) {
+            if (it->source == "db_orphan") {
+                if (snap.exact_hashes.count(it->file_hash) > 0) {
+                    if (restored_db_exact.count(it->file_hash) > 0) {
+                        (void)restore_staged_file_no_overwrite(it->staged_path, it->original_path);
+                        continue;
+                    }
+                    const CanonicalPrefixResult pchk =
+                        inspect_canonical_prefix(it->original_path.parent_path(), it->file_hash);
+                    if (pchk.status == CanonicalPrefixStatus::kAbsent) {
+                        const RestoreResult rr = restore_staged_file_no_overwrite(it->staged_path, it->original_path);
+                        if (rr.outcome == RestoreOutcome::kRestored) {
+                            restored_db_exact.insert(it->file_hash);
+                        }
+                    } else if (pchk.status == CanonicalPrefixStatus::kVerifiedMatch) {
+                        std::error_code rm_ec;
+                        fs::remove(it->staged_path, rm_ec);
+                    }
+                } else {
+                    std::error_code rm_ec;
+                    fs::remove(it->staged_path, rm_ec);
+                }
+            } else {
+                const std::string lower = to_ascii_lower(it->file_hash);
+                if (snap.lower_counts.find(lower) != snap.lower_counts.end()) {
+                    std::error_code rm_ec;
+                    fs::remove(it->staged_path, rm_ec);
+                } else {
+                    (void)restore_staged_file_no_overwrite(it->staged_path, it->original_path);
+                }
+            }
+        }
+    } catch (...) {
+        // Preserve the original transaction exception; any remaining .tmp_prune_* files stay safe on disk for retry.
+    }
+}
+
+enum class StageOutcome {
+    kStaged,
+    kAlreadyAbsent,
+    kSkippedNonRegular,
+    kFailed,
+};
+
+std::pair<StageOutcome, size_t> stage_file_for_deletion(
+    const fs::path &original_path,
+    const std::string &path_key,
+    const std::string &file_hash,
+    const std::string &source,
+    ActiveStagedPathsGuard &active_guard,
+    std::vector<StagedPruneFile> &staged_files,
+    std::vector<CasPruneFailedFile> &failed_files,
+    std::unordered_map<std::string, size_t> &path_to_staged_idx,
+    std::unordered_set<std::string> &failed_path_keys) {
+    auto record_failure = [&](const std::string &reason) -> std::pair<StageOutcome, size_t> {
+        failed_path_keys.insert(path_key);
+        failed_files.push_back(CasPruneFailedFile{
+            .file_hash = file_hash,
+            .source = source,
+            .path = original_path.string(),
+            .stage = "stage_rename",
+            .reason = reason,
+        });
+        return {StageOutcome::kFailed, 0};
+    };
+
+    std::error_code st_ec;
+    const fs::file_status st = fs::symlink_status(original_path, st_ec);
+    if (st_ec == std::errc::no_such_file_or_directory || (!st_ec && !fs::exists(st))) {
+        return {StageOutcome::kAlreadyAbsent, 0};
+    }
+    if (st_ec) {
+        return record_failure(st_ec.message());
+    }
+    if (fs::is_symlink(st) || !fs::is_regular_file(st)) {
+        return {StageOutcome::kSkippedNonRegular, 0};
+    }
+
+    std::error_code sz_ec;
+    const auto raw_size = fs::file_size(original_path, sz_ec);
+    if (sz_ec == std::errc::no_such_file_or_directory) {
+        return {StageOutcome::kAlreadyAbsent, 0};
+    }
+    const int64_t fsize = sz_ec ? 0 : static_cast<int64_t>(raw_size);
+
+    fs::path staged_path;
+    for (int attempt = 0; attempt < kMaxStagingNameAttempts; ++attempt) {
+        fs::path candidate = make_prune_staging_path(original_path);
+        if (!active_guard.try_track(candidate)) {
+            continue;
+        }
+        std::error_code dst_ec;
+        const fs::file_status dst_st = fs::symlink_status(candidate, dst_ec);
+        if (dst_ec == std::errc::no_such_file_or_directory || (!dst_ec && dst_st.type() == fs::file_type::not_found)) {
+            staged_path = std::move(candidate);
+            break;
+        }
+        active_guard.untrack(candidate);
+        if (dst_ec) {
+            return record_failure(dst_ec.message());
+        }
+    }
+    if (staged_path.empty()) {
+        return record_failure("Failed to allocate unique prune staging filename.");
+    }
+
+    std::error_code rn_ec;
+    fs::rename(original_path, staged_path, rn_ec);
+    if (rn_ec) {
+        active_guard.untrack(staged_path);
+        if (rn_ec == std::errc::no_such_file_or_directory) {
+            return {StageOutcome::kAlreadyAbsent, 0};
+        }
+        return record_failure(rn_ec.message());
+    }
+
+    try {
+        const size_t idx = staged_files.size();
+        staged_files.push_back(StagedPruneFile{
+            .file_hash = file_hash,
+            .source = source,
+            .original_path = original_path,
+            .staged_path = staged_path,
+            .file_size = fsize,
+            .remove_failed = false,
+            .staging_orphan_item = std::nullopt,
+        });
+        path_to_staged_idx.emplace(path_key, idx);
+        return {StageOutcome::kStaged, idx};
+    } catch (...) {
+        (void)restore_staged_file_no_overwrite(staged_path, original_path);
+        active_guard.untrack(staged_path);
+        throw;
+    }
 }
 
 bool is_staging_temp_filename(std::string_view filename) {
@@ -149,6 +745,7 @@ struct DiskScanResult {
     std::vector<DiskObjectFile> files;
     // Maps exact 64-hex hash -> indices of files located in their canonical shard objects/xx/yy/
     std::unordered_map<std::string, std::vector<size_t>> canonical_by_exact_hash;
+    std::vector<fs::path> prune_staging_files;
     int64_t total_objects = 0;
     int64_t total_bytes = 0;
 };
@@ -215,7 +812,9 @@ tl::expected<DiskScanResult, Error> scan_objects_directory(const std::string &st
         }
         if (fs::is_regular_file(st)) {
             const std::string fname = entry_path.filename().string();
-            if (!is_staging_temp_filename(fname)) {
+            if (is_prune_staging_filename(fname)) {
+                result.prune_staging_files.push_back(entry_path);
+            } else if (!is_staging_temp_filename(fname)) {
                 std::error_code sz_ec;
                 const auto fsz = fs::file_size(entry_path, sz_ec);
                 if (sz_ec) {
@@ -262,6 +861,10 @@ tl::expected<DiskScanResult, Error> scan_objects_directory(const std::string &st
     std::sort(result.files.begin(), result.files.end(),
               [](const DiskObjectFile &a, const DiskObjectFile &b) {
                   return a.path.string() < b.path.string();
+              });
+    std::sort(result.prune_staging_files.begin(), result.prune_staging_files.end(),
+              [](const fs::path &a, const fs::path &b) {
+                  return a.string() < b.string();
               });
     for (size_t i = 0; i < result.files.size(); ++i) {
         if (result.files[i].in_canonical_shard && result.files[i].exact_hash.has_value()) {
@@ -569,6 +1172,129 @@ struct DbAssetRow {
     std::string created_at;
 };
 
+struct CandidateStagingFile {
+    fs::path staged_path;
+    std::optional<std::string> orig_filename;
+    std::optional<std::string> exact_hash;
+    std::optional<std::string> lower_hash;
+    bool in_canonical_shard = false;
+};
+
+CandidateStagingFile parse_candidate_staging_file(const fs::path &staged_path, const std::string &storage_root) {
+    CandidateStagingFile cand;
+    cand.staged_path = staged_path;
+    cand.orig_filename = parse_prune_staging_original_filename(staged_path.filename().string());
+    if (cand.orig_filename.has_value()) {
+        cand.exact_hash = extract_exact_hash_from_filename(*cand.orig_filename);
+        if (cand.exact_hash.has_value()) {
+            cand.lower_hash = to_ascii_lower(*cand.exact_hash);
+            const fs::path expected_dir =
+                utils::StorageHelper::resolve_cas_dir(storage_root, *cand.exact_hash).lexically_normal();
+            cand.in_canonical_shard =
+                (staged_path.parent_path().lexically_normal() == expected_dir);
+        }
+    }
+    return cand;
+}
+
+enum class UnmappedStagingSafety {
+    kSafeToDelete,
+    kBlockedError,
+    kMatchesMissingTrackedAsset,
+};
+
+struct UnmappedStagingCheck {
+    UnmappedStagingSafety safety = UnmappedStagingSafety::kSafeToDelete;
+    std::string error;
+};
+
+UnmappedStagingCheck inspect_unmapped_staging_file(
+    const fs::path &staged_path,
+    const std::string &storage_root,
+    const std::unordered_map<std::string, std::vector<std::string>> &exact_by_lower) {
+    const std::string actual_hash = utils::Sha256::hash_file(staged_path.string());
+    if (actual_hash.empty()) {
+        return {UnmappedStagingSafety::kBlockedError,
+                "Failed to compute SHA-256 of unmapped staged prune file."};
+    }
+    const std::string actual_lower = to_ascii_lower(actual_hash);
+    auto it = exact_by_lower.find(actual_lower);
+    if (it == exact_by_lower.end()) {
+        return {UnmappedStagingSafety::kSafeToDelete, ""};
+    }
+    for (const auto &tracked_exact : it->second) {
+        const fs::path shard_dir = utils::StorageHelper::resolve_cas_dir(storage_root, tracked_exact);
+        const CanonicalPrefixResult pchk = inspect_canonical_prefix(shard_dir, tracked_exact);
+        if (pchk.status == CanonicalPrefixStatus::kError) {
+            return {UnmappedStagingSafety::kBlockedError, pchk.error};
+        }
+        if (pchk.status == CanonicalPrefixStatus::kAbsent) {
+            return {UnmappedStagingSafety::kMatchesMissingTrackedAsset,
+                    "Unmapped staged prune file matches a tracked Asset missing its canonical file; refusing deletion."};
+        }
+        if (pchk.status == CanonicalPrefixStatus::kUnverifiedOnly) {
+            return {UnmappedStagingSafety::kMatchesMissingTrackedAsset,
+                    "Unmapped staged prune file matches a tracked Asset whose canonical file failed SHA-256 verification; refusing deletion."};
+        }
+    }
+    return {UnmappedStagingSafety::kSafeToDelete, ""};
+}
+
+// Determines whether an inactive abandoned staging entry would be reclaimed (as opposed to restored
+// or held back in failed_files) during read-only inspection (get_stats / prune_orphans dry_run).
+bool is_staging_file_reclaimable_preview(
+    const CandidateStagingFile &cand,
+    const std::string &storage_root,
+    const std::unordered_set<std::string> &surviving_db_exact,
+    const std::unordered_map<std::string, std::vector<std::string>> &surviving_db_by_lower,
+    std::unordered_set<std::string> &reserved_for_restore) {
+    if (cand.orig_filename.has_value()) {
+        if (cand.exact_hash.has_value() && cand.in_canonical_shard &&
+            surviving_db_exact.count(*cand.exact_hash) > 0) {
+            const CanonicalPrefixResult pchk =
+                inspect_canonical_prefix(cand.staged_path.parent_path(), *cand.exact_hash);
+            if (pchk.status == CanonicalPrefixStatus::kError ||
+                pchk.status == CanonicalPrefixStatus::kUnverifiedOnly) {
+                return false;
+            }
+            if (pchk.status == CanonicalPrefixStatus::kAbsent && reserved_for_restore.count(*cand.exact_hash) == 0) {
+                const fs::path restore_target = cand.staged_path.parent_path() / *cand.orig_filename;
+                std::error_code dst_ec;
+                const fs::file_status dst_st = fs::symlink_status(restore_target, dst_ec);
+                if ((dst_ec && dst_ec != std::errc::no_such_file_or_directory) ||
+                    (!dst_ec && dst_st.type() != fs::file_type::not_found)) {
+                    return false;
+                }
+                const std::string actual = utils::Sha256::hash_file(cand.staged_path.string());
+                if (!actual.empty() && to_ascii_lower(actual) == *cand.lower_hash) {
+                    reserved_for_restore.insert(*cand.exact_hash);
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+    return inspect_unmapped_staging_file(cand.staged_path, storage_root, surviving_db_by_lower).safety ==
+           UnmappedStagingSafety::kSafeToDelete;
+}
+
+OrphanItem make_prune_staging_orphan_item(const CandidateStagingFile &cand, int64_t fsize) {
+    OrphanItem item;
+    item.file_hash = cand.exact_hash.value_or(cand.staged_path.filename().string());
+    item.source = "prune_staging";
+    item.path = cand.staged_path.string();
+    item.file_exists = true;
+    item.file_size = fsize;
+    const std::string ext = cand.orig_filename.has_value()
+                                ? fs::path(*cand.orig_filename).extension().string()
+                                : std::string{};
+    item.mime_type = infer_mime_from_extension(ext);
+    item.asset_type = classify_asset_category("", item.mime_type, ext);
+    item.created_at = std::nullopt;
+    item.inspection = nullptr;
+    return item;
+}
+
 } // namespace
 
 CasMaintenanceService::CasMaintenanceService(IDatabaseContext &db_context,
@@ -709,6 +1435,34 @@ tl::expected<CasStatsResult, Error> CasMaintenanceService::get_stats() {
             }
         }
 
+        std::unordered_set<std::string> surviving_db_exact = db_hashes_exact;
+        for (const auto &oh : db_orphan_hashes) {
+            surviving_db_exact.erase(oh);
+        }
+        std::unordered_map<std::string, std::vector<std::string>> surviving_db_by_lower;
+        for (const auto &sh : surviving_db_exact) {
+            surviving_db_by_lower[to_ascii_lower(sh)].push_back(sh);
+        }
+        std::unordered_set<std::string> reserved_for_restore;
+        for (const auto &staged_path : disk_scan.prune_staging_files) {
+            if (ActiveStagedPathsGuard::is_tracked(staged_path)) {
+                continue;
+            }
+            if (!is_regular_non_symlink(staged_path)) {
+                continue;
+            }
+            const int64_t fsize = safe_regular_file_size(staged_path);
+            stats.disk_objects++;
+            stats.disk_bytes += fsize;
+            stats.has_disk_mismatch = true;
+            const CandidateStagingFile cand = parse_candidate_staging_file(staged_path, m_storage_root);
+            if (is_staging_file_reclaimable_preview(
+                    cand, m_storage_root, surviving_db_exact, surviving_db_by_lower, reserved_for_restore)) {
+                stats.orphaned_count++;
+                stats.orphaned_bytes += fsize;
+            }
+        }
+
         return stats;
     } catch (const std::exception &e) {
         return tl::unexpected(Error{ErrorType::DatabaseError, std::string("Failed to compute CAS stats: ") + e.what()});
@@ -820,6 +1574,25 @@ tl::expected<CasVerifyAllResult, Error> CasMaintenanceService::verify_all() {
             });
         }
 
+        for (const auto &staged_path : disk_scan.prune_staging_files) {
+            if (ActiveStagedPathsGuard::is_tracked(staged_path)) {
+                continue;
+            }
+            if (!is_regular_non_symlink(staged_path)) {
+                continue;
+            }
+            const CandidateStagingFile cand = parse_candidate_staging_file(staged_path, m_storage_root);
+            result.untracked++;
+            const std::string actual_hash = utils::Sha256::hash_file(staged_path.string());
+            result.mismatches.push_back(CasVerifyMismatch{
+                .file_hash = cand.exact_hash.value_or(staged_path.filename().string()),
+                .reason = "untracked",
+                .expected_hash = std::nullopt,
+                .actual_hash = actual_hash.empty() ? std::nullopt : std::optional<std::string>(to_ascii_lower(actual_hash)),
+                .path = staged_path.string(),
+            });
+        }
+
         return result;
     } catch (const std::exception &e) {
         return tl::unexpected(Error{ErrorType::DatabaseError, std::string("Failed to verify CAS objects: ") + e.what()});
@@ -829,6 +1602,12 @@ tl::expected<CasVerifyAllResult, Error> CasMaintenanceService::verify_all() {
 tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
     bool dry_run,
     const std::optional<std::vector<std::string>> &file_hashes) {
+    if (!dry_run && m_db_context.is_in_transaction()) {
+        return tl::unexpected(Error{
+            ErrorType::Conflict,
+            "Cannot execute prune_orphans while a database transaction is active."});
+    }
+
     try {
         auto &db = m_db_context.get_db();
         CasPruneOrphansResult result;
@@ -1015,9 +1794,30 @@ tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
             prepared_disk_orphans.push_back(std::move(prep));
         }
 
-        // 6. Dry-run path: return complete preview without mutating DB or disk
+        // Collect inactive abandoned .tmp_prune_<uuid>[_<orig>] files matching the optional filter
+        std::vector<CandidateStagingFile> candidate_staging_files;
+        for (const auto &staged_path : disk_scan.prune_staging_files) {
+            if (ActiveStagedPathsGuard::is_tracked(staged_path)) {
+                continue;
+            }
+            CandidateStagingFile cand = parse_candidate_staging_file(staged_path, m_storage_root);
+            if (filter_set_lower.has_value()) {
+                const bool hash_matches =
+                    cand.lower_hash.has_value() && filter_set_lower->count(*cand.lower_hash) > 0;
+                const bool name_matches =
+                    filter_set_lower->count(to_ascii_lower(cand.staged_path.filename().string())) > 0;
+                if (!hash_matches && !name_matches) {
+                    continue;
+                }
+            }
+            candidate_staging_files.push_back(std::move(cand));
+        }
+
+        // 6. Dry-run path: return complete preview (including reclaimable abandoned staging files) without mutating DB or disk
         if (dry_run) {
+            std::unordered_set<std::string> surviving_db_exact = all_db_hashes_exact;
             for (auto &prep : prepared_db_orphans) {
+                surviving_db_exact.erase(prep.item.file_hash);
                 result.deleted_count++;
                 result.freed_bytes += prep.reclaimable_disk_bytes;
                 result.orphans.push_back(std::move(prep.item));
@@ -1029,105 +1829,447 @@ tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
                 }
                 result.orphans.push_back(std::move(prep.item));
             }
+            std::unordered_map<std::string, std::vector<std::string>> surviving_db_by_lower;
+            for (const auto &sh : surviving_db_exact) {
+                surviving_db_by_lower[to_ascii_lower(sh)].push_back(sh);
+            }
+            std::unordered_set<std::string> reserved_for_restore;
+            for (const auto &cand : candidate_staging_files) {
+                if (!is_regular_non_symlink(cand.staged_path)) {
+                    continue;
+                }
+                if (is_staging_file_reclaimable_preview(
+                        cand, m_storage_root, surviving_db_exact, surviving_db_by_lower, reserved_for_restore)) {
+                    const int64_t fsize = safe_regular_file_size(cand.staged_path);
+                    result.deleted_count++;
+                    result.freed_bytes += fsize;
+                    result.orphans.push_back(make_prune_staging_orphan_item(cand, fsize));
+                }
+            }
             return result;
         }
 
-        // 7. Real deletion path: serialize BOTH DB deletes and physical file unlinks inside a single
-        //    BEGIN IMMEDIATE transaction (matches TextService::save_text / IngestionService contract
-        //    to eliminate post-commit and WAL-snapshot TOCTOU windows).
-        if (!prepared_db_orphans.empty() || !prepared_disk_orphans.empty()) {
-            auto tx = m_db_context.begin_transaction();
+        // 7. Real deletion path: two-phase staging rename inside BEGIN IMMEDIATE followed by
+        //    post-commit unlink of unique sibling staging paths outside the write lock.
+        if (!prepared_db_orphans.empty() || !prepared_disk_orphans.empty() || !candidate_staging_files.empty()) {
+            struct PendingDbOrphan {
+                OrphanItem item;
+                std::vector<size_t> staged_indices;
+            };
+            struct PendingDiskOrphan {
+                OrphanItem item;
+                size_t staged_index = 0;
+            };
 
-            // Load authoritative in-transaction case-folded Asset reference counts once (O(N), no per-row LOWER() scan)
-            std::unordered_map<std::string, int64_t> tx_lower_counts;
+            ActiveStagedPathsGuard active_guard;
+            std::vector<StagedPruneFile> staged_files;
+            std::vector<StagedPruneFile> post_commit_cleanup_staging;
+            std::vector<PendingDbOrphan> pending_db_orphans;
+            std::vector<PendingDiskOrphan> pending_disk_orphans;
+            std::vector<OrphanItem> deduplicated_staging_orphans;
+            int64_t freed_duplicate_staging_bytes = 0;
+
             {
-                SQLite::Statement snap_stmt(db, "SELECT file_hash FROM Asset");
-                while (snap_stmt.executeStep()) {
-                    tx_lower_counts[to_ascii_lower(snap_stmt.getColumn(0).getString())]++;
-                }
-                snap_stmt.reset();
-            }
+                auto tx = m_db_context.begin_transaction();
+                try {
+                    AssetSnapshot snap = load_asset_snapshot(db);
+                    std::unordered_map<std::string, size_t> path_to_staged_idx;
+                    std::unordered_set<std::string> failed_path_keys;
 
-            // Phase 7a: Execute all atomic DB orphan DELETEs first so cross-case orphan pairs both drop counts to 0
-            std::vector<PreparedDbOrphan> deleted_db_orphans;
-            if (!prepared_db_orphans.empty()) {
-                SQLite::Statement del_stmt(
-                    db,
-                    "DELETE FROM Asset "
-                    "WHERE file_hash = ? "
-                    "  AND NOT EXISTS (SELECT 1 FROM Audio_Asset aa WHERE aa.file_hash = Asset.file_hash) "
-                    "  AND NOT EXISTS (SELECT 1 FROM Image i WHERE i.file_hash = Asset.file_hash) "
-                    "  AND NOT EXISTS (SELECT 1 FROM Text t WHERE t.file_hash = Asset.file_hash)");
-
-                for (auto &prep : prepared_db_orphans) {
-                    del_stmt.bind(1, prep.item.file_hash);
-                    const int affected = del_stmt.exec();
-                    del_stmt.reset();
-                    del_stmt.clearBindings();
-                    if (affected > 0) {
-                        if (auto it = tx_lower_counts.find(prep.lower_hash);
-                            it != tx_lower_counts.end() && it->second > 0) {
-                            it->second--;
+                    // Phase 7a/7b: Group DB orphans by lower_hash and wrap each group's DELETE + stage_rename
+                    // in a direct SQLite SAVEPOINT so cross-case pairs drop counts together while any
+                    // stage_rename failure rolls back Asset/Source_Data and restores already-staged group files.
+                    if (!prepared_db_orphans.empty()) {
+                        std::vector<std::string> group_order;
+                        std::unordered_map<std::string, std::vector<size_t>> groups_by_lower;
+                        for (size_t i = 0; i < prepared_db_orphans.size(); ++i) {
+                            const std::string &lower = prepared_db_orphans[i].lower_hash;
+                            auto [it, inserted] = groups_by_lower.emplace(lower, std::vector<size_t>{});
+                            if (inserted) {
+                                group_order.push_back(lower);
+                            }
+                            it->second.push_back(i);
                         }
-                        deleted_db_orphans.push_back(std::move(prep));
+
+                        SQLite::Statement del_stmt(
+                            db,
+                            "DELETE FROM Asset "
+                            "WHERE file_hash = ? "
+                            "  AND NOT EXISTS (SELECT 1 FROM Audio_Asset aa WHERE aa.file_hash = Asset.file_hash) "
+                            "  AND NOT EXISTS (SELECT 1 FROM Image i WHERE i.file_hash = Asset.file_hash) "
+                            "  AND NOT EXISTS (SELECT 1 FROM Text t WHERE t.file_hash = Asset.file_hash)");
+
+                        for (const auto &group_lower : group_order) {
+                            const auto &indices = groups_by_lower[group_lower];
+                            db.exec("SAVEPOINT lyra_prune_grp;");
+
+                            std::vector<size_t> deleted_indices;
+                            std::vector<std::string> deleted_exact_hashes;
+                            deleted_indices.reserve(indices.size());
+                            deleted_exact_hashes.reserve(indices.size());
+
+                            for (size_t idx : indices) {
+                                const auto &prep = prepared_db_orphans[idx];
+                                del_stmt.bind(1, prep.item.file_hash);
+                                const int affected = del_stmt.exec();
+                                del_stmt.reset();
+                                del_stmt.clearBindings();
+                                if (affected > 0) {
+                                    if (auto it = snap.lower_counts.find(group_lower);
+                                        it != snap.lower_counts.end() && it->second > 0) {
+                                        it->second--;
+                                        if (it->second == 0) {
+                                            snap.lower_counts.erase(it);
+                                        }
+                                    }
+                                    snap.exact_hashes.erase(prep.item.file_hash);
+                                    if (auto vec_it = snap.exact_by_lower.find(group_lower);
+                                        vec_it != snap.exact_by_lower.end()) {
+                                        auto &vec = vec_it->second;
+                                        if (auto pos = std::find(vec.begin(), vec.end(), prep.item.file_hash);
+                                            pos != vec.end()) {
+                                            vec.erase(pos);
+                                        }
+                                        if (vec.empty()) {
+                                            snap.exact_by_lower.erase(vec_it);
+                                        }
+                                    }
+                                    deleted_indices.push_back(idx);
+                                    deleted_exact_hashes.push_back(prep.item.file_hash);
+                                }
+                            }
+
+                            if (deleted_indices.empty()) {
+                                db.exec("RELEASE SAVEPOINT lyra_prune_grp;");
+                                continue;
+                            }
+
+                            const size_t group_staged_start = staged_files.size();
+                            std::vector<std::string> group_staged_keys;
+                            std::vector<PendingDbOrphan> group_pending;
+                            group_pending.reserve(deleted_indices.size());
+                            bool group_had_stage_failure = false;
+
+                            const bool still_owned_by_other_row =
+                                (snap.lower_counts.find(group_lower) != snap.lower_counts.end() &&
+                                 snap.lower_counts[group_lower] > 0);
+
+                            for (size_t idx : deleted_indices) {
+                                auto &prep = prepared_db_orphans[idx];
+                                PendingDbOrphan pending;
+                                pending.item = prep.item;
+                                if (!still_owned_by_other_row) {
+                                    for (const auto &[disk_idx, p] : prep.disk_files) {
+                                        (void)disk_idx;
+                                        const std::string key = normalize_staging_registry_key(p);
+                                        if (auto it = path_to_staged_idx.find(key); it != path_to_staged_idx.end()) {
+                                            pending.staged_indices.push_back(it->second);
+                                            continue;
+                                        }
+                                        if (failed_path_keys.count(key) > 0) {
+                                            group_had_stage_failure = true;
+                                            continue;
+                                        }
+                                        const auto [outcome, staged_idx] = stage_file_for_deletion(
+                                            p,
+                                            key,
+                                            pending.item.file_hash,
+                                            "db_orphan",
+                                            active_guard,
+                                            staged_files,
+                                            result.failed_files,
+                                            path_to_staged_idx,
+                                            failed_path_keys);
+                                        if (outcome == StageOutcome::kStaged) {
+                                            pending.staged_indices.push_back(staged_idx);
+                                            group_staged_keys.push_back(key);
+                                        } else if (outcome == StageOutcome::kFailed) {
+                                            group_had_stage_failure = true;
+                                        }
+                                    }
+                                }
+                                group_pending.push_back(std::move(pending));
+                            }
+
+                            if (group_had_stage_failure) {
+                                for (size_t s = staged_files.size(); s > group_staged_start; --s) {
+                                    const auto &sf = staged_files[s - 1];
+                                    const RestoreResult rres =
+                                        restore_staged_file_no_overwrite(sf.staged_path, sf.original_path);
+                                    active_guard.untrack(sf.staged_path);
+                                    if (rres.outcome == RestoreOutcome::kFailed) {
+                                        result.failed_files.push_back(CasPruneFailedFile{
+                                            .file_hash = sf.file_hash,
+                                            .source = "prune_staging",
+                                            .path = sf.staged_path.string(),
+                                            .stage = "restore_staging",
+                                            .reason = rres.error,
+                                        });
+                                    }
+                                }
+                                staged_files.resize(group_staged_start);
+                                for (const auto &key : group_staged_keys) {
+                                    path_to_staged_idx.erase(key);
+                                }
+                                db.exec("ROLLBACK TO SAVEPOINT lyra_prune_grp;");
+                                db.exec("RELEASE SAVEPOINT lyra_prune_grp;");
+                                for (const auto &restored_hash : deleted_exact_hashes) {
+                                    snap.lower_counts[group_lower]++;
+                                    snap.exact_hashes.insert(restored_hash);
+                                    snap.exact_by_lower[group_lower].push_back(restored_hash);
+                                }
+                            } else {
+                                db.exec("RELEASE SAVEPOINT lyra_prune_grp;");
+                                for (auto &pending : group_pending) {
+                                    pending_db_orphans.push_back(std::move(pending));
+                                }
+                            }
+                        }
                     }
+
+                    // Phase 7c: Atomically stage disk-only untracked files ONLY if still absent from Asset
+                    pending_disk_orphans.reserve(prepared_disk_orphans.size());
+                    for (auto &prep : prepared_disk_orphans) {
+                        const bool now_tracked =
+                            (snap.lower_counts.find(prep.lower_hash) != snap.lower_counts.end() &&
+                             snap.lower_counts[prep.lower_hash] > 0);
+                        if (now_tracked) {
+                            continue;
+                        }
+                        const std::string key = normalize_staging_registry_key(prep.path);
+                        if (auto it = path_to_staged_idx.find(key); it != path_to_staged_idx.end()) {
+                            pending_disk_orphans.push_back(PendingDiskOrphan{
+                                .item = std::move(prep.item),
+                                .staged_index = it->second,
+                            });
+                            continue;
+                        }
+                        if (failed_path_keys.count(key) > 0) {
+                            continue;
+                        }
+                        const auto [outcome, staged_idx] = stage_file_for_deletion(
+                            prep.path,
+                            key,
+                            prep.item.file_hash,
+                            "disk_untracked",
+                            active_guard,
+                            staged_files,
+                            result.failed_files,
+                            path_to_staged_idx,
+                            failed_path_keys);
+                        if (outcome == StageOutcome::kStaged) {
+                            pending_disk_orphans.push_back(PendingDiskOrphan{
+                                .item = std::move(prep.item),
+                                .staged_index = staged_idx,
+                            });
+                        }
+                    }
+
+                    // Phase 7d: Reconcile abandoned .tmp_prune_<uuid>[_<orig>] files left by prior crashes or unlink failures
+                    for (const auto &cand : candidate_staging_files) {
+                        if (!active_guard.try_track(cand.staged_path)) {
+                            continue;
+                        }
+                        std::error_code st_ec;
+                        const fs::file_status st = fs::symlink_status(cand.staged_path, st_ec);
+                        if (st_ec == std::errc::no_such_file_or_directory || (!st_ec && !fs::exists(st))) {
+                            active_guard.untrack(cand.staged_path);
+                            continue;
+                        }
+                        if (st_ec) {
+                            active_guard.untrack(cand.staged_path);
+                            result.failed_files.push_back(CasPruneFailedFile{
+                                .file_hash = cand.exact_hash.value_or(cand.staged_path.filename().string()),
+                                .source = "prune_staging",
+                                .path = cand.staged_path.string(),
+                                .stage = "cleanup_staging",
+                                .reason = st_ec.message(),
+                            });
+                            continue;
+                        }
+                        if (fs::is_symlink(st) || !fs::is_regular_file(st)) {
+                            active_guard.untrack(cand.staged_path);
+                            continue;
+                        }
+
+                        const int64_t fsize = safe_regular_file_size(cand.staged_path);
+                        auto queue_staging_cleanup = [&]() {
+                            post_commit_cleanup_staging.push_back(StagedPruneFile{
+                                .file_hash = cand.exact_hash.value_or(cand.staged_path.filename().string()),
+                                .source = "prune_staging",
+                                .original_path = cand.staged_path,
+                                .staged_path = cand.staged_path,
+                                .file_size = fsize,
+                                .remove_failed = false,
+                                .staging_orphan_item = make_prune_staging_orphan_item(cand, fsize),
+                            });
+                        };
+
+                        if (!cand.orig_filename.has_value()) {
+                            const UnmappedStagingCheck chk =
+                                inspect_unmapped_staging_file(cand.staged_path, m_storage_root, snap.exact_by_lower);
+                            if (chk.safety != UnmappedStagingSafety::kSafeToDelete) {
+                                active_guard.untrack(cand.staged_path);
+                                result.failed_files.push_back(CasPruneFailedFile{
+                                    .file_hash = cand.staged_path.filename().string(),
+                                    .source = "prune_staging",
+                                    .path = cand.staged_path.string(),
+                                    .stage = "cleanup_staging",
+                                    .reason = chk.error,
+                                });
+                            } else {
+                                queue_staging_cleanup();
+                            }
+                            continue;
+                        }
+
+                        const bool exact_tracked_in_canonical =
+                            cand.exact_hash.has_value() && cand.in_canonical_shard &&
+                            snap.exact_hashes.count(*cand.exact_hash) > 0;
+                        if (!exact_tracked_in_canonical) {
+                            queue_staging_cleanup();
+                            continue;
+                        }
+
+                        const CanonicalPrefixResult pchk =
+                            inspect_canonical_prefix(cand.staged_path.parent_path(), *cand.exact_hash);
+                        if (pchk.status == CanonicalPrefixStatus::kError ||
+                            pchk.status == CanonicalPrefixStatus::kUnverifiedOnly) {
+                            active_guard.untrack(cand.staged_path);
+                            result.failed_files.push_back(CasPruneFailedFile{
+                                .file_hash = *cand.exact_hash,
+                                .source = "prune_staging",
+                                .path = cand.staged_path.string(),
+                                .stage = "restore_staging",
+                                .reason = pchk.error,
+                            });
+                            continue;
+                        }
+                        if (pchk.status == CanonicalPrefixStatus::kVerifiedMatch) {
+                            queue_staging_cleanup();
+                            continue;
+                        }
+
+                        const std::string actual_hash = utils::Sha256::hash_file(cand.staged_path.string());
+                        if (actual_hash.empty() || to_ascii_lower(actual_hash) != *cand.lower_hash) {
+                            active_guard.untrack(cand.staged_path);
+                            result.failed_files.push_back(CasPruneFailedFile{
+                                .file_hash = *cand.exact_hash,
+                                .source = "prune_staging",
+                                .path = cand.staged_path.string(),
+                                .stage = "restore_staging",
+                                .reason = actual_hash.empty()
+                                              ? "Failed to compute SHA-256 of staged prune file before restore."
+                                              : "SHA-256 mismatch while restoring staged prune file.",
+                            });
+                            continue;
+                        }
+
+                        const fs::path restore_target = cand.staged_path.parent_path() / *cand.orig_filename;
+                        const RestoreResult restore_res =
+                            restore_staged_file_no_overwrite(cand.staged_path, restore_target);
+                        active_guard.untrack(cand.staged_path);
+                        if (restore_res.outcome == RestoreOutcome::kRemovedDuplicate) {
+                            freed_duplicate_staging_bytes += fsize;
+                            deduplicated_staging_orphans.push_back(make_prune_staging_orphan_item(cand, fsize));
+                        } else if (restore_res.outcome == RestoreOutcome::kFailed) {
+                            result.failed_files.push_back(CasPruneFailedFile{
+                                .file_hash = *cand.exact_hash,
+                                .source = "prune_staging",
+                                .path = cand.staged_path.string(),
+                                .stage = "restore_staging",
+                                .reason = restore_res.error,
+                            });
+                        }
+                    }
+
+                    tx->commit();
+                } catch (...) {
+                    reconcile_staged_on_failure(db, m_db_context, tx, staged_files);
+                    throw;
                 }
             }
 
-            // Phase 7b: Unlink physical files for deleted DB orphans ONLY when no remaining Asset shares the hash
-            std::unordered_set<std::string> unlinked_paths;
-            for (auto &prep : deleted_db_orphans) {
+            // Phase 8: Post-commit unlink of unique staged paths (outside the write lock).
+            //          Failures leave residual .tmp_prune_* files and are reported in failed_files for retry.
+            result.freed_bytes += freed_duplicate_staging_bytes;
+            for (auto &item : deduplicated_staging_orphans) {
                 result.deleted_count++;
-                const bool still_owned_by_other_row =
-                    (tx_lower_counts.find(prep.lower_hash) != tx_lower_counts.end() &&
-                     tx_lower_counts[prep.lower_hash] > 0);
-                if (!still_owned_by_other_row) {
-                    for (const auto &[idx, p] : prep.disk_files) {
-                        (void)idx;
-                        const std::string key = p.lexically_normal().string();
-                        if (!unlinked_paths.insert(key).second) {
-                            continue;
-                        }
-                        if (!is_regular_non_symlink(p)) {
-                            continue;
-                        }
-                        const int64_t fsize = safe_regular_file_size(p);
-                        std::error_code rm_ec;
-                        if (fs::remove(p, rm_ec) && !rm_ec) {
-                            result.freed_bytes += fsize;
-                            cleanup_empty_cas_parent_dirs(objects_dir, p);
+                result.orphans.push_back(std::move(item));
+            }
+
+            std::vector<fs::path> dirs_to_cleanup;
+            dirs_to_cleanup.reserve(staged_files.size() + post_commit_cleanup_staging.size());
+
+            auto unlink_staged = [&](std::vector<StagedPruneFile> &entries, const char *stage_label, bool record_as_orphan) {
+                for (auto &entry : entries) {
+                    std::error_code rm_ec;
+                    const bool removed = fs::remove(entry.staged_path, rm_ec);
+                    if (rm_ec) {
+                        entry.remove_failed = true;
+                        result.failed_files.push_back(CasPruneFailedFile{
+                            .file_hash = entry.file_hash,
+                            .source = entry.source,
+                            .path = entry.staged_path.string(),
+                            .stage = stage_label,
+                            .reason = rm_ec.message(),
+                        });
+                    } else if (removed) {
+                        result.freed_bytes += entry.file_size;
+                        dirs_to_cleanup.push_back(entry.staged_path);
+                        if (record_as_orphan && entry.staging_orphan_item.has_value()) {
+                            result.deleted_count++;
+                            result.orphans.push_back(std::move(*entry.staging_orphan_item));
                         }
                     }
                 }
-                result.orphans.push_back(std::move(prep.item));
+            };
+
+            unlink_staged(staged_files, "remove", false);
+            unlink_staged(post_commit_cleanup_staging, "cleanup_staging", true);
+
+            std::unordered_set<std::string> failed_cleanup_hashes_lower;
+            for (const auto &entry : post_commit_cleanup_staging) {
+                if (entry.remove_failed && !entry.file_hash.empty()) {
+                    failed_cleanup_hashes_lower.insert(to_ascii_lower(entry.file_hash));
+                }
             }
 
-            // Phase 7c: Unlink disk-only untracked files ONLY if still completely absent from Asset inside BEGIN IMMEDIATE
-            for (auto &prep : prepared_disk_orphans) {
-                const bool now_tracked =
-                    (tx_lower_counts.find(prep.lower_hash) != tx_lower_counts.end() &&
-                     tx_lower_counts[prep.lower_hash] > 0);
-                if (now_tracked) {
-                    continue;
+            for (auto &pending : pending_db_orphans) {
+                bool has_disk_failure =
+                    failed_cleanup_hashes_lower.count(to_ascii_lower(pending.item.file_hash)) > 0;
+                for (size_t sidx : pending.staged_indices) {
+                    if (staged_files[sidx].remove_failed) {
+                        has_disk_failure = true;
+                    }
                 }
-                const std::string key = prep.path.lexically_normal().string();
-                if (!unlinked_paths.insert(key).second) {
-                    continue;
-                }
-                if (!is_regular_non_symlink(prep.path)) {
-                    continue;
-                }
-                const int64_t fsize = safe_regular_file_size(prep.path);
-                std::error_code rm_ec;
-                if (fs::remove(prep.path, rm_ec) && !rm_ec) {
+                if (!has_disk_failure) {
                     result.deleted_count++;
-                    result.freed_bytes += fsize;
-                    cleanup_empty_cas_parent_dirs(objects_dir, prep.path);
-                    result.orphans.push_back(std::move(prep.item));
+                    result.orphans.push_back(std::move(pending.item));
                 }
             }
 
-            tx->commit();
+            for (auto &pending : pending_disk_orphans) {
+                if (!staged_files[pending.staged_index].remove_failed) {
+                    result.deleted_count++;
+                    result.orphans.push_back(std::move(pending.item));
+                }
+            }
+
+            if (!dirs_to_cleanup.empty()) {
+                try {
+                    auto dir_lock_tx = m_db_context.begin_transaction();
+                    std::unordered_set<std::string> visited_parents;
+                    for (const auto &removed_path : dirs_to_cleanup) {
+                        const std::string parent_key = normalize_staging_registry_key(removed_path.parent_path());
+                        if (visited_parents.insert(parent_key).second) {
+                            cleanup_empty_cas_parent_dirs(objects_dir, removed_path);
+                        }
+                    }
+                } catch (...) {
+                    // Best-effort empty shard cleanup after commit must never fail prune_orphans().
+                }
+            }
         }
 
         return result;
@@ -1265,11 +2407,22 @@ json CasMaintenanceService::to_json(const CasPruneOrphansResult &res) {
             {"inspection", item.inspection},
         });
     }
+    json failed_arr = json::array();
+    for (const auto &f : res.failed_files) {
+        failed_arr.push_back(json{
+            {"file_hash", sanitize_utf8_for_json(f.file_hash)},
+            {"source", f.source},
+            {"path", sanitize_utf8_for_json(f.path)},
+            {"stage", f.stage},
+            {"reason", sanitize_utf8_for_json(f.reason)},
+        });
+    }
     return json{
         {"dry_run", res.dry_run},
         {"deleted_count", res.deleted_count},
         {"freed_bytes", res.freed_bytes},
         {"orphans", std::move(orphans_arr)},
+        {"failed_files", std::move(failed_arr)},
     };
 }
 

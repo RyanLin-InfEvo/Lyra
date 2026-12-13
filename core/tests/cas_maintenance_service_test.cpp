@@ -11,10 +11,15 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "services/cas_maintenance_service.h"
 #include "services/database_context.h"
@@ -679,9 +684,987 @@ void test_concurrent_prune_and_text_save_no_data_loss() {
     assert(verify.has_value());
     assert(verify->missing == 0);
     assert(verify->corrupted == 0);
+    if (fs::exists(dir / "objects")) {
+        for (const auto &entry : fs::recursive_directory_iterator(dir / "objects")) {
+            assert(entry.path().filename().string().rfind(".tmp_prune_", 0) != 0);
+        }
+    }
 
     fs::remove_all(dir);
     std::cout << "[PASS] test_concurrent_prune_and_text_save_no_data_loss\n";
+}
+
+
+class CommitHookTransaction : public ITransaction {
+  public:
+    CommitHookTransaction(std::unique_ptr<ITransaction> inner,
+                          std::function<void(std::unique_ptr<ITransaction> &)> on_commit)
+        : m_inner(std::move(inner)), m_on_commit(std::move(on_commit)) {}
+
+    void commit() override {
+        if (m_on_commit) {
+            m_on_commit(m_inner);
+        } else if (m_inner) {
+            m_inner->commit();
+        }
+    }
+
+  private:
+    std::unique_ptr<ITransaction> m_inner;
+    std::function<void(std::unique_ptr<ITransaction> &)> m_on_commit;
+};
+
+class CommitHookDatabaseContext : public IDatabaseContext {
+  public:
+    CommitHookDatabaseContext(SqliteDatabaseContext &inner,
+                              std::function<void(std::unique_ptr<ITransaction> &)> on_commit)
+        : m_inner(inner), m_on_commit(std::move(on_commit)) {}
+
+    std::unique_ptr<ITransaction> begin_transaction() override {
+        return std::make_unique<CommitHookTransaction>(m_inner.begin_transaction(), m_on_commit);
+    }
+
+    SQLite::Database &get_db() override { return m_inner.get_db(); }
+    bool is_in_transaction() const override { return m_inner.is_in_transaction(); }
+
+  private:
+    SqliteDatabaseContext &m_inner;
+    std::function<void(std::unique_ptr<ITransaction> &)> m_on_commit;
+};
+
+std::string read_bytes_file(const fs::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    assert(in.is_open());
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::string to_upper_ascii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return s;
+}
+
+std::pair<std::string, std::string> find_payload_with_alpha_shard(const std::string &seed) {
+    for (int i = 0; i < 10000; ++i) {
+        const std::string payload = seed + "-" + std::to_string(i);
+        const std::string h = utils::Sha256::hash_string(payload);
+        for (size_t k = 0; k < 4; ++k) {
+            if (h[k] >= 'a' && h[k] <= 'f') {
+                return {payload, h};
+            }
+        }
+    }
+    assert(false && "Failed to find SHA-256 prefix with hex letter");
+    return {};
+}
+
+std::vector<fs::path> list_prune_staging_files(const fs::path &root) {
+    std::vector<fs::path> out;
+    const fs::path objects_dir = root / "objects";
+    if (!fs::exists(objects_dir)) {
+        return out;
+    }
+    for (const auto &entry : fs::recursive_directory_iterator(objects_dir)) {
+        if (entry.is_regular_file() &&
+            entry.path().filename().string().rfind(".tmp_prune_", 0) == 0) {
+            out.push_back(entry.path());
+        }
+    }
+    return out;
+}
+
+void insert_live_audio(SQLite::Database &db, const std::string &pcm_hash, const std::string &file_hash, int64_t size) {
+    insert_asset(db, file_hash, "audio/wav", "audio", size);
+    SQLite::Statement a(db, "INSERT INTO Audio (pcm_hash, sample_rate, channels) VALUES (?, 44100, 2)");
+    a.bind(1, pcm_hash);
+    a.exec();
+    a.reset();
+    SQLite::Statement aa(db, "INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES (?, ?)");
+    aa.bind(1, pcm_hash);
+    aa.bind(2, file_hash);
+    aa.exec();
+    aa.reset();
+}
+
+void test_prune_commit_failure_restores_staged_files() {
+    const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_commit_fail_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string db_path = (dir / "lyra.db").string();
+
+    SqliteDatabaseContext real_ctx(db_path);
+    auto &db = real_ctx.get_db();
+
+    const std::string db_orphan_bytes = "db-orphan-payload-preserved-on-sqlite-full";
+    const auto [db_orphan_hash, db_orphan_path] = put_cas_file(dir, db_orphan_bytes, ".flac");
+    insert_asset(db, db_orphan_hash, "audio/flac", "audio", static_cast<int64_t>(db_orphan_bytes.size()));
+    {
+        SQLite::Statement s(db, "INSERT INTO Source_Data (id, file_hash, source_type, original_path) VALUES ('sd-1', ?, 'file', '/music/orphan.flac')");
+        s.bind(1, db_orphan_hash);
+        s.exec();
+        s.reset();
+    }
+
+    const std::string disk_orphan_bytes = "disk-orphan-payload-preserved-on-sqlite-full";
+    const auto [disk_orphan_hash, disk_orphan_path] = put_cas_file(dir, disk_orphan_bytes, ".txt");
+    (void)disk_orphan_hash;
+
+    const std::string live_bytes = "live-referenced-audio-payload";
+    const auto [live_hash, live_path] = put_cas_file(dir, live_bytes, ".wav");
+    insert_live_audio(db, "pcm_commit_fail", live_hash, static_cast<int64_t>(live_bytes.size()));
+
+    bool hook_invoked = false;
+    CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &) {
+        hook_invoked = true;
+        assert(!fs::exists(db_orphan_path));
+        assert(!fs::exists(disk_orphan_path));
+        assert(list_prune_staging_files(dir).size() == 2);
+        throw SQLite::Exception("database or disk is full");
+    });
+
+    CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+    auto res = svc.prune_orphans(false);
+    assert(hook_invoked);
+    assert(!res.has_value());
+    assert(res.error().type == ErrorType::DatabaseError);
+    assert(res.error().message.find("database or disk is full") != std::string::npos);
+
+    SQLite::Statement asset_cnt(db, "SELECT COUNT(*) FROM Asset WHERE file_hash = ?");
+    asset_cnt.bind(1, db_orphan_hash);
+    assert(asset_cnt.executeStep() && asset_cnt.getColumn(0).getInt() == 1);
+    asset_cnt.reset();
+
+    SQLite::Statement sd_cnt(db, "SELECT COUNT(*) FROM Source_Data WHERE id = 'sd-1'");
+    assert(sd_cnt.executeStep() && sd_cnt.getColumn(0).getInt() == 1);
+    sd_cnt.reset();
+
+    assert(fs::exists(db_orphan_path) && read_bytes_file(db_orphan_path) == db_orphan_bytes);
+    assert(fs::exists(disk_orphan_path) && read_bytes_file(disk_orphan_path) == disk_orphan_bytes);
+    assert(fs::exists(live_path) && read_bytes_file(live_path) == live_bytes);
+    assert(list_prune_staging_files(dir).empty());
+
+    auto verify = svc.verify_all();
+    assert(verify.has_value() && verify->missing == 0 && verify->corrupted == 0);
+
+    fs::remove_all(dir);
+    std::cout << "[PASS] test_prune_commit_failure_restores_staged_files\n";
+}
+
+void test_prune_auto_rollback_reconciles_under_lock_no_overwrite_or_resurrection() {
+    // Case A1: mismatched file placed at same path after auto-rollback is neither overwritten nor allowed to drop valid staging
+    {
+        const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_auto_rb_repub_mismatch";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string db_path = (dir / "lyra.db").string();
+        SqliteDatabaseContext real_ctx(db_path);
+
+        const std::string orig_bytes = "orphan-content-before-auto-rollback";
+        const std::string sentinel = "concurrently-written-mismatched-bytes";
+        const auto [hash, cas_path] = put_cas_file(dir, orig_bytes, ".txt");
+        insert_asset(real_ctx.get_db(), hash, "text/plain", "text", static_cast<int64_t>(orig_bytes.size()));
+
+        CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &inner) {
+            inner.reset();
+            write_bytes_file(cas_path, sentinel);
+            throw std::runtime_error("simulated SQLITE_FULL after auto-rollback");
+        });
+
+        CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value() && res.error().type == ErrorType::DatabaseError);
+        assert(fs::exists(cas_path) && read_bytes_file(cas_path) == sentinel);
+        const auto staged = list_prune_staging_files(dir);
+        assert(staged.size() == 1 && read_bytes_file(staged[0]) == orig_bytes);
+
+        // Follow-up stats, dry-run, and Phase 7d must keep the valid staged backup when canonical bytes mismatch SHA-256.
+        {
+            SQLite::Statement s(real_ctx.get_db(), "DELETE FROM Asset WHERE file_hash = ?");
+            s.bind(1, hash);
+            s.exec();
+        }
+        insert_live_audio(real_ctx.get_db(), "pcm_corrupt_canonical", hash, static_cast<int64_t>(orig_bytes.size()));
+        CasMaintenanceService followup_svc(real_ctx, dir.string(), db_path);
+        auto st_res = followup_svc.get_stats();
+        assert(st_res.has_value() && st_res->has_disk_mismatch && st_res->orphaned_count == 0);
+        auto dry_res = followup_svc.prune_orphans(true);
+        assert(dry_res.has_value() && dry_res->deleted_count == 0 && dry_res->orphans.empty());
+        auto run_res = followup_svc.prune_orphans(false);
+        assert(run_res.has_value() && run_res->deleted_count == 0 && run_res->freed_bytes == 0);
+        assert(run_res->failed_files.size() == 1);
+        assert(run_res->failed_files[0].file_hash == hash);
+        assert(run_res->failed_files[0].source == "prune_staging");
+        assert(run_res->failed_files[0].stage == "restore_staging");
+        assert(read_bytes_file(cas_path) == sentinel);
+        const auto staged_after_7d = list_prune_staging_files(dir);
+        assert(staged_after_7d.size() == 1 && read_bytes_file(staged_after_7d[0]) == orig_bytes);
+        fs::remove_all(dir);
+    }
+
+    // Case A2: matching SHA-256 file concurrently republished at same path is kept untouched and duplicate staging is removed
+    {
+        const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_auto_rb_repub_match";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string db_path = (dir / "lyra.db").string();
+        SqliteDatabaseContext real_ctx(db_path);
+
+        const std::string orig_bytes = "orphan-content-before-auto-rollback";
+        const auto [hash, cas_path] = put_cas_file(dir, orig_bytes, ".txt");
+        const fs::path probe_link = dir / "republished_inode_probe";
+        insert_asset(real_ctx.get_db(), hash, "text/plain", "text", static_cast<int64_t>(orig_bytes.size()));
+
+        CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &inner) {
+            inner.reset();
+            write_bytes_file(cas_path, orig_bytes);
+            fs::create_hard_link(cas_path, probe_link);
+            throw std::runtime_error("simulated SQLITE_FULL after valid republish");
+        });
+
+        CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value() && res.error().type == ErrorType::DatabaseError);
+        assert(fs::exists(cas_path) && read_bytes_file(cas_path) == orig_bytes);
+        assert(fs::equivalent(cas_path, probe_link));
+        assert(list_prune_staging_files(dir).empty());
+        fs::remove_all(dir);
+    }
+
+    // Case B: after auto-rollback, a concurrent prune deletes the Asset row -> staged file must NOT be resurrected
+    {
+        const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_auto_rb_pruned";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string db_path = (dir / "lyra.db").string();
+        SqliteDatabaseContext real_ctx(db_path);
+
+        const std::string orig_bytes = "orphan-deleted-by-concurrent-pruner";
+        const auto [hash, cas_path] = put_cas_file(dir, orig_bytes, ".txt");
+        insert_asset(real_ctx.get_db(), hash, "text/plain", "text", static_cast<int64_t>(orig_bytes.size()));
+
+        CasMaintenanceService concurrent_svc(real_ctx, dir.string(), db_path);
+        CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &inner) {
+            inner.reset();
+            auto other = concurrent_svc.prune_orphans(false);
+            assert(other.has_value() && other->deleted_count == 1);
+            throw std::runtime_error("simulated SQLITE_FULL after concurrent prune");
+        });
+
+        CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value() && res.error().type == ErrorType::DatabaseError);
+        assert(!fs::exists(cas_path));
+        assert(list_prune_staging_files(dir).empty());
+        fs::remove_all(dir);
+    }
+
+    // Case C: after auto-rollback, same hash is republished under sibling extension .lrc -> .txt must NOT be resurrected
+    {
+        const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_auto_rb_sibling_ext";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string db_path = (dir / "lyra.db").string();
+        SqliteDatabaseContext real_ctx(db_path);
+
+        const std::string orig_bytes = "lyrics-republished-as-lrc";
+        const auto [hash, txt_path] = put_cas_file(dir, orig_bytes, ".txt");
+        const fs::path lrc_path = utils::StorageHelper::resolve_cas_path(dir.string(), hash, ".lrc");
+        insert_asset(real_ctx.get_db(), hash, "text/plain", "text", static_cast<int64_t>(orig_bytes.size()));
+
+        CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &inner) {
+            inner.reset();
+            write_bytes_file(lrc_path, orig_bytes);
+            throw std::runtime_error("simulated SQLITE_FULL after sibling republish");
+        });
+
+        CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value() && res.error().type == ErrorType::DatabaseError);
+        assert(!fs::exists(txt_path));
+        assert(fs::exists(lrc_path) && read_bytes_file(lrc_path) == orig_bytes);
+        assert(list_prune_staging_files(dir).empty());
+        fs::remove_all(dir);
+    }
+
+#ifndef _WIN32
+    // Case D: dangling symlink placed at original_path after auto-rollback must NOT be replaced
+    {
+        const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_auto_rb_symlink";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string db_path = (dir / "lyra.db").string();
+        SqliteDatabaseContext real_ctx(db_path);
+
+        const std::string orig_bytes = "orphan-replaced-by-dangling-symlink";
+        const auto [hash, cas_path] = put_cas_file(dir, orig_bytes, ".txt");
+        insert_asset(real_ctx.get_db(), hash, "text/plain", "text", static_cast<int64_t>(orig_bytes.size()));
+
+        CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &inner) {
+            inner.reset();
+            fs::create_symlink(dir / "nonexistent_target", cas_path);
+            throw std::runtime_error("simulated SQLITE_FULL with dangling symlink");
+        });
+
+        CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value() && res.error().type == ErrorType::DatabaseError);
+        std::error_code ec;
+        assert(fs::is_symlink(fs::symlink_status(cas_path, ec)) && !ec);
+        const auto staged_after_rb = list_prune_staging_files(dir);
+        assert(staged_after_rb.size() == 1);
+        assert(read_bytes_file(staged_after_rb[0]) == orig_bytes);
+
+        // If the Asset is actively referenced, Phase 7d must also keep the staged copy intact and report restore_staging failure.
+        {
+            SQLite::Statement s(real_ctx.get_db(), "DELETE FROM Asset WHERE file_hash = ?");
+            s.bind(1, hash);
+            s.exec();
+        }
+        insert_live_audio(real_ctx.get_db(), "pcm_dangling_sym", hash, static_cast<int64_t>(orig_bytes.size()));
+        CasMaintenanceService recovery_svc(real_ctx, dir.string(), db_path);
+        auto rec_res = recovery_svc.prune_orphans(false);
+        assert(rec_res.has_value());
+        assert(rec_res->deleted_count == 0);
+        assert(rec_res->freed_bytes == 0);
+        assert(rec_res->failed_files.size() == 1);
+        assert(rec_res->failed_files[0].file_hash == hash);
+        assert(rec_res->failed_files[0].source == "prune_staging");
+        assert(rec_res->failed_files[0].stage == "restore_staging");
+        assert(fs::is_symlink(fs::symlink_status(cas_path, ec)) && !ec);
+        const auto staged_after_7d = list_prune_staging_files(dir);
+        assert(staged_after_7d.size() == 1);
+        assert(read_bytes_file(staged_after_7d[0]) == orig_bytes);
+        fs::remove_all(dir);
+    }
+#endif
+
+#ifndef _WIN32
+    // Case D2: non-dangling symlink pointing to a regular file (even with matching bytes) must NOT satisfy canonical check
+    {
+        const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_auto_rb_live_symlink";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string db_path = (dir / "lyra.db").string();
+        SqliteDatabaseContext real_ctx(db_path);
+
+        const std::string orig_bytes = "orphan-replaced-by-non-dangling-symlink";
+        const auto [hash, cas_path] = put_cas_file(dir, orig_bytes, ".txt");
+        const fs::path external_target = dir / "external_target.bin";
+        write_bytes_file(external_target, orig_bytes);
+        insert_asset(real_ctx.get_db(), hash, "text/plain", "text", static_cast<int64_t>(orig_bytes.size()));
+
+        CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &inner) {
+            inner.reset();
+            fs::create_symlink(external_target, cas_path);
+            throw std::runtime_error("simulated SQLITE_FULL with non-dangling symlink");
+        });
+
+        CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value() && res.error().type == ErrorType::DatabaseError);
+        std::error_code ec;
+        assert(fs::is_symlink(fs::symlink_status(cas_path, ec)) && !ec);
+        const auto staged_after_rb = list_prune_staging_files(dir);
+        assert(staged_after_rb.size() == 1 && read_bytes_file(staged_after_rb[0]) == orig_bytes);
+
+        {
+            SQLite::Statement s(real_ctx.get_db(), "DELETE FROM Asset WHERE file_hash = ?");
+            s.bind(1, hash);
+            s.exec();
+        }
+        insert_live_audio(real_ctx.get_db(), "pcm_live_sym", hash, static_cast<int64_t>(orig_bytes.size()));
+        CasMaintenanceService recovery_svc(real_ctx, dir.string(), db_path);
+        auto st_res = recovery_svc.get_stats();
+        assert(st_res.has_value() && st_res->orphaned_count == 0);
+        auto dry_res = recovery_svc.prune_orphans(true);
+        assert(dry_res.has_value() && dry_res->deleted_count == 0 && dry_res->orphans.empty());
+        auto rec_res = recovery_svc.prune_orphans(false);
+        assert(rec_res.has_value() && rec_res->deleted_count == 0 && rec_res->freed_bytes == 0);
+        assert(rec_res->failed_files.size() == 1 && rec_res->failed_files[0].stage == "restore_staging");
+        assert(fs::is_symlink(fs::symlink_status(cas_path, ec)) && !ec);
+        const auto staged_after_7d = list_prune_staging_files(dir);
+        assert(staged_after_7d.size() == 1 && read_bytes_file(staged_after_7d[0]) == orig_bytes);
+
+        // Once a genuine regular file with matching SHA-256 coexists beside the symlink, duplicate staging is reclaimed.
+        const fs::path real_sibling = cas_path.parent_path() / (hash + ".wav");
+        write_bytes_file(real_sibling, orig_bytes);
+        auto cleanup_res = recovery_svc.prune_orphans(false);
+        assert(cleanup_res.has_value() && cleanup_res->deleted_count == 1 && cleanup_res->failed_files.empty());
+        assert(list_prune_staging_files(dir).empty());
+        assert(fs::exists(real_sibling) && read_bytes_file(real_sibling) == orig_bytes);
+        fs::remove_all(dir);
+    }
+#endif
+
+    // Case F1: write lock still held + EEXIST against mismatched regular file preserves both target and staged backup
+    {
+        const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_locked_rb_mismatch";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string db_path = (dir / "lyra.db").string();
+        SqliteDatabaseContext real_ctx(db_path);
+
+        const std::string orig_bytes = "locked-rollback-valid-staged-bytes";
+        const std::string corrupt_bytes = "locked-rollback-external-corrupt";
+        const auto [hash, cas_path] = put_cas_file(dir, orig_bytes, ".txt");
+        insert_asset(real_ctx.get_db(), hash, "text/plain", "text", static_cast<int64_t>(orig_bytes.size()));
+
+        CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &) {
+            write_bytes_file(cas_path, corrupt_bytes);
+            throw SQLite::Exception("database or disk is full");
+        });
+
+        CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value() && res.error().type == ErrorType::DatabaseError);
+        assert(fs::exists(cas_path) && read_bytes_file(cas_path) == corrupt_bytes);
+        const auto staged = list_prune_staging_files(dir);
+        assert(staged.size() == 1 && read_bytes_file(staged[0]) == orig_bytes);
+        fs::remove_all(dir);
+    }
+
+    // Case F2: write lock still held + EEXIST against identical regular file keeps target inode and removes duplicate staging
+    {
+        const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_locked_rb_match";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string db_path = (dir / "lyra.db").string();
+        SqliteDatabaseContext real_ctx(db_path);
+
+        const std::string orig_bytes = "locked-rollback-identical-bytes";
+        const auto [hash, cas_path] = put_cas_file(dir, orig_bytes, ".txt");
+        const fs::path probe_link = dir / "locked_probe_link";
+        insert_asset(real_ctx.get_db(), hash, "text/plain", "text", static_cast<int64_t>(orig_bytes.size()));
+
+        CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &) {
+            write_bytes_file(cas_path, orig_bytes);
+            fs::create_hard_link(cas_path, probe_link);
+            throw SQLite::Exception("database or disk is full");
+        });
+
+        CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value() && res.error().type == ErrorType::DatabaseError);
+        assert(fs::exists(cas_path) && fs::equivalent(cas_path, probe_link));
+        assert(list_prune_staging_files(dir).empty());
+        fs::remove_all(dir);
+    }
+
+    // Case E: multi-extension db_orphan staged in one failed auto-rollback transaction restores all sibling copies
+    {
+        const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_auto_rb_multi_ext";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string db_path = (dir / "lyra.db").string();
+        SqliteDatabaseContext real_ctx(db_path);
+
+        const std::string orig_bytes = "multi-ext-orphan-bytes";
+        const auto [hash, flac_path] = put_cas_file(dir, orig_bytes, ".flac");
+        const fs::path wav_path = flac_path.parent_path() / (hash + ".wav");
+        write_bytes_file(wav_path, "legacy-sibling-bytes-different-content");
+        insert_asset(real_ctx.get_db(), hash, "audio/flac", "audio", static_cast<int64_t>(orig_bytes.size()));
+
+        CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &inner) {
+            inner.reset();
+            throw std::runtime_error("simulated SQLITE_FULL with multi-ext orphan");
+        });
+
+        CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value() && res.error().type == ErrorType::DatabaseError);
+        assert(fs::exists(flac_path) && read_bytes_file(flac_path) == orig_bytes);
+        assert(fs::exists(wav_path) && read_bytes_file(wav_path) == "legacy-sibling-bytes-different-content");
+        assert(list_prune_staging_files(dir).empty());
+        fs::remove_all(dir);
+    }
+
+    std::cout << "[PASS] test_prune_auto_rollback_reconciles_under_lock_no_overwrite_or_resurrection\n";
+}
+
+void test_prune_stage_rename_failure_rolls_back_group_savepoint_and_reports() {
+#ifndef _WIN32
+    if (::geteuid() == 0) {
+        std::cout << "[SKIP] test_prune_stage_rename_failure_rolls_back_group_savepoint_and_reports (running as root)\n";
+        return;
+    }
+    const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_stage_fail_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string db_path = (dir / "lyra.db").string();
+
+    SqliteDatabaseContext db_ctx(db_path);
+    auto &db = db_ctx.get_db();
+
+    const auto [pair_bytes, pair_lower] = find_payload_with_alpha_shard("cross-case-savepoint-pair");
+    const std::string pair_upper = to_upper_ascii(pair_lower);
+    const fs::path lower_path = utils::StorageHelper::resolve_cas_path(dir.string(), pair_lower, ".txt");
+    const fs::path upper_path = utils::StorageHelper::resolve_cas_path(dir.string(), pair_upper, ".txt");
+    assert(lower_path.parent_path() != upper_path.parent_path());
+    write_bytes_file(lower_path, pair_bytes);
+    write_bytes_file(upper_path, pair_bytes);
+    insert_asset(db, pair_lower, "text/plain", "text", static_cast<int64_t>(pair_bytes.size()));
+    insert_asset(db, pair_upper, "text/plain", "text", static_cast<int64_t>(pair_bytes.size()));
+    {
+        SQLite::Statement s(db, "INSERT INTO Source_Data (id, file_hash, source_type, original_path) VALUES ('sd-lower', ?, 'file', '/docs/lower.txt')");
+        s.bind(1, pair_lower);
+        s.exec();
+        s.reset();
+        SQLite::Statement s2(db, "INSERT INTO Source_Data (id, file_hash, source_type, original_path) VALUES ('sd-upper', ?, 'file', '/docs/upper.txt')");
+        s2.bind(1, pair_upper);
+        s2.exec();
+        s2.reset();
+    }
+
+    const std::string disk_bytes = "readonly-disk-orphan-content";
+    const auto [disk_hash, disk_path_obj] = put_cas_file(dir, disk_bytes, ".txt");
+
+    const std::string ok_bytes = "writable-disk-orphan-content";
+    const auto [ok_hash, ok_path_obj] = put_cas_file(dir, ok_bytes, ".txt");
+
+    const auto ro_perms = fs::perms::owner_read | fs::perms::owner_exec |
+                          fs::perms::group_read | fs::perms::group_exec |
+                          fs::perms::others_read | fs::perms::others_exec;
+    const auto rw_perms = ro_perms | fs::perms::owner_write;
+    fs::permissions(upper_path.parent_path(), ro_perms, fs::perm_options::replace);
+    fs::permissions(disk_path_obj.parent_path(), ro_perms, fs::perm_options::replace);
+
+    CasMaintenanceService svc(db_ctx, dir.string(), db_path);
+    auto res = svc.prune_orphans(false);
+
+    fs::permissions(upper_path.parent_path(), rw_perms, fs::perm_options::replace);
+    fs::permissions(disk_path_obj.parent_path(), rw_perms, fs::perm_options::replace);
+
+    assert(res.has_value());
+    assert(res->deleted_count == 1);
+    assert(res->orphans.size() == 1 && res->orphans[0].file_hash == ok_hash);
+    assert(res->freed_bytes == static_cast<int64_t>(ok_bytes.size()));
+    assert(!fs::exists(ok_path_obj));
+    assert(fs::exists(lower_path) && read_bytes_file(lower_path) == pair_bytes);
+    assert(fs::exists(upper_path) && read_bytes_file(upper_path) == pair_bytes);
+    assert(fs::exists(disk_path_obj));
+    assert(list_prune_staging_files(dir).empty());
+    assert(res->failed_files.size() == 2);
+
+    SQLite::Statement acnt(db, "SELECT COUNT(*) FROM Asset WHERE file_hash IN (?, ?)");
+    acnt.bind(1, pair_lower);
+    acnt.bind(2, pair_upper);
+    assert(acnt.executeStep() && acnt.getColumn(0).getInt() == 2);
+    acnt.reset();
+
+    SQLite::Statement scnt(db, "SELECT COUNT(*) FROM Source_Data WHERE id IN ('sd-lower', 'sd-upper')");
+    assert(scnt.executeStep() && scnt.getColumn(0).getInt() == 2);
+    scnt.reset();
+
+    bool saw_db_fail = false;
+    bool saw_disk_fail = false;
+    for (const auto &f : res->failed_files) {
+        assert(f.stage == "stage_rename" && !f.reason.empty());
+        if (f.file_hash == pair_upper) {
+            assert(f.source == "db_orphan" && f.path == upper_path.string());
+            saw_db_fail = true;
+        } else if (f.file_hash == disk_hash) {
+            assert(f.source == "disk_untracked" && f.path == disk_path_obj.string());
+            saw_disk_fail = true;
+        }
+    }
+    assert(saw_db_fail && saw_disk_fail);
+
+    auto retry = svc.prune_orphans(false);
+    assert(retry.has_value());
+    assert(retry->deleted_count == 3);
+    assert(retry->orphans.size() == 3);
+    assert(retry->failed_files.empty());
+    assert(retry->freed_bytes == static_cast<int64_t>(pair_bytes.size() * 2 + disk_bytes.size()));
+    int db_orphan_retried = 0;
+    for (const auto &o : retry->orphans) {
+        if (o.file_hash == pair_lower || o.file_hash == pair_upper) {
+            assert(o.source == "db_orphan");
+            assert(o.source_data.size() == 1);
+            db_orphan_retried++;
+        }
+    }
+    assert(db_orphan_retried == 2);
+
+    fs::remove_all(dir);
+    std::cout << "[PASS] test_prune_stage_rename_failure_rolls_back_group_savepoint_and_reports\n";
+#endif
+}
+
+void test_prune_post_commit_remove_failure_reported_visible_and_retried() {
+#ifndef _WIN32
+    if (::geteuid() == 0) {
+        std::cout << "[SKIP] test_prune_post_commit_remove_failure_reported_visible_and_retried (running as root)\n";
+        return;
+    }
+    const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_post_commit_fail_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string db_path = (dir / "lyra.db").string();
+
+    SqliteDatabaseContext real_ctx(db_path);
+    const std::string db_bytes = "post-commit-remove-fail-db-orphan";
+    const auto [db_hash, db_path_obj] = put_cas_file(dir, db_bytes, ".txt");
+    insert_asset(real_ctx.get_db(), db_hash, "text/plain", "text", static_cast<int64_t>(db_bytes.size()));
+
+    const std::string disk_bytes = "post-commit-remove-fail-disk-orphan";
+    const auto [disk_hash, disk_path_obj] = put_cas_file(dir, disk_bytes, ".txt");
+    const int64_t expected_total = static_cast<int64_t>(db_bytes.size() + disk_bytes.size());
+
+    const auto ro_perms = fs::perms::owner_read | fs::perms::owner_exec |
+                          fs::perms::group_read | fs::perms::group_exec |
+                          fs::perms::others_read | fs::perms::others_exec;
+    const auto rw_perms = ro_perms | fs::perms::owner_write;
+
+    bool lock_applied = false;
+    CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &inner) {
+        inner->commit();
+        if (!lock_applied) {
+            lock_applied = true;
+            fs::permissions(db_path_obj.parent_path(), ro_perms, fs::perm_options::replace);
+            fs::permissions(disk_path_obj.parent_path(), ro_perms, fs::perm_options::replace);
+        }
+    });
+
+    CasMaintenanceService svc(hook_ctx, dir.string(), db_path);
+    auto res = svc.prune_orphans(false);
+
+    assert(lock_applied);
+    assert(res.has_value());
+    assert(res->deleted_count == 0 && res->orphans.empty() && res->freed_bytes == 0);
+    assert(!fs::exists(db_path_obj) && !fs::exists(disk_path_obj));
+    assert(res->failed_files.size() == 2);
+    for (const auto &f : res->failed_files) {
+        assert(f.stage == "remove" && !f.reason.empty());
+        assert(fs::exists(f.path));
+        assert(fs::path(f.path).filename().string().rfind(".tmp_prune_", 0) == 0);
+        assert((f.file_hash == db_hash && f.source == "db_orphan") ||
+               (f.file_hash == disk_hash && f.source == "disk_untracked"));
+    }
+
+    CasMaintenanceService plain_svc(real_ctx, dir.string(), db_path);
+    auto stats = plain_svc.get_stats();
+    assert(stats.has_value());
+    assert(stats->disk_objects == 2);
+    assert(stats->disk_bytes == expected_total);
+    assert(stats->has_disk_mismatch);
+    assert(stats->orphaned_count == 2);
+    assert(stats->orphaned_bytes == expected_total);
+
+    auto verify = plain_svc.verify_all();
+    assert(verify.has_value());
+    assert(verify->untracked == 2);
+    assert(verify->mismatches.size() == 2);
+
+    auto dry = plain_svc.prune_orphans(true);
+    assert(dry.has_value());
+    assert(dry->deleted_count == 2);
+    assert(dry->freed_bytes == expected_total);
+    assert(dry->orphans.size() == 2);
+    assert(dry->failed_files.empty());
+    for (const auto &o : dry->orphans) {
+        assert(o.source == "prune_staging");
+    }
+
+    fs::permissions(db_path_obj.parent_path(), rw_perms, fs::perm_options::replace);
+    fs::permissions(disk_path_obj.parent_path(), rw_perms, fs::perm_options::replace);
+
+    auto retry = plain_svc.prune_orphans(false);
+    assert(retry.has_value());
+    assert(retry->failed_files.empty());
+    assert(retry->deleted_count == 2);
+    assert(retry->orphans.size() == 2);
+    assert(retry->orphans[0].source == "prune_staging");
+    assert(retry->freed_bytes == expected_total);
+    assert(list_prune_staging_files(dir).empty());
+    assert(!fs::exists(db_path_obj.parent_path()));
+    assert(!fs::exists(disk_path_obj.parent_path()));
+
+    fs::remove_all(dir);
+    std::cout << "[PASS] test_prune_post_commit_remove_failure_reported_visible_and_retried\n";
+#endif
+}
+
+void test_prune_reconciles_abandoned_staging_safely() {
+    const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_reconcile_staging_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string db_path = (dir / "lyra.db").string();
+
+    SqliteDatabaseContext db_ctx(db_path);
+    auto &db = db_ctx.get_db();
+
+    // A: live Asset missing canonical, two staged extensions (.flac and .wav) -> restore .flac only, remove .wav duplicate
+    const std::string bytes_a = "referenced-asset-a-two-staged-extensions";
+    const std::string hash_a = utils::Sha256::hash_string(bytes_a);
+    const fs::path canon_a_flac = utils::StorageHelper::resolve_cas_path(dir.string(), hash_a, ".flac");
+    const fs::path canon_a_wav = utils::StorageHelper::resolve_cas_path(dir.string(), hash_a, ".wav");
+    const fs::path staged_a_flac = canon_a_flac.parent_path() / (".tmp_prune_11111111-2222-4333-8444-555555555551_" + hash_a + ".flac");
+    const fs::path staged_a_wav = canon_a_wav.parent_path() / (".tmp_prune_11111111-2222-4333-8444-555555555552_" + hash_a + ".wav");
+    write_bytes_file(staged_a_flac, bytes_a);
+    write_bytes_file(staged_a_wav, bytes_a);
+    insert_live_audio(db, "pcm_rec_a", hash_a, static_cast<int64_t>(bytes_a.size()));
+
+    // B: live Asset already exists as .lrc, stale staging is sibling .txt -> keep .lrc only, delete stale .txt staging
+    const std::string bytes_b = "referenced-asset-b-sibling-extension-lrc";
+    const auto [hash_b, canon_b_lrc] = put_cas_file(dir, bytes_b, ".lrc");
+    const fs::path canon_b_txt = utils::StorageHelper::resolve_cas_path(dir.string(), hash_b, ".txt");
+    const fs::path staged_b_txt = canon_b_lrc.parent_path() / (".tmp_prune_11111111-2222-4333-8444-555555555553_" + hash_b + ".txt");
+    write_bytes_file(staged_b_txt, bytes_b);
+    insert_live_audio(db, "pcm_rec_b", hash_b, static_cast<int64_t>(bytes_b.size()));
+
+    // C: only lowercase Asset exists, uppercase staging sits in uppercase shard -> remove uppercase staging
+    const auto [bytes_c, hash_c_lower] = find_payload_with_alpha_shard("referenced-asset-c-case-strict");
+    const std::string hash_c_upper = to_upper_ascii(hash_c_lower);
+    const fs::path canon_c_lower = utils::StorageHelper::resolve_cas_path(dir.string(), hash_c_lower, ".flac");
+    const fs::path canon_c_upper = utils::StorageHelper::resolve_cas_path(dir.string(), hash_c_upper, ".flac");
+    const fs::path staged_c_upper = canon_c_upper.parent_path() / (".tmp_prune_11111111-2222-4333-8444-555555555554_" + hash_c_upper + ".flac");
+    write_bytes_file(canon_c_lower, bytes_c);
+    write_bytes_file(staged_c_upper, bytes_c);
+    insert_live_audio(db, "pcm_rec_c", hash_c_lower, static_cast<int64_t>(bytes_c.size()));
+
+    // D: live Asset missing canonical, staged bytes corrupted -> keep staged, do NOT restore, report restore_staging failure
+    const std::string bytes_d = "referenced-asset-d-expected-bytes";
+    const std::string hash_d = utils::Sha256::hash_string(bytes_d);
+    const fs::path canon_d = utils::StorageHelper::resolve_cas_path(dir.string(), hash_d, ".wav");
+    const fs::path staged_d = canon_d.parent_path() / (".tmp_prune_11111111-2222-4333-8444-555555555555_" + hash_d + ".wav");
+    write_bytes_file(staged_d, "corrupted-bytes-do-not-promote");
+    insert_live_audio(db, "pcm_rec_d", hash_d, static_cast<int64_t>(bytes_d.size()));
+
+    // E: untracked committed staging file -> removed selectively
+    const std::string bytes_e = "committed-orphan-e-abandoned-staging";
+    const std::string hash_e = utils::Sha256::hash_string(bytes_e);
+    const fs::path staged_e = utils::StorageHelper::resolve_cas_dir(dir.string(), hash_e) /
+                              (".tmp_prune_11111111-2222-4333-8444-555555555556_" + hash_e + ".flac");
+    write_bytes_file(staged_e, bytes_e);
+
+    // F: unrelated StorageHelper staging temp file -> never touched
+    const fs::path foreign_tmp = dir / "objects" / "ab" / "cd" / ".tmp_11111111-2222-4333-8444-555555555557";
+    write_bytes_file(foreign_tmp, "in-flight-upload-staging");
+
+    CasMaintenanceService svc(db_ctx, dir.string(), db_path);
+
+    auto empty_sel = svc.prune_orphans(false, std::vector<std::string>{});
+    assert(empty_sel.has_value() && empty_sel->deleted_count == 0 && empty_sel->freed_bytes == 0 && empty_sel->failed_files.empty());
+    assert(fs::exists(staged_e));
+
+    auto sel_e = svc.prune_orphans(false, std::vector<std::string>{hash_e});
+    assert(sel_e.has_value() && sel_e->deleted_count == 1 && sel_e->orphans.size() == 1);
+    assert(sel_e->orphans[0].source == "prune_staging" && sel_e->orphans[0].file_hash == hash_e);
+    assert(sel_e->freed_bytes == static_cast<int64_t>(bytes_e.size()));
+    assert(sel_e->failed_files.empty());
+    assert(!fs::exists(staged_e));
+    assert(fs::exists(staged_a_flac) && fs::exists(staged_b_txt) && fs::exists(staged_c_upper) && fs::exists(staged_d));
+
+    auto dry = svc.prune_orphans(true);
+    assert(dry.has_value());
+    assert(dry->deleted_count == 3);
+    assert(dry->freed_bytes == static_cast<int64_t>(bytes_a.size() + bytes_b.size() + bytes_c.size()));
+    assert(fs::exists(staged_a_flac) && fs::exists(staged_a_wav) && fs::exists(staged_b_txt) && fs::exists(staged_c_upper) && fs::exists(staged_d));
+
+    auto full = svc.prune_orphans(false);
+    assert(full.has_value());
+    assert(full->deleted_count == 3);
+    assert(full->orphans.size() == 3);
+    assert(full->freed_bytes == static_cast<int64_t>(bytes_a.size() + bytes_b.size() + bytes_c.size()));
+    assert(fs::exists(canon_a_flac) && read_bytes_file(canon_a_flac) == bytes_a);
+    assert(!fs::exists(canon_a_wav) && !fs::exists(staged_a_flac) && !fs::exists(staged_a_wav));
+    assert(fs::exists(canon_b_lrc) && read_bytes_file(canon_b_lrc) == bytes_b);
+    assert(!fs::exists(canon_b_txt) && !fs::exists(staged_b_txt));
+    assert(fs::exists(canon_c_lower) && !fs::exists(canon_c_upper) && !fs::exists(staged_c_upper));
+    assert(!fs::exists(canon_d) && fs::exists(staged_d));
+    assert(full->failed_files.size() == 1);
+    assert(full->failed_files[0].file_hash == hash_d);
+    assert(full->failed_files[0].source == "prune_staging");
+    assert(full->failed_files[0].stage == "restore_staging");
+    assert(full->failed_files[0].reason.find("SHA-256 mismatch") != std::string::npos);
+    assert(fs::exists(foreign_tmp));
+
+    fs::remove_all(dir);
+#ifndef _WIN32
+    // Case G: db_orphan whose only disk copy is an abandoned staging file failing Phase 8 cleanup
+    //         must NOT simultaneously appear in result.orphans / deleted_count.
+    if (::geteuid() != 0) {
+        const fs::path dir_g = fs::temp_directory_path() / "lyra_cas_maint_cleanup_staging_fail";
+        fs::remove_all(dir_g);
+        fs::create_directories(dir_g);
+        const std::string db_path_g = (dir_g / "lyra.db").string();
+        SqliteDatabaseContext real_ctx_g(db_path_g);
+
+        const std::string payload = "db-orphan-only-in-abandoned-staging";
+        const std::string hash = utils::Sha256::hash_string(payload);
+        const fs::path shard = utils::StorageHelper::resolve_cas_dir(dir_g.string(), hash);
+        const fs::path staged = shard / (".tmp_prune_99999999-8888-4777-8666-555555555555_" + hash + ".txt");
+        write_bytes_file(staged, payload);
+        insert_asset(real_ctx_g.get_db(), hash, "text/plain", "text", static_cast<int64_t>(payload.size()));
+
+        CommitHookDatabaseContext hook_ctx_g(real_ctx_g, [&](std::unique_ptr<ITransaction> &inner) {
+            inner->commit();
+            fs::permissions(shard, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+        });
+
+        CasMaintenanceService svc_g(hook_ctx_g, dir_g.string(), db_path_g);
+        auto res_g = svc_g.prune_orphans(false);
+        fs::permissions(shard, fs::perms::owner_all, fs::perm_options::replace);
+        assert(res_g.has_value());
+        assert(res_g->deleted_count == 0);
+        assert(res_g->orphans.empty());
+        assert(res_g->failed_files.size() == 1);
+        assert(res_g->failed_files[0].file_hash == hash);
+        assert(res_g->failed_files[0].source == "prune_staging");
+        assert(res_g->failed_files[0].stage == "cleanup_staging");
+        assert(fs::exists(staged));
+        fs::remove_all(dir_g);
+    }
+#endif
+
+    std::cout << "[PASS] test_prune_reconciles_abandoned_staging_safely\n";
+}
+
+void test_prune_long_filename_and_unmapped_bare_staging_guard() {
+    const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_long_name_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string db_path = (dir / "lyra.db").string();
+
+    SqliteDatabaseContext real_ctx(db_path);
+    auto &db = real_ctx.get_db();
+
+    // 193-byte canonical filename -> staged name is 241 bytes and retains full original filename suffix.
+    const std::string long_ext = "." + std::string(128, 'a');
+    const std::string long_bytes = "long-extension-orphan-content";
+    const auto [long_hash, long_path] = put_cas_file(dir, long_bytes, long_ext);
+    assert(long_path.filename().string().size() == 193);
+    insert_asset(db, long_hash, "application/octet-stream", "other", static_cast<int64_t>(long_bytes.size()));
+
+    CommitHookDatabaseContext hook_ctx(real_ctx, [&](std::unique_ptr<ITransaction> &) {
+        const auto staged = list_prune_staging_files(dir);
+        assert(staged.size() == 1);
+        const std::string sname = staged[0].filename().string();
+        assert(sname.size() == 48 + 193);
+        assert(sname.substr(48) == long_path.filename().string());
+        throw SQLite::Exception("database or disk is full");
+    });
+
+    CasMaintenanceService hook_svc(hook_ctx, dir.string(), db_path);
+    auto fail_res = hook_svc.prune_orphans(false);
+    assert(!fail_res.has_value() && fail_res.error().type == ErrorType::DatabaseError);
+    assert(fs::exists(long_path) && read_bytes_file(long_path) == long_bytes);
+
+    // Pre-existing unmapped bare .tmp_prune_<uuid> matching a tracked Asset missing its canonical file MUST NOT be deleted.
+    const std::string protected_bytes = "unmapped-bare-staging-matches-live-asset";
+    const std::string protected_hash = utils::Sha256::hash_string(protected_bytes);
+    const fs::path bare_protected =
+        utils::StorageHelper::resolve_cas_dir(dir.string(), protected_hash) /
+        ".tmp_prune_22222222-3333-4444-8555-666666666661";
+    write_bytes_file(bare_protected, protected_bytes);
+    insert_live_audio(db, "pcm_bare_prot", protected_hash, static_cast<int64_t>(protected_bytes.size()));
+
+    // Pre-existing unmapped bare .tmp_prune_<uuid> NOT matching any missing tracked Asset is safely cleaned up.
+    const std::string stray_bytes = "unmapped-bare-staging-stray-orphan";
+    const fs::path bare_stray = dir / "objects" / "00" / "11" / ".tmp_prune_22222222-3333-4444-8555-666666666662";
+    write_bytes_file(bare_stray, stray_bytes);
+
+    CasMaintenanceService svc(real_ctx, dir.string(), db_path);
+    // Selective dry-run and delete by filename emitted for hashless prune_staging entries
+    const std::string stray_name = bare_stray.filename().string();
+    auto dry_sel = svc.prune_orphans(true, std::vector<std::string>{stray_name});
+    assert(dry_sel.has_value());
+    assert(dry_sel->orphans.size() == 1);
+    assert(dry_sel->orphans[0].file_hash == stray_name);
+    assert(dry_sel->orphans[0].source == "prune_staging");
+
+    auto sel_res = svc.prune_orphans(false, std::vector<std::string>{stray_name});
+    assert(sel_res.has_value());
+    assert(sel_res->deleted_count == 1);
+    assert(sel_res->orphans.size() == 1 && sel_res->orphans[0].file_hash == stray_name);
+    assert(sel_res->failed_files.empty());
+    assert(!fs::exists(bare_stray));
+    assert(fs::exists(long_path));
+    assert(fs::exists(bare_protected));
+
+    auto res = svc.prune_orphans(false);
+    assert(res.has_value());
+    assert(!fs::exists(long_path));
+    assert(fs::exists(bare_protected));
+    assert(res->failed_files.size() == 1);
+    assert(res->failed_files[0].file_hash == bare_protected.filename().string());
+    assert(res->failed_files[0].source == "prune_staging");
+    assert(res->failed_files[0].stage == "cleanup_staging");
+    assert(res->failed_files[0].path == bare_protected.string());
+
+    // Placing a corrupted canonical file for protected_hash must STILL keep the valid bare staging backup.
+    const fs::path corrupt_canonical =
+        utils::StorageHelper::resolve_cas_dir(dir.string(), protected_hash) / (protected_hash + ".wav");
+    write_bytes_file(corrupt_canonical, "corrupted-canonical-payload");
+    auto st_corrupt = svc.get_stats();
+    assert(st_corrupt.has_value() && st_corrupt->orphaned_count == 0);
+    auto dry_corrupt = svc.prune_orphans(true);
+    assert(dry_corrupt.has_value() && dry_corrupt->deleted_count == 0);
+    auto res_corrupt = svc.prune_orphans(false);
+    assert(res_corrupt.has_value() && res_corrupt->deleted_count == 0);
+    assert(fs::exists(bare_protected));
+    assert(res_corrupt->failed_files.size() == 1 && res_corrupt->failed_files[0].stage == "cleanup_staging");
+    fs::remove(corrupt_canonical);
+
+#ifndef _WIN32
+    // Placing a non-dangling symlink pointing to matching bytes must ALSO keep the valid bare staging backup.
+    const fs::path sym_target = dir / "bare_sym_target.wav";
+    write_bytes_file(sym_target, protected_bytes);
+    fs::create_symlink(sym_target, corrupt_canonical);
+    auto res_sym = svc.prune_orphans(false);
+    assert(res_sym.has_value() && res_sym->deleted_count == 0);
+    assert(fs::exists(bare_protected));
+    assert(res_sym->failed_files.size() == 1 && res_sym->failed_files[0].stage == "cleanup_staging");
+    fs::remove(corrupt_canonical);
+#endif
+
+    // Replacing canonical with genuine matching bytes allows bare staging cleanup to succeed.
+    write_bytes_file(corrupt_canonical, protected_bytes);
+    auto res_valid = svc.prune_orphans(false);
+    assert(res_valid.has_value() && res_valid->deleted_count == 1 && res_valid->failed_files.empty());
+    assert(!fs::exists(bare_protected));
+
+    fs::remove_all(dir);
+    std::cout << "[PASS] test_prune_long_filename_and_unmapped_bare_staging_guard\n";
+}
+
+void test_prune_rejects_nested_outer_transaction() {
+    const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_nested_tx_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string db_path = (dir / "lyra.db").string();
+
+    SqliteDatabaseContext db_ctx(db_path);
+    CasMaintenanceService svc(db_ctx, dir.string(), db_path);
+
+    {
+        auto outer_tx = db_ctx.begin_transaction();
+        auto empty_res = svc.prune_orphans(false);
+        assert(!empty_res.has_value());
+        assert(empty_res.error().type == ErrorType::Conflict);
+
+        auto empty_filter_res = svc.prune_orphans(false, std::vector<std::string>{});
+        assert(!empty_filter_res.has_value());
+        assert(empty_filter_res.error().type == ErrorType::Conflict);
+
+        auto dry_res = svc.prune_orphans(true);
+        assert(dry_res.has_value());
+    }
+
+    const std::string payload = "orphan-inside-outer-tx";
+    const auto [hash, cas_path] = put_cas_file(dir, payload, ".txt");
+    insert_asset(db_ctx.get_db(), hash, "text/plain", "text", static_cast<int64_t>(payload.size()));
+    {
+        auto outer_tx = db_ctx.begin_transaction();
+        auto res = svc.prune_orphans(false);
+        assert(!res.has_value());
+        assert(res.error().type == ErrorType::Conflict);
+        assert(fs::exists(cas_path));
+        assert(list_prune_staging_files(dir).empty());
+    }
+
+    fs::remove_all(dir);
+    std::cout << "[PASS] test_prune_rejects_nested_outer_transaction\n";
 }
 
 } // namespace
@@ -694,6 +1677,13 @@ int main() {
     test_filesystem_errors_not_swallowed();
     test_symmetric_drift_and_non_utf8_filename();
     test_concurrent_prune_and_text_save_no_data_loss();
+    test_prune_commit_failure_restores_staged_files();
+    test_prune_auto_rollback_reconciles_under_lock_no_overwrite_or_resurrection();
+    test_prune_stage_rename_failure_rolls_back_group_savepoint_and_reports();
+    test_prune_post_commit_remove_failure_reported_visible_and_retried();
+    test_prune_reconciles_abandoned_staging_safely();
+    test_prune_long_filename_and_unmapped_bare_staging_guard();
+    test_prune_rejects_nested_outer_transaction();
     std::cout << "All CasMaintenanceService tests passed!\n";
     return 0;
 }
