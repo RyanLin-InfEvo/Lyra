@@ -662,6 +662,149 @@ void main() {
         );
       },
     );
+
+    test(
+      'P2-4: updateTrack rolls back previous album link when AddTrackAlbum fails after RemoveTrackAlbum',
+      () async {
+        final rollbackBridge =
+            _NonMockTrackAlbumBridge(
+                currentAlbumTitle: 'Original Album',
+                failFirstAddTrackAlbum: true,
+              )
+              ..currentTrackNumber = 3
+              ..albumsById['alb-orig-1'] = 'Original Album';
+        final rollbackService = CoreMusicService(bridge: rollbackBridge);
+
+        await expectLater(
+          () => rollbackService.updateTrack(
+            const Track(
+              id: 'trk-core-1',
+              pcmHash: 'pcm-core-1',
+              title: 'Song A',
+              albumTitle: 'Broken Target Album',
+              trackNumber: 7,
+            ),
+          ),
+          throwsA(
+            isA<LyraBridgeException>().having((e) => e.code, 'code', 404),
+          ),
+        );
+
+        // Verify rollback restored the original album link & track number
+        expect(
+          rollbackBridge.commands.where((c) => c == 'AddTrackAlbum').length,
+          equals(2),
+        );
+        expect(rollbackBridge.currentAlbumTitle, equals('Original Album'));
+        expect(rollbackBridge.currentTrackNumber, equals(3));
+      },
+    );
+
+    test(
+      'S2-CatalogStorm: cover cache deduplicates in-flight RPCs, evicts LRU, and supports scoped invalidation',
+      () async {
+        int trackCoverCalls = 0;
+        int tileCalls = 0;
+        bridge.registerMockHandler('GetTrackCover', (params) async {
+          trackCoverCalls++;
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          final tid = params['track_id'];
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'image_hash': 'img-$tid',
+              'file_hash': 'file-$tid',
+              'path': '/cas/$tid.jpg',
+              'mime_type': 'image/jpeg',
+            },
+          };
+        });
+        bridge.registerMockHandler('GetCollectionCoverTiles', (params) async {
+          tileCalls++;
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'entity_id': params['entity_id'],
+              'mode': 'mosaic',
+              'tiles': <dynamic>[],
+            },
+          };
+        });
+
+        // 1. Concurrent requests for the same key share 1 RPC (in-flight dedup)
+        final results = await Future.wait([
+          service.getTrackCover('trk-001'),
+          service.getTrackCover('trk-001'),
+          service.getTrackCover('trk-001'),
+        ]);
+        expect(trackCoverCalls, equals(1));
+        expect(results.every((r) => r?.filePath == '/cas/trk-001.jpg'), isTrue);
+
+        final tileResults = await Future.wait([
+          service.getCollectionCoverTiles('pl-001'),
+          service.getCollectionCoverTiles('pl-001'),
+        ]);
+        expect(tileCalls, equals(1));
+        expect(tileResults.length, equals(2));
+
+        // 2. Scoped invalidation: mutating pl-001 evicts pl-001 tiles, NOT trk-001 cover
+        await service.addTrackToPlaylist('pl-001', 'trk-002');
+        await service.getTrackCover('trk-001');
+        expect(trackCoverCalls, equals(1)); // Still cached!
+        await service.getCollectionCoverTiles('pl-001');
+        expect(tileCalls, equals(2)); // Re-fetched!
+
+        // 3. LRU eviction: fill cache to capacity (512), touch trk-001, insert 1 more ->
+        // trk-001 survives while the least-recently-used key (k-0) is evicted.
+        final lruBridge = _NonMockTestBridge();
+        await lruBridge.initialize(forceMock: true);
+        addTearDown(lruBridge.dispose);
+        final fetchedIds = <String>[];
+        lruBridge.registerMockHandler('GetTrackCover', (params) {
+          final id = params['track_id'] as String;
+          fetchedIds.add(id);
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'image_hash': 'img-$id',
+              'file_hash': 'file-$id',
+              'path': '/cas/$id.jpg',
+              'mime_type': 'image/jpeg',
+            },
+          };
+        });
+        final lruService = CoreMusicService(bridge: lruBridge);
+        for (int i = 0; i < 512; i++) {
+          await lruService.getTrackCover('k-$i');
+        }
+        fetchedIds.clear();
+        // Touch k-0 so it becomes MRU; k-1 is now LRU
+        await lruService.getTrackCover('k-0');
+        expect(fetchedIds, isEmpty);
+        // Insert 513th entry -> evicts k-1, keeps k-0
+        await lruService.getTrackCover('k-512');
+        fetchedIds.clear();
+        await lruService.getTrackCover('k-0');
+        expect(fetchedIds, isEmpty); // k-0 survived!
+        await lruService.getTrackCover('k-1');
+        expect(fetchedIds, equals(['k-1'])); // k-1 was evicted!
+      },
+    );
+
+    test(
+      'S2-CatalogStorm: queryLibraryTracks returns pre-hydrated projections',
+      () async {
+        final page = await service.queryLibraryTracks(limit: 5, offset: 0);
+        expect(page.items, isNotEmpty);
+        expect(page.totalCount, greaterThanOrEqualTo(page.items.length));
+        expect(page.items.first.versionCount, greaterThanOrEqualTo(1));
+        expect(page.items.first.artists, isNotEmpty);
+      },
+    );
   });
 }
 
@@ -671,12 +814,15 @@ class _NonMockTrackAlbumBridge extends MockLyraBridge {
   int? currentTrackNumber;
   final bool failRemoveTrackAlbum;
   final bool failAddTrackAlbum;
+  final bool failFirstAddTrackAlbum;
+  int _addTrackAlbumAttempts = 0;
   final Map<String, String> albumsById = {};
 
   _NonMockTrackAlbumBridge({
     this.currentAlbumTitle,
     this.failRemoveTrackAlbum = false,
     this.failAddTrackAlbum = false,
+    this.failFirstAddTrackAlbum = false,
   });
 
   @override
@@ -719,7 +865,12 @@ class _NonMockTrackAlbumBridge extends MockLyraBridge {
         currentTrackNumber = null;
         return {'code': 200, 'status': 'success', 'data': {}};
       case 'GetAlbumsByTitle':
-        return {'code': 200, 'status': 'success', 'data': <dynamic>[]};
+        final title = (params?['title'] as String? ?? '').toLowerCase();
+        final matches = albumsById.entries
+            .where((e) => e.value.toLowerCase() == title)
+            .map((e) => {'id': e.key, 'title': e.value})
+            .toList();
+        return {'code': 200, 'status': 'success', 'data': matches};
       case 'CreateAlbum':
         final title = params?['title'] as String? ?? '';
         const newId = 'alb-new-1';
@@ -730,7 +881,9 @@ class _NonMockTrackAlbumBridge extends MockLyraBridge {
           'data': {'id': newId, 'title': title},
         };
       case 'AddTrackAlbum':
-        if (failAddTrackAlbum) {
+        _addTrackAlbumAttempts++;
+        if (failAddTrackAlbum ||
+            (failFirstAddTrackAlbum && _addTrackAlbumAttempts == 1)) {
           return {
             'code': 404,
             'status': 'error',

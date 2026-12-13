@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/bridge/lyra_bridge.dart';
+import '../../core/repositories/track_repository.dart';
 import '../../design_system/contracts/lyra_contracts.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
@@ -143,6 +144,7 @@ class AppShellState extends State<AppShell> {
   List<Album> _albums = [];
   List<Album> _catalogAlbums = [];
   List<Work> _works = [];
+  List<Work> _catalogWorks = [];
   List<Artist> _artists = [];
   List<Artist> _catalogArtists = [];
   List<Playlist> _sidebarPlaylists = [];
@@ -151,6 +153,10 @@ class AppShellState extends State<AppShell> {
   late final Map<String, Set<String>> _taggedTrackIdsByTag;
   bool _hasHydratedTagLinks = false;
   List<CasObject> _casObjects = [];
+  bool _casObjectsLoaded = false;
+  bool _casObjectsDirty = false;
+  int _loadCasObjectsCallId = 0;
+  String? _catalogLoadError;
   String? _selectedPlaylistId;
   String? _selectedAlbumId;
   Album? _transientAlbum;
@@ -323,20 +329,21 @@ class AppShellState extends State<AppShell> {
     _searchFocusNode = FocusNode();
     final bridge = _effectiveBridge;
     _audioDeviceController =
-        widget.audioDeviceController ?? AudioDeviceController(bridge: bridge);
+        widget.audioDeviceController ??
+        AudioDeviceController(bridge: bridge, autoLoad: false);
     _casController =
         widget.casController ??
         CasController(
           bridge: bridge,
           initialObjects: _casObjects,
-          autoLoad: bridge != null,
+          autoLoad: false,
         );
     _dbController =
         widget.dbController ??
-        DatabaseExplorerController(bridge: bridge, autoLoad: bridge != null);
+        DatabaseExplorerController(bridge: bridge, autoLoad: false);
     _backendSettingsController =
         widget.backendSettingsController ??
-        BackendSettingsController(bridge: bridge);
+        BackendSettingsController(bridge: bridge, autoLoad: false);
     _lastSyncedAudioDeviceId = _audioDeviceController.currentDeviceId;
     _lastSyncedSettingsDeviceId =
         _backendSettingsController.config.audio.outputDeviceId;
@@ -674,340 +681,657 @@ class AppShellState extends State<AppShell> {
     if (refreshTagLinks) {
       _hasHydratedTagLinks = false;
     }
-    var tracks = await widget.musicService.getTracks(query: query);
-    var albums = await widget.musicService.getAlbums(query: query);
-    final works = await widget.musicService.getWorks(query: query);
-    final artists = await widget.musicService.getArtists(query: query);
-    final playlists = await widget.musicService.getPlaylists(query: query);
-    final tags = await widget.musicService.getTags();
-    final casObjects = await widget.musicService.getCasObjects();
 
-    // Real Core ListTracks omits joined album_title/artist_name and ListAlbums
-    // omits total_tracks. Hydrate relational links via GetAlbumTracks / GetArtistTracks,
-    // and reuse previously hydrated catalog tracks during filtered search queries.
-    final isFilteredQuery = query != null && query.isNotEmpty;
-    final cachedCatalogById = isFilteredQuery
-        ? {for (final t in _catalogTracks) t.id: t}
-        : const <String, Track>{};
-    final albumTracksById = <String, List<Track>>{};
-    final artistTracksById = <String, List<Track>>{};
-    final albumTitleByTrackId = <String, String>{};
-    final artistNamesByTrackId = <String, List<String>>{};
+    try {
+      final isFilteredQuery = query != null && query.isNotEmpty;
+      final cachedCatalogById = isFilteredQuery
+          ? {for (final t in _catalogTracks) t.id: t}
+          : const <String, Track>{};
 
-    final needsAlbumHydration =
-        albums.isNotEmpty &&
-        (albums.any((a) => a.totalTracks == null || a.totalTracks == 0) ||
-            tracks.any((t) => t.album.trim().isEmpty));
-    if (needsAlbumHydration) {
-      final albumTrackResults = await Future.wait(
-        albums.map((album) async {
-          try {
-            final linked = await widget.musicService.getAlbumTracks(album.id);
-            return (album: album, tracks: linked, ok: true);
-          } catch (_) {
-            return (album: album, tracks: const <Track>[], ok: false);
+      List<Track> tracks;
+      List<Album> albums;
+      List<Work> works;
+      List<Artist> artists;
+      List<Playlist> playlists;
+      List<Tag> tags;
+      // CAS objects are loaded on demand when entering the CAS Storage view.
+      final albumTracksById = <String, List<Track>>{};
+      final artistTracksById = <String, List<Track>>{};
+      final versionCounts = <String, int>{};
+      final Map<String, Set<String>> nextTaggedTrackIds;
+      bool hydratedTagLinksSuccessfully = false;
+      final shouldHydrateTagLinks =
+          !isFilteredQuery || refreshTagLinks || !_hasHydratedTagLinks;
+
+      if (widget.musicService.runtimeType == CoreMusicService) {
+        final coreService = widget.musicService as CoreMusicService;
+        final results = await Future.wait<dynamic>([
+          coreService.queryAllLibraryTracks(search: query),
+          widget.musicService.getAlbums(query: query),
+          widget.musicService.getWorks(query: query),
+          widget.musicService.getArtists(query: query),
+          widget.musicService.getPlaylists(query: query),
+          widget.musicService.getTags(),
+        ]);
+
+        final projections = results[0] as List<LibraryTrackItem>;
+        albums = results[1] as List<Album>;
+        works = results[2] as List<Work>;
+        artists = results[3] as List<Artist>;
+        playlists = results[4] as List<Playlist>;
+        tags = results[5] as List<Tag>;
+
+        tracks = <Track>[];
+        final hydratedTagLinks = <String, Set<String>>{};
+        for (final item in projections) {
+          final track = item.track;
+          tracks.add(track);
+          versionCounts[track.id] = item.versionCount;
+          if (track.pcmHash.isNotEmpty) {
+            versionCounts[track.pcmHash] = item.versionCount;
           }
-        }),
-      );
-      for (final entry in albumTrackResults) {
-        if (entry.ok) {
-          albumTracksById[entry.album.id] = entry.tracks;
-          for (final t in entry.tracks) {
-            albumTitleByTrackId.putIfAbsent(t.id, () => entry.album.title);
+          final albumId = item.albumId;
+          if (albumId != null && albumId.isNotEmpty) {
+            albumTracksById.putIfAbsent(albumId, () => <Track>[]).add(track);
+          }
+          for (final credit in item.artists) {
+            if (credit.artistId.isNotEmpty) {
+              artistTracksById
+                  .putIfAbsent(credit.artistId, () => <Track>[])
+                  .add(track);
+            }
+          }
+          for (final tagId in item.tagIds) {
+            hydratedTagLinks.putIfAbsent(tagId, () => <String>{}).add(track.id);
           }
         }
+
+        if (albumTracksById.isNotEmpty) {
+          albums = albums.map((album) {
+            final linked = albumTracksById[album.id];
+            if (linked == null || linked.isEmpty) return album;
+            final needsCount =
+                album.totalTracks == null || album.totalTracks == 0;
+            final inferredArtist = album.artist.trim().isEmpty
+                ? linked
+                      .map((t) => t.artist.trim())
+                      .where((name) => name.isNotEmpty)
+                      .firstOrNull
+                : null;
+            if (!needsCount && inferredArtist == null) return album;
+            return album.copyWith(
+              totalTracks: needsCount ? linked.length : album.totalTracks,
+              artistName: inferredArtist ?? album.artistName,
+            );
+          }).toList();
+        }
+
+        final validTagIds = tags.map((t) => t.id).toSet();
+        if (!isFilteredQuery) {
+          nextTaggedTrackIds = <String, Set<String>>{
+            for (final entry in hydratedTagLinks.entries)
+              if (validTagIds.contains(entry.key) && entry.value.isNotEmpty)
+                entry.key: entry.value,
+          };
+          hydratedTagLinksSuccessfully = true;
+        } else {
+          nextTaggedTrackIds = <String, Set<String>>{
+            for (final entry in _taggedTrackIdsByTag.entries)
+              entry.key: Set<String>.from(entry.value),
+          };
+          for (final entry in hydratedTagLinks.entries) {
+            if (validTagIds.contains(entry.key) && entry.value.isNotEmpty) {
+              nextTaggedTrackIds
+                  .putIfAbsent(entry.key, () => <String>{})
+                  .addAll(entry.value);
+            }
+          }
+        }
+      } else {
+        tracks = await widget.musicService.getTracks(query: query);
+        albums = await widget.musicService.getAlbums(query: query);
+        works = await widget.musicService.getWorks(query: query);
+        artists = await widget.musicService.getArtists(query: query);
+        playlists = await widget.musicService.getPlaylists(query: query);
+        tags = await widget.musicService.getTags();
+
+        final albumTitleByTrackId = <String, String>{};
+        final artistNamesByTrackId = <String, List<String>>{};
+
+        final needsAlbumHydration =
+            albums.isNotEmpty &&
+            (albums.any((a) => a.totalTracks == null || a.totalTracks == 0) ||
+                tracks.any((t) => t.album.trim().isEmpty));
+        if (needsAlbumHydration) {
+          final albumTrackResults = await Future.wait(
+            albums.map((album) async {
+              try {
+                final linked = await widget.musicService.getAlbumTracks(
+                  album.id,
+                );
+                return (album: album, tracks: linked, ok: true);
+              } catch (_) {
+                return (album: album, tracks: const <Track>[], ok: false);
+              }
+            }),
+          );
+          for (final entry in albumTrackResults) {
+            if (entry.ok) {
+              albumTracksById[entry.album.id] = entry.tracks;
+              for (final t in entry.tracks) {
+                albumTitleByTrackId.putIfAbsent(t.id, () => entry.album.title);
+              }
+            }
+          }
+        }
+
+        final needsArtistHydration =
+            artists.isNotEmpty &&
+            (tracks.any((t) => t.artist.trim().isEmpty) ||
+                albums.any((a) => a.artist.trim().isEmpty));
+        if (needsArtistHydration) {
+          final artistTrackResults = await Future.wait(
+            artists.map((artist) async {
+              try {
+                final linked = await widget.musicService.getArtistTracks(
+                  artist.id,
+                );
+                return (artist: artist, tracks: linked);
+              } catch (_) {
+                return (artist: artist, tracks: const <Track>[]);
+              }
+            }),
+          );
+          for (final entry in artistTrackResults) {
+            if (entry.tracks.isNotEmpty) {
+              artistTracksById[entry.artist.id] = entry.tracks;
+              for (final t in entry.tracks) {
+                final names = artistNamesByTrackId.putIfAbsent(t.id, () => []);
+                if (!names.contains(entry.artist.name)) {
+                  names.add(entry.artist.name);
+                }
+              }
+            }
+          }
+        }
+
+        tracks = tracks.map((t) {
+          final cached = cachedCatalogById[t.id];
+          final hydratedAlbum = t.album.trim().isEmpty
+              ? (albumTitleByTrackId[t.id] ??
+                    (cached != null && cached.album.trim().isNotEmpty
+                        ? cached.albumTitle
+                        : null))
+              : null;
+          final joinedArtists = artistNamesByTrackId[t.id]?.join(', ');
+          final hydratedArtist = t.artist.trim().isEmpty
+              ? (joinedArtists ??
+                    (cached != null && cached.artist.trim().isNotEmpty
+                        ? cached.artistName
+                        : null))
+              : null;
+          if (hydratedAlbum == null && hydratedArtist == null) return t;
+          return t.copyWith(
+            albumTitle: hydratedAlbum ?? t.albumTitle,
+            artistName: hydratedArtist ?? t.artistName,
+          );
+        }).toList();
+
+        final tracksById = <String, Track>{
+          ...cachedCatalogById,
+          for (final t in tracks) t.id: t,
+        };
+
+        if (artistTracksById.isNotEmpty) {
+          for (final entry in artistTracksById.entries.toList()) {
+            artistTracksById[entry.key] = entry.value
+                .map((t) => tracksById[t.id] ?? t)
+                .toList();
+          }
+        }
+
+        if (albumTracksById.isNotEmpty) {
+          albums = albums.map((album) {
+            final linked = albumTracksById[album.id];
+            if (linked == null || linked.isEmpty) return album;
+            final hydratedLinked = linked
+                .map((t) => tracksById[t.id] ?? t)
+                .toList();
+            albumTracksById[album.id] = hydratedLinked;
+            final needsCount =
+                album.totalTracks == null || album.totalTracks == 0;
+            final inferredArtist = album.artist.trim().isEmpty
+                ? hydratedLinked
+                      .map((t) => t.artist.trim())
+                      .where((name) => name.isNotEmpty)
+                      .firstOrNull
+                : null;
+            if (!needsCount && inferredArtist == null) return album;
+            return album.copyWith(
+              totalTracks: needsCount
+                  ? hydratedLinked.length
+                  : album.totalTracks,
+              artistName: inferredArtist ?? album.artistName,
+            );
+          }).toList();
+        }
+
+        final versionResults = await Future.wait(
+          tracks.where((t) => t.pcmHash.isNotEmpty).map((t) async {
+            try {
+              final versions = await widget.musicService.getAudioVersions(
+                t.pcmHash,
+              );
+              return (id: t.id, hash: t.pcmHash, count: versions.length);
+            } catch (_) {
+              return null;
+            }
+          }),
+        );
+        for (final res in versionResults) {
+          if (res != null) {
+            versionCounts[res.id] = res.count;
+            versionCounts[res.hash] = res.count;
+          }
+        }
+
+        final List<({String tagId, Set<String>? trackIds})> tagEntityResults =
+            shouldHydrateTagLinks && tags.isNotEmpty
+            ? await Future.wait(
+                tags.map((tag) async {
+                  if (tag.id.isEmpty) {
+                    return (tagId: tag.id, trackIds: null as Set<String>?);
+                  }
+                  try {
+                    final entities = await widget.musicService.getTagEntities(
+                      tag.id,
+                      entityType: 'track',
+                    );
+                    final trackIds = <String>{
+                      for (final ref in entities)
+                        if (ref.entityType == 'track' &&
+                            ref.entityId.isNotEmpty)
+                          ref.entityId,
+                    };
+                    return (tagId: tag.id, trackIds: trackIds as Set<String>?);
+                  } catch (_) {
+                    return (tagId: tag.id, trackIds: null as Set<String>?);
+                  }
+                }),
+              )
+            : const [];
+
+        final validTagIds = tags.map((t) => t.id).toSet();
+        nextTaggedTrackIds = <String, Set<String>>{
+          for (final entry in _taggedTrackIdsByTag.entries)
+            if (!shouldHydrateTagLinks || validTagIds.contains(entry.key))
+              entry.key: Set<String>.from(entry.value),
+        };
+        if (shouldHydrateTagLinks) {
+          if (tags.isEmpty) {
+            nextTaggedTrackIds.clear();
+          } else {
+            for (final entry in tagEntityResults) {
+              final resolved = entry.trackIds;
+              if (resolved == null) continue;
+              if (resolved.isEmpty) {
+                nextTaggedTrackIds.remove(entry.tagId);
+              } else {
+                nextTaggedTrackIds[entry.tagId] = resolved;
+              }
+            }
+          }
+        }
+        hydratedTagLinksSuccessfully =
+            tags.isEmpty || tagEntityResults.any((e) => e.trackIds != null);
+      }
+
+      if (!mounted || callId != _loadCatalogCallId) return;
+
+      final validTagIds = tags.map((t) => t.id).toSet();
+      final effectiveCatalogTracks =
+          (query == null || query.isEmpty || _catalogTracks.isEmpty)
+          ? tracks
+          : _catalogTracks;
+
+      final tagTrackCounts = _computeTagTrackCounts(
+        tags,
+        effectiveCatalogTracks,
+        nextTaggedTrackIds,
+      );
+
+      setState(() {
+        _catalogLoadError = null;
+        _tracks = tracks;
+        if (query == null || query.isEmpty) {
+          _catalogTracks = tracks;
+          _catalogAlbums = albums;
+          _catalogArtists = artists;
+          _catalogWorks = works;
+          _sidebarPlaylists = playlists;
+        } else {
+          if (_catalogTracks.isEmpty) _catalogTracks = tracks;
+          if (_catalogAlbums.isEmpty) _catalogAlbums = albums;
+          if (_catalogArtists.isEmpty) _catalogArtists = artists;
+          if (_catalogWorks.isEmpty) _catalogWorks = works;
+        }
+        if (_inspectedTrack != null) {
+          final synced = tracks
+              .where((t) => t.id == _inspectedTrack!.id)
+              .firstOrNull;
+          if (synced != null) {
+            _inspectedTrack = synced;
+          }
+        }
+        _audioVersionCounts = versionCounts;
+        _taggedTrackIdsByTag
+          ..clear()
+          ..addAll(nextTaggedTrackIds);
+        if (shouldHydrateTagLinks && hydratedTagLinksSuccessfully) {
+          _hasHydratedTagLinks = true;
+        }
+        _tagTrackCounts = tagTrackCounts;
+        if (query == null || query.isEmpty) {
+          _splitAlbumHydrationEpoch++;
+          _hydratingSplitAlbumIds.clear();
+          _failedSplitAlbumIds.clear();
+          _scheduledSplitAlbumIds.clear();
+          _albumTracksById = albumTracksById;
+          _artistTracksById = artistTracksById;
+        } else {
+          if (albumTracksById.isNotEmpty) {
+            _albumTracksById = {..._albumTracksById, ...albumTracksById};
+          }
+          if (artistTracksById.isNotEmpty) {
+            _artistTracksById = {..._artistTracksById, ...artistTracksById};
+          }
+        }
+        _albums = albums;
+        _works = works;
+        _artists = artists;
+        _playlists = playlists;
+        _tags = tags;
+        if (!isFilteredQuery) {
+          _casObjectsDirty = true;
+          _loadCasObjectsCallId++;
+        }
+        _isLoading = false;
+
+        if (query == null || query.isEmpty) {
+          final removedTagIds = _selectedTagIds.difference(validTagIds);
+          if (removedTagIds.isNotEmpty) {
+            _selectedTagIds = _selectedTagIds.intersection(validTagIds);
+            if (_selectedTagId != null &&
+                !validTagIds.contains(_selectedTagId)) {
+              _selectedTagId = _selectedTagIds.isEmpty
+                  ? null
+                  : _selectedTagIds.last;
+            }
+            if (_activeTrackFilter != null) {
+              _rebuildTagTrackFilterFromSelection();
+            }
+          }
+          _trackFilterQuery = _trackFilterQuery.retainValidTagIds(validTagIds);
+        }
+
+        if (_selectedPlaylistId != null &&
+            !_sidebarPlaylists.any((p) => p.id == _selectedPlaylistId)) {
+          _selectedPlaylistId = null;
+        }
+        if (_selectedAlbumId != null &&
+            _resolveAlbumById(_selectedAlbumId!) == null) {
+          _selectedAlbumId = null;
+          _transientAlbum = null;
+          _albumReturnArtistId = null;
+          _albumReturnArtist = null;
+          _albumReturnToArtistSplit = false;
+        }
+        if (_albumReturnArtistId != null &&
+            (_albumReturnArtist == null ||
+                !_albumReturnArtist!.id.startsWith('virtual-artist:')) &&
+            _resolveArtistById(_albumReturnArtistId!) == null) {
+          _albumReturnArtistId = null;
+          _albumReturnArtist = null;
+          _albumReturnToArtistSplit = false;
+        }
+        if (_selectedArtistId != null &&
+            _resolveArtistById(_selectedArtistId!) == null) {
+          _selectedArtistId = null;
+          _transientArtist = null;
+        }
+        final activeSplitArtist = _activeSplitArtistId != null
+            ? _resolveArtistById(_activeSplitArtistId!)
+            : null;
+        if (_activeSplitArtistId != null && activeSplitArtist == null) {
+          _activeSplitArtistId = null;
+        } else if (activeSplitArtist != null &&
+            (widget.preferencesService?.artistsViewMode ??
+                    ArtistViewMode.split) ==
+                ArtistViewMode.split) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _hydrateAlbumsForSplitArtist(activeSplitArtist);
+          });
+        }
+        if (_selectedTagDetailId != null &&
+            _resolveTagById(_selectedTagDetailId!) == null) {
+          _selectedTagDetailId = null;
+        }
+
+        if (_playbackController.queue.isEmpty && tracks.isNotEmpty) {
+          _playbackController.addAllToQueue(tracks);
+        }
+      });
+      if (!isFilteredQuery && _currentTab == AppTab.casStorage) {
+        if (_selectedCasTab == CasTab.storageOverview) {
+          await _loadCasObjects(force: true);
+        }
+        if (mounted &&
+            callId == _loadCatalogCallId &&
+            _casController.hasBridge) {
+          await _casController.loadStats();
+        }
+      }
+    } catch (e) {
+      if (!mounted || callId != _loadCatalogCallId) return;
+      final hadCatalogData =
+          _tracks.isNotEmpty ||
+          _albums.isNotEmpty ||
+          _artists.isNotEmpty ||
+          _works.isNotEmpty ||
+          _playlists.isNotEmpty;
+      setState(() {
+        _isLoading = false;
+        _catalogLoadError = '$e';
+      });
+      if (hadCatalogData) {
+        _showMutationError('load library', e);
       }
     }
+  }
 
-    final needsArtistHydration =
-        artists.isNotEmpty &&
-        (tracks.any((t) => t.artist.trim().isEmpty) ||
-            albums.any((a) => a.artist.trim().isEmpty));
-    if (needsArtistHydration) {
-      final artistTrackResults = await Future.wait(
-        artists.map((artist) async {
-          try {
-            final linked = await widget.musicService.getArtistTracks(artist.id);
-            return (artist: artist, tracks: linked);
-          } catch (_) {
-            return (artist: artist, tracks: const <Track>[]);
+  /// Scoped search execution avoiding full catalog, tag-link, and CAS reloads.
+  Future<void> _loadSearchResults(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      final hasCachedCatalog =
+          _catalogTracks.isNotEmpty ||
+          _catalogAlbums.isNotEmpty ||
+          _catalogArtists.isNotEmpty ||
+          _catalogWorks.isNotEmpty ||
+          _sidebarPlaylists.isNotEmpty;
+      if (hasCachedCatalog) {
+        ++_loadCatalogCallId;
+        setState(() {
+          _tracks = _catalogTracks;
+          _albums = _catalogAlbums;
+          _artists = _catalogArtists;
+          _works = _catalogWorks;
+          _playlists = _sidebarPlaylists;
+        });
+        return;
+      }
+      await _loadCatalog();
+      return;
+    }
+
+    if (!_hasHydratedTagLinks &&
+        widget.musicService.runtimeType != CoreMusicService) {
+      await _loadCatalog(query: trimmed);
+      return;
+    }
+
+    final callId = ++_loadCatalogCallId;
+    try {
+      final List<Track> tracks;
+      final List<Album> albums;
+      final List<Work> works;
+      final List<Artist> artists;
+      final List<Playlist> playlists;
+
+      if (widget.musicService.runtimeType == CoreMusicService) {
+        final coreService = widget.musicService as CoreMusicService;
+        final results = await Future.wait<dynamic>([
+          coreService.queryAllLibraryTracks(search: trimmed),
+          widget.musicService.getAlbums(query: trimmed),
+          widget.musicService.getWorks(query: trimmed),
+          widget.musicService.getArtists(query: trimmed),
+          widget.musicService.getPlaylists(query: trimmed),
+        ]);
+        final projections = results[0] as List<LibraryTrackItem>;
+        tracks = projections.map((p) => p.track).toList();
+        albums = results[1] as List<Album>;
+        works = results[2] as List<Work>;
+        artists = results[3] as List<Artist>;
+        playlists = results[4] as List<Playlist>;
+      } else {
+        final results = await Future.wait<dynamic>([
+          widget.musicService.getTracks(query: trimmed),
+          widget.musicService.getAlbums(query: trimmed),
+          widget.musicService.getWorks(query: trimmed),
+          widget.musicService.getArtists(query: trimmed),
+          widget.musicService.getPlaylists(query: trimmed),
+        ]);
+        final cachedCatalogById = {for (final t in _catalogTracks) t.id: t};
+        tracks = (results[0] as List<Track>).map((t) {
+          final cached = cachedCatalogById[t.id];
+          if (cached == null) return t;
+          final hydratedAlbum =
+              t.album.trim().isEmpty && cached.album.trim().isNotEmpty
+              ? cached.albumTitle
+              : null;
+          final hydratedArtist =
+              t.artist.trim().isEmpty && cached.artist.trim().isNotEmpty
+              ? cached.artistName
+              : null;
+          if (hydratedAlbum == null && hydratedArtist == null) return t;
+          return t.copyWith(
+            albumTitle: hydratedAlbum ?? t.albumTitle,
+            artistName: hydratedArtist ?? t.artistName,
+          );
+        }).toList();
+        albums = results[1] as List<Album>;
+        works = results[2] as List<Work>;
+        artists = results[3] as List<Artist>;
+        playlists = results[4] as List<Playlist>;
+      }
+
+      if (!mounted || callId != _loadCatalogCallId) return;
+      setState(() {
+        _tracks = tracks;
+        _albums = albums;
+        _works = works;
+        _artists = artists;
+        _playlists = playlists;
+      });
+    } catch (e) {
+      if (!mounted || callId != _loadCatalogCallId) return;
+      _showMutationError('search library', e);
+    }
+  }
+
+  /// Refreshes tag list and targeted entity tag links without a full catalog reload.
+  Future<void> _refreshTagState({String? entityId, String? entityType}) async {
+    try {
+      final tags = await widget.musicService.getTags();
+      if (!mounted) return;
+      final validTagIds = tags.map((t) => t.id).toSet();
+      final nextTaggedTrackIds = <String, Set<String>>{
+        for (final entry in _taggedTrackIdsByTag.entries)
+          if (validTagIds.contains(entry.key))
+            entry.key: Set<String>.from(entry.value),
+      };
+
+      final targetTrackId =
+          (entityId != null && entityId.isNotEmpty && entityType == 'track')
+          ? entityId
+          : (entityId == null ? _inspectedTrack?.id : null);
+
+      if (targetTrackId != null && targetTrackId.isNotEmpty) {
+        final entityTags = await widget.musicService.getEntityTags(
+          targetTrackId,
+          entityType: 'track',
+        );
+        if (!mounted) return;
+        final assignedTagIds = entityTags.map((t) => t.id).toSet();
+        for (final set in nextTaggedTrackIds.values) {
+          set.remove(targetTrackId);
+        }
+        nextTaggedTrackIds.removeWhere((_, set) => set.isEmpty);
+        for (final tagId in assignedTagIds) {
+          if (validTagIds.contains(tagId)) {
+            nextTaggedTrackIds
+                .putIfAbsent(tagId, () => <String>{})
+                .add(targetTrackId);
           }
-        }),
-      );
-      for (final entry in artistTrackResults) {
-        if (entry.tracks.isNotEmpty) {
-          artistTracksById[entry.artist.id] = entry.tracks;
-          for (final t in entry.tracks) {
-            final names = artistNamesByTrackId.putIfAbsent(t.id, () => []);
-            if (!names.contains(entry.artist.name)) {
-              names.add(entry.artist.name);
+        }
+      } else if (entityId == null &&
+          widget.musicService.runtimeType == CoreMusicService) {
+        final coreService = widget.musicService as CoreMusicService;
+        final projections = await coreService.queryAllLibraryTracks();
+        if (!mounted) return;
+        nextTaggedTrackIds.clear();
+        for (final item in projections) {
+          for (final tagId in item.tagIds) {
+            if (validTagIds.contains(tagId)) {
+              nextTaggedTrackIds
+                  .putIfAbsent(tagId, () => <String>{})
+                  .add(item.track.id);
             }
           }
         }
       }
-    }
 
-    tracks = tracks.map((t) {
-      final cached = cachedCatalogById[t.id];
-      final hydratedAlbum = t.album.trim().isEmpty
-          ? (albumTitleByTrackId[t.id] ??
-                (cached != null && cached.album.trim().isNotEmpty
-                    ? cached.albumTitle
-                    : null))
-          : null;
-      final joinedArtists = artistNamesByTrackId[t.id]?.join(', ');
-      final hydratedArtist = t.artist.trim().isEmpty
-          ? (joinedArtists ??
-                (cached != null && cached.artist.trim().isNotEmpty
-                    ? cached.artistName
-                    : null))
-          : null;
-      if (hydratedAlbum == null && hydratedArtist == null) return t;
-      return t.copyWith(
-        albumTitle: hydratedAlbum ?? t.albumTitle,
-        artistName: hydratedArtist ?? t.artistName,
+      final effectiveCatalogTracks = _catalogTracks.isNotEmpty
+          ? _catalogTracks
+          : _tracks;
+      final tagTrackCounts = _computeTagTrackCounts(
+        tags,
+        effectiveCatalogTracks,
+        nextTaggedTrackIds,
       );
-    }).toList();
 
-    final tracksById = <String, Track>{
-      ...cachedCatalogById,
-      for (final t in tracks) t.id: t,
-    };
-
-    if (artistTracksById.isNotEmpty) {
-      for (final entry in artistTracksById.entries.toList()) {
-        artistTracksById[entry.key] = entry.value
-            .map((t) => tracksById[t.id] ?? t)
-            .toList();
-      }
-    }
-
-    if (albumTracksById.isNotEmpty) {
-      albums = albums.map((album) {
-        final linked = albumTracksById[album.id];
-        if (linked == null || linked.isEmpty) return album;
-        final hydratedLinked = linked
-            .map((t) => tracksById[t.id] ?? t)
-            .toList();
-        albumTracksById[album.id] = hydratedLinked;
-        final needsCount = album.totalTracks == null || album.totalTracks == 0;
-        final inferredArtist = album.artist.trim().isEmpty
-            ? hydratedLinked
-                  .map((t) => t.artist.trim())
-                  .where((name) => name.isNotEmpty)
-                  .firstOrNull
-            : null;
-        if (!needsCount && inferredArtist == null) return album;
-        return album.copyWith(
-          totalTracks: needsCount ? hydratedLinked.length : album.totalTracks,
-          artistName: inferredArtist ?? album.artistName,
-        );
-      }).toList();
-    }
-
-    final versionCounts = <String, int>{};
-    final versionResults = await Future.wait(
-      tracks.where((t) => t.pcmHash.isNotEmpty).map((t) async {
-        try {
-          final versions = await widget.musicService.getAudioVersions(
-            t.pcmHash,
-          );
-          return (id: t.id, hash: t.pcmHash, count: versions.length);
-        } catch (_) {
-          return null;
-        }
-      }),
-    );
-    for (final res in versionResults) {
-      if (res != null) {
-        versionCounts[res.id] = res.count;
-        versionCounts[res.hash] = res.count;
-      }
-    }
-
-    final shouldHydrateTagLinks =
-        !isFilteredQuery || refreshTagLinks || !_hasHydratedTagLinks;
-    final List<({String tagId, Set<String>? trackIds})> tagEntityResults =
-        shouldHydrateTagLinks && tags.isNotEmpty
-        ? await Future.wait(
-            tags.map((tag) async {
-              if (tag.id.isEmpty) {
-                return (tagId: tag.id, trackIds: null as Set<String>?);
-              }
-              try {
-                final entities = await widget.musicService.getTagEntities(
-                  tag.id,
-                  entityType: 'track',
-                );
-                final trackIds = <String>{
-                  for (final ref in entities)
-                    if (ref.entityType == 'track' && ref.entityId.isNotEmpty)
-                      ref.entityId,
-                };
-                return (tagId: tag.id, trackIds: trackIds as Set<String>?);
-              } catch (_) {
-                // Preserve cached links on transient failure or synthetic test tags.
-                return (tagId: tag.id, trackIds: null as Set<String>?);
-              }
-            }),
-          )
-        : const [];
-
-    if (!mounted || callId != _loadCatalogCallId) return;
-
-    final validTagIds = tags.map((t) => t.id).toSet();
-    final nextTaggedTrackIds = <String, Set<String>>{
-      for (final entry in _taggedTrackIdsByTag.entries)
-        if (!shouldHydrateTagLinks || validTagIds.contains(entry.key))
-          entry.key: Set<String>.from(entry.value),
-    };
-    if (shouldHydrateTagLinks) {
-      if (tags.isEmpty) {
-        nextTaggedTrackIds.clear();
-      } else {
-        for (final entry in tagEntityResults) {
-          final resolved = entry.trackIds;
-          if (resolved == null) continue;
-          if (resolved.isEmpty) {
-            nextTaggedTrackIds.remove(entry.tagId);
-          } else {
-            nextTaggedTrackIds[entry.tagId] = resolved;
-          }
-        }
-      }
-    }
-
-    final effectiveCatalogTracks =
-        (query == null || query.isEmpty || _catalogTracks.isEmpty)
-        ? tracks
-        : _catalogTracks;
-
-    final tagTrackCounts = _computeTagTrackCounts(
-      tags,
-      effectiveCatalogTracks,
-      nextTaggedTrackIds,
-    );
-
-    setState(() {
-      _tracks = tracks;
-      if (query == null || query.isEmpty) {
-        _catalogTracks = tracks;
-        _catalogAlbums = albums;
-        _catalogArtists = artists;
-        _sidebarPlaylists = playlists;
-      } else {
-        if (_catalogTracks.isEmpty) _catalogTracks = tracks;
-        if (_catalogAlbums.isEmpty) _catalogAlbums = albums;
-        if (_catalogArtists.isEmpty) _catalogArtists = artists;
-      }
-      if (_inspectedTrack != null) {
-        final synced = tracks
-            .where((t) => t.id == _inspectedTrack!.id)
-            .firstOrNull;
-        if (synced != null) {
-          _inspectedTrack = synced;
-        }
-      }
-      _audioVersionCounts = versionCounts;
-      _taggedTrackIdsByTag
-        ..clear()
-        ..addAll(nextTaggedTrackIds);
-      final hydratedTagLinksSuccessfully =
-          tags.isEmpty || tagEntityResults.any((e) => e.trackIds != null);
-      if (shouldHydrateTagLinks && hydratedTagLinksSuccessfully) {
+      setState(() {
+        _tags = tags;
+        _taggedTrackIdsByTag
+          ..clear()
+          ..addAll(nextTaggedTrackIds);
+        _tagTrackCounts = tagTrackCounts;
         _hasHydratedTagLinks = true;
+        _entityTagsRevision += 1;
+      });
+    } catch (e) {
+      if (mounted) {
+        _showMutationError('refresh tags', e);
       }
-      _tagTrackCounts = tagTrackCounts;
-      if (query == null || query.isEmpty) {
-        _splitAlbumHydrationEpoch++;
-        _hydratingSplitAlbumIds.clear();
-        _failedSplitAlbumIds.clear();
-        _scheduledSplitAlbumIds.clear();
-        _albumTracksById = albumTracksById;
-        _artistTracksById = artistTracksById;
-      } else {
-        if (albumTracksById.isNotEmpty) {
-          _albumTracksById = {..._albumTracksById, ...albumTracksById};
-        }
-        if (artistTracksById.isNotEmpty) {
-          _artistTracksById = {..._artistTracksById, ...artistTracksById};
-        }
-      }
-      _albums = albums;
-      _works = works;
-      _artists = artists;
-      _playlists = playlists;
-      _tags = tags;
-      _casObjects = casObjects;
-      _casController.setCasObjects(casObjects);
-      if (_casController.hasBridge) {
-        _casController.loadStats();
-      }
-      _isLoading = false;
+    }
+  }
 
-      if (query == null || query.isEmpty) {
-        final removedTagIds = _selectedTagIds.difference(validTagIds);
-        if (removedTagIds.isNotEmpty) {
-          _selectedTagIds = _selectedTagIds.intersection(validTagIds);
-          if (_selectedTagId != null && !validTagIds.contains(_selectedTagId)) {
-            _selectedTagId = _selectedTagIds.isEmpty
-                ? null
-                : _selectedTagIds.last;
-          }
-          if (_activeTrackFilter != null) {
-            _rebuildTagTrackFilterFromSelection();
-          }
-        }
-        _trackFilterQuery = _trackFilterQuery.retainValidTagIds(validTagIds);
-      }
-
-      if (_selectedPlaylistId != null &&
-          !_sidebarPlaylists.any((p) => p.id == _selectedPlaylistId)) {
-        _selectedPlaylistId = null;
-      }
-      if (_selectedAlbumId != null &&
-          _resolveAlbumById(_selectedAlbumId!) == null) {
-        _selectedAlbumId = null;
-        _transientAlbum = null;
-        _albumReturnArtistId = null;
-        _albumReturnArtist = null;
-        _albumReturnToArtistSplit = false;
-      }
-      if (_albumReturnArtistId != null &&
-          (_albumReturnArtist == null ||
-              !_albumReturnArtist!.id.startsWith('virtual-artist:')) &&
-          _resolveArtistById(_albumReturnArtistId!) == null) {
-        _albumReturnArtistId = null;
-        _albumReturnArtist = null;
-        _albumReturnToArtistSplit = false;
-      }
-      if (_selectedArtistId != null &&
-          _resolveArtistById(_selectedArtistId!) == null) {
-        _selectedArtistId = null;
-        _transientArtist = null;
-      }
-      final activeSplitArtist = _activeSplitArtistId != null
-          ? _resolveArtistById(_activeSplitArtistId!)
-          : null;
-      if (_activeSplitArtistId != null && activeSplitArtist == null) {
-        _activeSplitArtistId = null;
-      } else if (activeSplitArtist != null &&
-          (widget.preferencesService?.artistsViewMode ??
-                  ArtistViewMode.split) ==
-              ArtistViewMode.split) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _hydrateAlbumsForSplitArtist(activeSplitArtist);
-        });
-      }
-      if (_selectedTagDetailId != null &&
-          _resolveTagById(_selectedTagDetailId!) == null) {
-        _selectedTagDetailId = null;
-      }
-
-      if (_playbackController.queue.isEmpty && tracks.isNotEmpty) {
-        _playbackController.addAllToQueue(tracks);
-      }
-    });
+  Track _clearTrackFields(Track track, Iterable<String> keysToRemove) {
+    final map = track.toMap();
+    for (final key in keysToRemove) {
+      map.remove(key);
+    }
+    return Track.fromMap(map);
   }
 
   void _onSearchChanged(String query) {
@@ -1019,12 +1343,12 @@ class AppShellState extends State<AppShell> {
     }
     _searchDebounceTimer?.cancel();
     if (query.isEmpty) {
-      _loadCatalog(query: '');
+      _loadSearchResults('');
       return;
     }
     _searchDebounceTimer = Timer(const Duration(milliseconds: 250), () {
       if (mounted) {
-        _loadCatalog(query: query);
+        _loadSearchResults(query);
       }
     });
   }
@@ -1037,7 +1361,7 @@ class AppShellState extends State<AppShell> {
       _selectedTagId = null;
       _selectedTagIds = {};
     }
-    _loadCatalog(query: query);
+    _loadSearchResults(query);
 
     if (_isNowPlayingExpandedNotifier.value) {
       _collapseNowPlaying();
@@ -1161,6 +1485,46 @@ class AppShellState extends State<AppShell> {
     _selectedTagId = tagId;
     _selectedTagIds = tagIds ?? {};
     _selectedPlaylistId = playlistId;
+  }
+
+  Future<void> _loadCasObjects({bool force = false}) async {
+    if (!force && _casObjectsLoaded && !_casObjectsDirty) return;
+    final callId = ++_loadCasObjectsCallId;
+    try {
+      final casObjects = await widget.musicService.getCasObjects();
+      if (!mounted || callId != _loadCasObjectsCallId) return;
+      setState(() {
+        _casObjects = casObjects;
+        _casObjectsLoaded = true;
+        _casObjectsDirty = false;
+      });
+      _casController.setCasObjects(casObjects);
+    } catch (_) {
+      // Preserve dirty/loaded state so revisiting CAS Storage retries loading.
+    }
+  }
+
+  void _activateCasTab(CasTab tab) {
+    if (tab == CasTab.storageOverview) {
+      unawaited(_loadCasObjects());
+      if (_casController.hasBridge) {
+        _casController.loadStats();
+      }
+    } else if (tab == CasTab.databaseExplorer) {
+      if (_dbController.hasBridge) {
+        _dbController.loadStats();
+        _dbController.loadTableData();
+      }
+    } else if (tab == CasTab.backendSettings) {
+      if (_effectiveBridge != null &&
+          !_backendSettingsController.isDirty &&
+          !_backendSettingsController.isLoading) {
+        _backendSettingsController.loadConfig();
+      }
+      if (_casController.hasBridge) {
+        _casController.loadStats();
+      }
+    }
   }
 
   @visibleForTesting
@@ -1847,7 +2211,6 @@ class AppShellState extends State<AppShell> {
                   if (p.id == updatedPlaylist.id) updatedPlaylist else p,
               ];
             });
-            _loadCatalog();
           },
         ),
       ),
@@ -1855,6 +2218,12 @@ class AppShellState extends State<AppShell> {
   }
 
   void _handleTrackUpdated(Track updatedTrack) {
+    final previousTrack = _catalogTracks
+        .where((t) => t.id == updatedTrack.id)
+        .firstOrNull;
+    final albumChanged =
+        (previousTrack?.album.trim() ?? '') != updatedTrack.album.trim();
+
     setState(() {
       if (_inspectedTrack?.id == updatedTrack.id) {
         _inspectedTrack = updatedTrack;
@@ -1867,12 +2236,80 @@ class AppShellState extends State<AppShell> {
         for (final t in _catalogTracks)
           if (t.id == updatedTrack.id) updatedTrack else t,
       ];
+      if (_albumTracksById.isNotEmpty) {
+        final nextAlbumTracks = <String, List<Track>>{};
+        for (final entry in _albumTracksById.entries) {
+          final list = entry.value;
+          if (albumChanged) {
+            final filtered = list
+                .where((t) => t.id != updatedTrack.id)
+                .toList();
+            if (filtered.isNotEmpty) {
+              nextAlbumTracks[entry.key] = filtered;
+            }
+          } else {
+            nextAlbumTracks[entry.key] = [
+              for (final t in list)
+                if (t.id == updatedTrack.id) updatedTrack else t,
+            ];
+          }
+        }
+        if (albumChanged && updatedTrack.album.trim().isNotEmpty) {
+          final targetAlbum = _catalogAlbums
+              .where(
+                (a) =>
+                    a.title.trim().toLowerCase() ==
+                    updatedTrack.album.trim().toLowerCase(),
+              )
+              .firstOrNull;
+          if (targetAlbum != null) {
+            final existing = List<Track>.from(
+              nextAlbumTracks[targetAlbum.id] ?? const <Track>[],
+            );
+            if (!existing.any((t) => t.id == updatedTrack.id)) {
+              existing.add(updatedTrack);
+            }
+            nextAlbumTracks[targetAlbum.id] = existing;
+          }
+        }
+        _albumTracksById = nextAlbumTracks;
+      }
+      if (_artistTracksById.isNotEmpty) {
+        _artistTracksById = {
+          for (final entry in _artistTracksById.entries)
+            entry.key: [
+              for (final t in entry.value)
+                if (t.id == updatedTrack.id) updatedTrack else t,
+            ],
+        };
+      }
     });
 
     _playbackController.updateTrack(updatedTrack);
-    _loadCatalog(
-      query: _searchController.text.isNotEmpty ? _searchController.text : null,
-    );
+
+    // If the track was moved to a newly created album not yet in memory,
+    // refresh only the albums list rather than reloading the entire catalog.
+    if (albumChanged && updatedTrack.album.trim().isNotEmpty) {
+      final hasAlbum = _catalogAlbums.any(
+        (a) =>
+            a.title.trim().toLowerCase() ==
+            updatedTrack.album.trim().toLowerCase(),
+      );
+      if (!hasAlbum) {
+        widget.musicService
+            .getAlbums()
+            .then((albums) {
+              if (!mounted) return;
+              setState(() {
+                _catalogAlbums = albums;
+                if (_searchController.text.trim().isEmpty) {
+                  _albums = albums;
+                }
+              });
+            })
+            .catchError((_) {});
+      }
+    }
   }
 
   void _showAddToPlaylistDialog([Track? track]) {
@@ -1983,10 +2420,7 @@ class AppShellState extends State<AppShell> {
     setState(() {
       _entityTagsRevision += 1;
     });
-    _loadCatalog(
-      query: _searchController.text.isNotEmpty ? _searchController.text : null,
-      refreshTagLinks: true,
-    );
+    _refreshTagState();
   }
 
   Future<void> _showManageEntityTagsDialog({
@@ -2020,12 +2454,7 @@ class AppShellState extends State<AppShell> {
       setState(() {
         _entityTagsRevision += 1;
       });
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
-        refreshTagLinks: true,
-      );
+      await _refreshTagState(entityId: entityId, entityType: entityType);
     }
   }
 
@@ -2085,18 +2514,26 @@ class AppShellState extends State<AppShell> {
     );
     if (result == null || !mounted) return;
     try {
-      await widget.musicService.updatePlaylist(
+      final updated = await widget.musicService.updatePlaylist(
         playlist.copyWith(
           title: result.name,
           description: result.description ?? '',
         ),
       );
       if (!mounted) return;
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
-      );
+      final patched = updated.trackIds.isEmpty && playlist.trackIds.isNotEmpty
+          ? updated.copyWith(trackIds: playlist.trackIds)
+          : updated;
+      setState(() {
+        _playlists = [
+          for (final p in _playlists)
+            if (p.id == patched.id) patched else p,
+        ];
+        _sidebarPlaylists = [
+          for (final p in _sidebarPlaylists)
+            if (p.id == patched.id) patched else p,
+        ];
+      });
     } catch (e) {
       _showMutationError('update playlist', e);
     }
@@ -2158,7 +2595,7 @@ class AppShellState extends State<AppShell> {
     );
     if (result == null || !mounted) return;
     try {
-      await widget.musicService.updateAlbum(
+      final updated = await widget.musicService.updateAlbum(
         album.copyWith(
           title: result.name,
           releaseYear: result.releaseYear,
@@ -2166,11 +2603,48 @@ class AppShellState extends State<AppShell> {
         ),
       );
       if (!mounted) return;
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
+      final patchedAlbum = updated.copyWith(
+        totalTracks: updated.totalTracks ?? album.totalTracks,
+        artistName: updated.artist.isNotEmpty
+            ? updated.artistName
+            : album.artistName,
       );
+      final linkedTrackIds = (_albumTracksById[album.id] ?? const <Track>[])
+          .map((t) => t.id)
+          .toSet();
+      final oldTitleLower = album.title.trim().toLowerCase();
+      Track patchTrack(Track t) {
+        final belongs =
+            linkedTrackIds.contains(t.id) ||
+            (oldTitleLower.isNotEmpty &&
+                t.album.trim().toLowerCase() == oldTitleLower);
+        return belongs ? t.copyWith(albumTitle: patchedAlbum.title) : t;
+      }
+
+      setState(() {
+        _albums = [
+          for (final a in _albums)
+            if (a.id == patchedAlbum.id) patchedAlbum else a,
+        ];
+        _catalogAlbums = [
+          for (final a in _catalogAlbums)
+            if (a.id == patchedAlbum.id) patchedAlbum else a,
+        ];
+        if (_transientAlbum?.id == patchedAlbum.id) {
+          _transientAlbum = patchedAlbum;
+        }
+        _tracks = _tracks.map(patchTrack).toList();
+        _catalogTracks = _catalogTracks.map(patchTrack).toList();
+        if (_albumTracksById.containsKey(album.id)) {
+          _albumTracksById = {
+            ..._albumTracksById,
+            album.id: _albumTracksById[album.id]!.map(patchTrack).toList(),
+          };
+        }
+        if (_inspectedTrack != null) {
+          _inspectedTrack = patchTrack(_inspectedTrack!);
+        }
+      });
     } catch (e) {
       _showMutationError('update album', e);
     }
@@ -2195,17 +2669,33 @@ class AppShellState extends State<AppShell> {
     try {
       await widget.musicService.deleteAlbum(album.id);
       if (!mounted) return;
+      final linkedTrackIds = (_albumTracksById[album.id] ?? const <Track>[])
+          .map((t) => t.id)
+          .toSet();
+      final oldTitleLower = album.title.trim().toLowerCase();
+      Track clearTrackAlbum(Track t) {
+        final belongs =
+            linkedTrackIds.contains(t.id) ||
+            (oldTitleLower.isNotEmpty &&
+                t.album.trim().toLowerCase() == oldTitleLower);
+        return belongs ? _clearTrackFields(t, const ['album_title']) : t;
+      }
+
       setState(() {
         if (_selectedAlbumId == album.id) {
           _selectedAlbumId = null;
           _transientAlbum = null;
         }
+        _albums = _albums.where((a) => a.id != album.id).toList();
+        _catalogAlbums = _catalogAlbums.where((a) => a.id != album.id).toList();
+        _albumTracksById = Map<String, List<Track>>.from(_albumTracksById)
+          ..remove(album.id);
+        _tracks = _tracks.map(clearTrackAlbum).toList();
+        _catalogTracks = _catalogTracks.map(clearTrackAlbum).toList();
+        if (_inspectedTrack != null) {
+          _inspectedTrack = clearTrackAlbum(_inspectedTrack!);
+        }
       });
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
-      );
     } catch (e) {
       _showMutationError('delete album', e);
     }
@@ -2233,15 +2723,51 @@ class AppShellState extends State<AppShell> {
     );
     if (result == null || !mounted) return;
     try {
-      await widget.musicService.updateArtist(
+      final updated = await widget.musicService.updateArtist(
         artist.copyWith(name: result.name),
       );
       if (!mounted) return;
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
-      );
+      final linkedTrackIds = (_artistTracksById[artist.id] ?? const <Track>[])
+          .map((t) => t.id)
+          .toSet();
+      final oldNameLower = artist.name.trim().toLowerCase();
+      Track patchTrack(Track t) {
+        final matchesExact =
+            oldNameLower.isNotEmpty &&
+            t.artist.trim().toLowerCase() == oldNameLower;
+        if (matchesExact ||
+            (linkedTrackIds.contains(t.id) &&
+                !t.artist.contains(',') &&
+                !t.artist.contains('&'))) {
+          return t.copyWith(artistName: updated.name);
+        }
+        return t;
+      }
+
+      setState(() {
+        _artists = [
+          for (final a in _artists)
+            if (a.id == updated.id) updated else a,
+        ];
+        _catalogArtists = [
+          for (final a in _catalogArtists)
+            if (a.id == updated.id) updated else a,
+        ];
+        if (_transientArtist?.id == updated.id) {
+          _transientArtist = updated;
+        }
+        _tracks = _tracks.map(patchTrack).toList();
+        _catalogTracks = _catalogTracks.map(patchTrack).toList();
+        if (_artistTracksById.containsKey(artist.id)) {
+          _artistTracksById = {
+            ..._artistTracksById,
+            artist.id: _artistTracksById[artist.id]!.map(patchTrack).toList(),
+          };
+        }
+        if (_inspectedTrack != null) {
+          _inspectedTrack = patchTrack(_inspectedTrack!);
+        }
+      });
     } catch (e) {
       _showMutationError('update artist', e);
     }
@@ -2271,12 +2797,16 @@ class AppShellState extends State<AppShell> {
           _selectedArtistId = null;
           _transientArtist = null;
         }
+        if (_activeSplitArtistId == artist.id) {
+          _activeSplitArtistId = null;
+        }
+        _artists = _artists.where((a) => a.id != artist.id).toList();
+        _catalogArtists = _catalogArtists
+            .where((a) => a.id != artist.id)
+            .toList();
+        _artistTracksById = Map<String, List<Track>>.from(_artistTracksById)
+          ..remove(artist.id);
       });
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
-      );
     } catch (e) {
       _showMutationError('delete artist', e);
     }
@@ -2305,21 +2835,27 @@ class AppShellState extends State<AppShell> {
     );
     if (result == null || !mounted) return;
     try {
-      await widget.musicService.updateTag(
+      final updated = await widget.musicService.updateTag(
         id: tag.id,
         name: result.name,
         category: result.category,
       );
       if (!mounted) return;
       setState(() {
+        _tags = [
+          for (final t in _tags)
+            if (t.id == updated.id) updated else t,
+        ];
+        final effectiveCatalogTracks = _catalogTracks.isNotEmpty
+            ? _catalogTracks
+            : _tracks;
+        _tagTrackCounts = _computeTagTrackCounts(
+          _tags,
+          effectiveCatalogTracks,
+          _taggedTrackIdsByTag,
+        );
         _entityTagsRevision += 1;
       });
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
-        refreshTagLinks: true,
-      );
     } catch (e) {
       _showMutationError('update tag', e);
     }
@@ -2330,7 +2866,10 @@ class AppShellState extends State<AppShell> {
       await widget.musicService.deleteTag(tag.id);
       if (!mounted) return;
       setState(() {
+        _tags = _tags.where((t) => t.id != tag.id).toList();
         _taggedTrackIdsByTag.remove(tag.id);
+        _tagTrackCounts = Map<String, int>.from(_tagTrackCounts)
+          ..remove(tag.id);
         final wasSelectedTag = _selectedTagIds.remove(tag.id);
         if (_selectedTagId == tag.id) {
           _selectedTagId = _selectedTagIds.isEmpty
@@ -2346,12 +2885,6 @@ class AppShellState extends State<AppShell> {
         }
         _entityTagsRevision += 1;
       });
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
-        refreshTagLinks: true,
-      );
     } catch (e) {
       _showMutationError('delete tag', e);
     }
@@ -2398,13 +2931,27 @@ class AppShellState extends State<AppShell> {
     );
     if (result == null || !mounted) return;
     try {
-      await widget.musicService.updateWork(work.copyWith(title: result.name));
-      if (!mounted) return;
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
+      final updated = await widget.musicService.updateWork(
+        work.copyWith(title: result.name),
       );
+      if (!mounted) return;
+      Track patchTrack(Track t) =>
+          t.workId == updated.id ? t.copyWith(workTitle: updated.title) : t;
+      setState(() {
+        _works = [
+          for (final w in _works)
+            if (w.id == updated.id) updated else w,
+        ];
+        _catalogWorks = [
+          for (final w in _catalogWorks)
+            if (w.id == updated.id) updated else w,
+        ];
+        _tracks = _tracks.map(patchTrack).toList();
+        _catalogTracks = _catalogTracks.map(patchTrack).toList();
+        if (_inspectedTrack != null) {
+          _inspectedTrack = patchTrack(_inspectedTrack!);
+        }
+      });
     } catch (e) {
       _showMutationError('update work', e);
     }
@@ -2429,11 +2976,18 @@ class AppShellState extends State<AppShell> {
     try {
       await widget.musicService.deleteWork(work.id);
       if (!mounted) return;
-      await _loadCatalog(
-        query: _searchController.text.isNotEmpty
-            ? _searchController.text
-            : null,
-      );
+      Track clearTrackWork(Track t) => t.workId == work.id
+          ? _clearTrackFields(t, const ['work_id', 'work_title'])
+          : t;
+      setState(() {
+        _works = _works.where((w) => w.id != work.id).toList();
+        _catalogWorks = _catalogWorks.where((w) => w.id != work.id).toList();
+        _tracks = _tracks.map(clearTrackWork).toList();
+        _catalogTracks = _catalogTracks.map(clearTrackWork).toList();
+        if (_inspectedTrack != null) {
+          _inspectedTrack = clearTrackWork(_inspectedTrack!);
+        }
+      });
     } catch (e) {
       _showMutationError('delete work', e);
     }
@@ -2492,9 +3046,14 @@ class AppShellState extends State<AppShell> {
       title: 'New Playlist ${_sidebarPlaylists.length + 1}',
       description: 'User curated collection',
     );
-    await _loadCatalog();
     if (!mounted) return;
     setState(() {
+      if (!_playlists.any((p) => p.id == newPl.id)) {
+        _playlists = [..._playlists, newPl];
+      }
+      if (!_sidebarPlaylists.any((p) => p.id == newPl.id)) {
+        _sidebarPlaylists = [..._sidebarPlaylists, newPl];
+      }
       _clearDetailSelections();
       _clearTransientNavigationFilter();
       _selectedPlaylistId = newPl.id;
@@ -2821,6 +3380,59 @@ class AppShellState extends State<AppShell> {
       return const Center(child: LyraSpinner(size: 24.0));
     }
 
+    if (_catalogLoadError != null &&
+        _tracks.isEmpty &&
+        _albums.isEmpty &&
+        _artists.isEmpty &&
+        _works.isEmpty &&
+        _playlists.isEmpty) {
+      final tokens = LyraDesignSystemScope.of(context).tokens;
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                LucideIcons.circleAlert,
+                size: 32.0,
+                color: tokens.destructive,
+              ),
+              const SizedBox(height: 12.0),
+              Text(
+                'Unable to load library',
+                style: TextStyle(
+                  fontSize: 16.0,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.text,
+                ),
+              ),
+              const SizedBox(height: 6.0),
+              Text(
+                _catalogLoadError!,
+                textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13.0, color: tokens.textMuted),
+              ),
+              const SizedBox(height: 16.0),
+              LyraButton(
+                variant: LyraButtonVariant.primary,
+                onPressed: () {
+                  setState(() {
+                    _isLoading = true;
+                    _catalogLoadError = null;
+                  });
+                  _loadCatalog();
+                },
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     _visitedTabs.add(_currentTab);
     final activeIndex = AppTab.values.indexOf(_currentTab);
 
@@ -2914,16 +3526,21 @@ class AppShellState extends State<AppShell> {
                 _trackColumnWidths = Map<String, double>.from(widths);
               });
             },
-            onClearFilter: () => setState(() {
-              _activeTrackFilter = null;
-              _trackFilterQuery = const TrackFilterQuery();
-              _selectedTagId = null;
-              _selectedTagIds = {};
-              if (_searchController.text.isNotEmpty) {
-                _searchController.clear();
-                _loadCatalog();
+            onClearFilter: () {
+              final hadSearch = _searchController.text.isNotEmpty;
+              setState(() {
+                _activeTrackFilter = null;
+                _trackFilterQuery = const TrackFilterQuery();
+                _selectedTagId = null;
+                _selectedTagIds = {};
+                if (hadSearch) {
+                  _searchController.clear();
+                }
+              });
+              if (hadSearch) {
+                _loadSearchResults('');
               }
-            }),
+            },
             onTrackSelected: _onTrackSelected,
             onTogglePlay: _togglePlay,
             onPlayNext: (track) => _playbackController.playNext(track),
@@ -3601,11 +4218,21 @@ class AppShellState extends State<AppShell> {
             ),
             onCreateTag:
                 ({required String name, required String category}) async {
-                  await widget.musicService.createTag(
+                  final created = await widget.musicService.createTag(
                     name: name,
                     category: category,
                   );
-                  await _loadCatalog();
+                  if (!mounted) return;
+                  setState(() {
+                    if (!_tags.any((t) => t.id == created.id)) {
+                      _tags = [..._tags, created];
+                    }
+                    _tagTrackCounts = {
+                      ..._tagTrackCounts,
+                      created.id: _tagTrackCounts[created.id] ?? 0,
+                    };
+                    _entityTagsRevision += 1;
+                  });
                 },
             onEditTag: _showEditTagDialog,
             onDeleteTag: _deleteTagAndCleanState,
@@ -3624,13 +4251,7 @@ class AppShellState extends State<AppShell> {
                 _selectedCasTab = tab;
               });
               _casController.setTab(tab);
-              if (tab == CasTab.storageOverview && _casController.hasBridge) {
-                _casController.loadStats();
-              } else if (tab == CasTab.databaseExplorer &&
-                  _dbController.hasBridge) {
-                _dbController.loadStats();
-                _dbController.loadTableData();
-              }
+              _activateCasTab(tab);
             },
             onInspectAsset: (obj) => _openInspectorForAsset(obj),
             onOrphansPruned: () async {
@@ -3830,15 +4451,7 @@ class AppShellState extends State<AppShell> {
                                           _selectedCasTab = subTab;
                                           _currentTab = AppTab.casStorage;
                                         });
-                                        if (subTab == CasTab.storageOverview &&
-                                            _casController.hasBridge) {
-                                          _casController.loadStats();
-                                        } else if (subTab ==
-                                                CasTab.databaseExplorer &&
-                                            _dbController.hasBridge) {
-                                          _dbController.loadStats();
-                                          _dbController.loadTableData();
-                                        }
+                                        _activateCasTab(subTab);
                                       },
                                       onCasHeaderSelected: () {
                                         _isNowPlayingExpanded = false;
@@ -3847,6 +4460,7 @@ class AppShellState extends State<AppShell> {
                                           _clearTransientNavigationFilter();
                                           _currentTab = AppTab.casStorage;
                                         });
+                                        _activateCasTab(_selectedCasTab);
                                       },
                                       onTabSelected: (tab) {
                                         _isNowPlayingExpanded = false;
@@ -3858,6 +4472,9 @@ class AppShellState extends State<AppShell> {
                                           );
                                           _currentTab = tab;
                                         });
+                                        if (tab == AppTab.casStorage) {
+                                          _activateCasTab(_selectedCasTab);
+                                        }
                                       },
                                       onSettingsPressed: _navigateToSettings,
                                       onToggleCollapse: _toggleSidebar,

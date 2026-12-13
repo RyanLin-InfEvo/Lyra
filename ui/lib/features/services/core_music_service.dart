@@ -45,7 +45,9 @@ class CoreMusicService implements MusicService {
   final ImageRepository imageRepository;
 
   final Map<String, ImageAsset?> _coverCache = {};
+  final Map<String, Future<ImageAsset?>> _inFlightCovers = {};
   final Map<String, CoverTileSet> _coverTileCache = {};
+  final Map<String, Future<CoverTileSet>> _inFlightCoverTiles = {};
   final ValueNotifier<int> _coverRevision = ValueNotifier<int>(0);
 
   CoreMusicService({
@@ -95,7 +97,32 @@ class CoreMusicService implements MusicService {
 
   void _invalidateCoverCaches({bool bumpRevision = true}) {
     _coverCache.clear();
+    _inFlightCovers.clear();
     _coverTileCache.clear();
+    _inFlightCoverTiles.clear();
+    if (bumpRevision) {
+      _coverRevision.value += 1;
+    }
+  }
+
+  /// Scoped invalidation for single-entity and tag/playlist membership updates
+  /// without flushing unrelated cover entries across the entire library.
+  void _invalidateCoverKeys({
+    Iterable<String> coverKeys = const [],
+    Iterable<String> tileEntityIds = const [],
+    bool bumpRevision = true,
+  }) {
+    for (final key in coverKeys) {
+      if (key.isEmpty) continue;
+      _coverCache.remove(key);
+      _inFlightCovers.remove(key);
+    }
+    for (final entityId in tileEntityIds) {
+      if (entityId.isEmpty) continue;
+      final prefix = '$entityId:';
+      _coverTileCache.removeWhere((k, _) => k.startsWith(prefix));
+      _inFlightCoverTiles.removeWhere((k, _) => k.startsWith(prefix));
+    }
     if (bumpRevision) {
       _coverRevision.value += 1;
     }
@@ -136,24 +163,104 @@ class CoreMusicService implements MusicService {
   Future<ImageAsset?> _cachedCover(
     String cacheKey,
     Future<ImageAsset?> Function() loader,
-  ) async {
+  ) {
     if (_coverCache.containsKey(cacheKey)) {
-      return _coverCache[cacheKey];
+      final cached = _coverCache.remove(cacheKey);
+      _coverCache[cacheKey] = cached;
+      return Future<ImageAsset?>.value(cached);
+    }
+    final inFlight = _inFlightCovers[cacheKey];
+    if (inFlight != null) {
+      return inFlight;
     }
     final startRev = _coverRevision.value;
-    try {
-      final result = await loader();
-      if (_coverRevision.value == startRev) {
-        if (_coverCache.length >= _maxCoverCacheEntries) {
-          _coverCache.remove(_coverCache.keys.first);
+    late final Future<ImageAsset?> future;
+    future = (() async {
+      try {
+        final result = await loader();
+        if (_coverRevision.value == startRev) {
+          _coverCache.remove(cacheKey);
+          while (_coverCache.length >= _maxCoverCacheEntries) {
+            _coverCache.remove(_coverCache.keys.first);
+          }
+          _coverCache[cacheKey] = result;
         }
-        _coverCache[cacheKey] = result;
+        return result;
+      } catch (_) {
+        // Do not cache transient errors (e.g. HTTP 500) as permanent null misses.
+        return null;
+      } finally {
+        if (identical(_inFlightCovers[cacheKey], future)) {
+          _inFlightCovers.remove(cacheKey);
+        }
       }
-      return result;
-    } catch (_) {
-      // Do not cache transient errors (e.g. HTTP 500) as permanent null misses.
-      return null;
+    })();
+    _inFlightCovers[cacheKey] = future;
+    return future;
+  }
+
+  /// Queries a single page of pre-hydrated library tracks via `library.query_tracks`.
+  Future<LibraryTracksPage> queryLibraryTracks({
+    String? search,
+    String? sortBy,
+    String? sortDir,
+    String? artistId,
+    String? albumId,
+    String? workId,
+    String? tagId,
+    String? playlistId,
+    int limit = 200,
+    int offset = 0,
+  }) {
+    return trackRepository.queryLibraryTracks(
+      search: _normalizeQuery(search),
+      sortBy: sortBy,
+      sortDir: sortDir,
+      artistId: artistId,
+      albumId: albumId,
+      workId: workId,
+      tagId: tagId,
+      playlistId: playlistId,
+      limit: limit,
+      offset: offset,
+    );
+  }
+
+  /// Fetches all pages of pre-hydrated library tracks via `library.query_tracks`.
+  Future<List<LibraryTrackItem>> queryAllLibraryTracks({
+    String? search,
+    String? sortBy,
+    String? sortDir,
+    String? artistId,
+    String? albumId,
+    String? workId,
+    String? tagId,
+    String? playlistId,
+    int pageSize = 500,
+  }) async {
+    final normalizedSearch = _normalizeQuery(search);
+    final results = <LibraryTrackItem>[];
+    int offset = 0;
+    while (true) {
+      final page = await trackRepository.queryLibraryTracks(
+        search: normalizedSearch,
+        sortBy: sortBy,
+        sortDir: sortDir,
+        artistId: artistId,
+        albumId: albumId,
+        workId: workId,
+        tagId: tagId,
+        playlistId: playlistId,
+        limit: pageSize,
+        offset: offset,
+      );
+      results.addAll(page.items);
+      if (!page.hasMore || page.items.isEmpty) {
+        break;
+      }
+      offset += page.items.length;
     }
+    return results;
   }
 
   @override
@@ -254,7 +361,7 @@ class CoreMusicService implements MusicService {
   @override
   Future<void> deleteTag(String tagId) async {
     await tagRepository.deleteTag(tagId);
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(coverKeys: ['tag:$tagId'], tileEntityIds: [tagId]);
   }
 
   @override
@@ -268,7 +375,14 @@ class CoreMusicService implements MusicService {
       tagId: tagId,
       entityType: entityType,
     );
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: [
+        'tag:$tagId',
+        if (entityType != null && entityType.isNotEmpty)
+          '$entityType:$entityId',
+      ],
+      tileEntityIds: [tagId, entityId],
+    );
   }
 
   @override
@@ -282,7 +396,14 @@ class CoreMusicService implements MusicService {
       tagId: tagId,
       entityType: entityType,
     );
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: [
+        'tag:$tagId',
+        if (entityType != null && entityType.isNotEmpty)
+          '$entityType:$entityId',
+      ],
+      tileEntityIds: [tagId, entityId],
+    );
   }
 
   @override
@@ -321,7 +442,10 @@ class CoreMusicService implements MusicService {
     for (final trackId in trackIds) {
       await playlistRepository.addPlaylistTrack(created.id, trackId);
     }
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: ['playlist:${created.id}'],
+      tileEntityIds: [created.id],
+    );
 
     try {
       final hydratedIds = await playlistRepository.getPlaylistTracks(
@@ -343,7 +467,10 @@ class CoreMusicService implements MusicService {
   @override
   Future<void> deletePlaylist(String playlistId) async {
     await playlistRepository.deletePlaylist(playlistId);
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: ['playlist:$playlistId'],
+      tileEntityIds: [playlistId],
+    );
   }
 
   @override
@@ -372,7 +499,10 @@ class CoreMusicService implements MusicService {
   @override
   Future<void> deleteAlbum(String albumId) async {
     await albumRepository.deleteAlbum(albumId);
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: ['album:$albumId'],
+      tileEntityIds: [albumId],
+    );
   }
 
   @override
@@ -388,7 +518,10 @@ class CoreMusicService implements MusicService {
   @override
   Future<void> deleteArtist(String artistId) async {
     await artistRepository.deleteArtist(artistId);
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: ['artist:$artistId'],
+      tileEntityIds: [artistId],
+    );
   }
 
   @override
@@ -416,14 +549,17 @@ class CoreMusicService implements MusicService {
   @override
   Future<Work> updateWork(Work work) async {
     final updated = await workRepository.updateWork(work);
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: ['work:${work.id}'],
+      tileEntityIds: [work.id],
+    );
     return updated;
   }
 
   @override
   Future<void> deleteWork(String workId) async {
     await workRepository.deleteWork(workId);
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(coverKeys: ['work:$workId'], tileEntityIds: [workId]);
   }
 
   @override
@@ -650,7 +786,10 @@ class CoreMusicService implements MusicService {
   @override
   Future<void> addTrackToPlaylist(String playlistId, String trackId) async {
     await playlistRepository.addPlaylistTrack(playlistId, trackId);
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: ['playlist:$playlistId'],
+      tileEntityIds: [playlistId],
+    );
   }
 
   @override
@@ -660,7 +799,10 @@ class CoreMusicService implements MusicService {
     int? atIndex,
   }) async {
     await playlistRepository.removePlaylistTrack(playlistId, trackId);
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: ['playlist:$playlistId'],
+      tileEntityIds: [playlistId],
+    );
   }
 
   @override
@@ -680,7 +822,10 @@ class CoreMusicService implements MusicService {
       oldIndex,
       targetIndex,
     );
-    _invalidateCoverCaches();
+    _invalidateCoverKeys(
+      coverKeys: ['playlist:$playlistId'],
+      tileEntityIds: [playlistId],
+    );
   }
 
   @override
@@ -705,7 +850,26 @@ class CoreMusicService implements MusicService {
     final trackNumberChanged = track.trackNumber != saved.trackNumber;
 
     if (albumChanged || (desiredAlbum.isNotEmpty && trackNumberChanged)) {
+      String? previousAlbumId;
+      String? targetAlbumId;
+      final previousTrackNumber = saved.trackNumber;
+
       if (desiredAlbum.isEmpty) {
+        if (currentAlbum.isNotEmpty) {
+          try {
+            final prevAlbums = await albumRepository.getAlbumsByTitle(
+              currentAlbum,
+            );
+            previousAlbumId = prevAlbums
+                .where(
+                  (a) =>
+                      a.title.trim().toLowerCase() ==
+                      currentAlbum.toLowerCase(),
+                )
+                .firstOrNull
+                ?.id;
+          } catch (_) {}
+        }
         await trackRepository.removeTrackAlbum(track.id);
       } else {
         final existingAlbums = await albumRepository.getAlbumsByTitle(
@@ -719,16 +883,64 @@ class CoreMusicService implements MusicService {
         targetAlbum ??= await albumRepository.createAlbum(
           Album(id: '', title: desiredAlbum),
         );
+        targetAlbumId = targetAlbum.id;
+
         if (currentAlbum.isNotEmpty) {
+          if (currentAlbum.toLowerCase() == desiredAlbum.toLowerCase()) {
+            previousAlbumId = targetAlbum.id;
+          } else {
+            try {
+              final prevAlbums = await albumRepository.getAlbumsByTitle(
+                currentAlbum,
+              );
+              previousAlbumId = prevAlbums
+                  .where(
+                    (a) =>
+                        a.title.trim().toLowerCase() ==
+                        currentAlbum.toLowerCase(),
+                  )
+                  .firstOrNull
+                  ?.id;
+            } catch (_) {}
+          }
           await trackRepository.removeTrackAlbum(track.id);
         }
-        await trackRepository.addTrackAlbum(
-          track.id,
-          targetAlbum.id,
-          position: track.trackNumber,
-        );
+
+        try {
+          await trackRepository.addTrackAlbum(
+            track.id,
+            targetAlbum.id,
+            position: track.trackNumber,
+          );
+        } catch (_) {
+          if (previousAlbumId != null && previousAlbumId.isNotEmpty) {
+            try {
+              await trackRepository.addTrackAlbum(
+                track.id,
+                previousAlbumId,
+                position: previousTrackNumber,
+              );
+            } catch (_) {
+              // Best-effort rollback; preserve and rethrow original error.
+            }
+          }
+          rethrow;
+        }
       }
-      _invalidateCoverCaches();
+      _invalidateCoverKeys(
+        coverKeys: [
+          'track:${track.id}',
+          if (targetAlbumId != null && targetAlbumId.isNotEmpty)
+            'album:$targetAlbumId',
+          if (previousAlbumId != null && previousAlbumId.isNotEmpty)
+            'album:$previousAlbumId',
+        ],
+        tileEntityIds: [
+          if (targetAlbumId != null && targetAlbumId.isNotEmpty) targetAlbumId,
+          if (previousAlbumId != null && previousAlbumId.isNotEmpty)
+            previousAlbumId,
+        ],
+      );
       return trackRepository.getTrack(track.id);
     }
 
@@ -836,31 +1048,47 @@ class CoreMusicService implements MusicService {
   Future<CoverTileSet> getCollectionCoverTiles(
     String entityId, {
     int maxTiles = 9,
-  }) async {
+  }) {
     if (entityId.trim().isEmpty) {
-      return CoverTileSet.empty(entityId: entityId);
+      return Future<CoverTileSet>.value(CoverTileSet.empty(entityId: entityId));
     }
     final cacheKey = '$entityId:$maxTiles';
     if (_coverTileCache.containsKey(cacheKey)) {
-      return _coverTileCache[cacheKey]!;
+      final cached = _coverTileCache.remove(cacheKey)!;
+      _coverTileCache[cacheKey] = cached;
+      return Future<CoverTileSet>.value(cached);
+    }
+    final inFlight = _inFlightCoverTiles[cacheKey];
+    if (inFlight != null) {
+      return inFlight;
     }
     final startRev = _coverRevision.value;
-    try {
-      final result = await imageRepository.getCollectionCoverTiles(
-        entityId,
-        maxTiles: maxTiles,
-      );
-      if (_coverRevision.value == startRev) {
-        if (_coverTileCache.length >= _maxCoverCacheEntries) {
-          _coverTileCache.remove(_coverTileCache.keys.first);
+    late final Future<CoverTileSet> future;
+    future = (() async {
+      try {
+        final result = await imageRepository.getCollectionCoverTiles(
+          entityId,
+          maxTiles: maxTiles,
+        );
+        if (_coverRevision.value == startRev) {
+          _coverTileCache.remove(cacheKey);
+          while (_coverTileCache.length >= _maxCoverCacheEntries) {
+            _coverTileCache.remove(_coverTileCache.keys.first);
+          }
+          _coverTileCache[cacheKey] = result;
         }
-        _coverTileCache[cacheKey] = result;
+        return result;
+      } catch (_) {
+        // Do not cache transient errors (e.g. HTTP 500) as permanent empty misses.
+        return CoverTileSet.empty(entityId: entityId);
+      } finally {
+        if (identical(_inFlightCoverTiles[cacheKey], future)) {
+          _inFlightCoverTiles.remove(cacheKey);
+        }
       }
-      return result;
-    } catch (_) {
-      // Do not cache transient errors (e.g. HTTP 500) as permanent empty misses.
-      return CoverTileSet.empty(entityId: entityId);
-    }
+    })();
+    _inFlightCoverTiles[cacheKey] = future;
+    return future;
   }
 
   @override

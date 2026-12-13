@@ -265,28 +265,31 @@ void main() {
       expect(controller.isPlaying, isTrue);
     });
 
-    test('RepeatMode.one: next and previous replay current track', () {
-      final controller = PlaybackQueueController(autoStartTimer: false);
-      addTearDown(controller.dispose);
+    test(
+      'RepeatMode.one: manual next and previous advance/retreat while tick repeats',
+      () {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
 
-      controller.play(track1, contextQueue: [track1, track2]);
-      controller.setRepeat(RepeatMode.one);
-      expect(controller.repeatMode, equals(RepeatMode.one));
+        controller.play(track1, contextQueue: [track1, track2]);
+        controller.setRepeat(RepeatMode.one);
+        expect(controller.repeatMode, equals(RepeatMode.one));
 
-      controller.seek(const Duration(seconds: 45));
-      controller.next();
-      expect(controller.currentIndex, equals(0));
-      expect(controller.currentTrack, equals(track1));
-      expect(controller.positionNotifier.value, equals(Duration.zero));
-      expect(controller.isPlaying, isTrue);
+        controller.seek(const Duration(seconds: 45));
+        controller.next();
+        expect(controller.currentIndex, equals(1));
+        expect(controller.currentTrack, equals(track2));
+        expect(controller.positionNotifier.value, equals(Duration.zero));
+        expect(controller.isPlaying, isTrue);
 
-      controller.seek(const Duration(seconds: 1));
-      controller.previous();
-      expect(controller.currentIndex, equals(0));
-      expect(controller.currentTrack, equals(track1));
-      expect(controller.positionNotifier.value, equals(Duration.zero));
-      expect(controller.isPlaying, isTrue);
-    });
+        controller.seek(const Duration(seconds: 1));
+        controller.previous();
+        expect(controller.currentIndex, equals(0));
+        expect(controller.currentTrack, equals(track1));
+        expect(controller.positionNotifier.value, equals(Duration.zero));
+        expect(controller.isPlaying, isTrue);
+      },
+    );
 
     test('cycleRepeatMode cycles off -> all -> one -> off', () {
       final controller = PlaybackQueueController(autoStartTimer: false);

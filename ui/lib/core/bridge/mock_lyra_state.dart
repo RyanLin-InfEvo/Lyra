@@ -1864,6 +1864,562 @@ class MockLyraState {
     }, message: 'Remove TrackArtist success.');
   }
 
+  // Track-Album relations
+  Map<String, dynamic> addTrackAlbum(Map<String, dynamic> params) {
+    final trackRes = _reqString(params, 'track_id');
+    if (trackRes.error != null) return trackRes.error!;
+    final albumRes = _reqString(params, 'album_id');
+    if (albumRes.error != null) return albumRes.error!;
+    final posOpt = _optInt(params, 'position');
+    if (posOpt.error != null) return posOpt.error!;
+
+    final trackId = trackRes.value!;
+    final albumId = albumRes.value!;
+    final track = _findById(_tracks, trackId);
+    if (track == null) {
+      return err(404, 'TrackNotFound', 'Track not found: $trackId');
+    }
+    if (_findById(_albums, albumId) == null) {
+      return err(404, 'AlbumNotFound', 'Album not found: $albumId');
+    }
+
+    final existing = _trackAlbums
+        .where((l) => l['track_id'] == trackId && l['album_id'] == albumId)
+        .firstOrNull;
+    if (existing != null) {
+      if (posOpt.value != null) {
+        existing['position'] = posOpt.value;
+      }
+    } else {
+      _trackAlbums.add({
+        'track_id': trackId,
+        'album_id': albumId,
+        if (posOpt.value != null) 'position': posOpt.value,
+      });
+    }
+    track['_album_overridden'] = false;
+
+    return ok(
+      {
+        'track_id': trackId,
+        'album_id': albumId,
+        if (posOpt.value != null) 'position': posOpt.value,
+      },
+      code: 201,
+      message: 'Add Track_Album success.',
+    );
+  }
+
+  Map<String, dynamic> updateTrackAlbum(Map<String, dynamic> params) {
+    final trackRes = _reqString(params, 'track_id');
+    if (trackRes.error != null) return trackRes.error!;
+    final albumRes = _reqString(params, 'album_id');
+    if (albumRes.error != null) return albumRes.error!;
+    if (!params.containsKey('position') || params['position'] == null) {
+      return err(
+        400,
+        'MissingParameter',
+        "Missing required parameter 'position'",
+      );
+    }
+    final posOpt = _optInt(params, 'position');
+    if (posOpt.error != null || posOpt.value == null) {
+      return err(
+        400,
+        'InvalidValue',
+        "Parameter 'position' must be an integer",
+      );
+    }
+
+    final link = _trackAlbums
+        .where(
+          (l) =>
+              l['track_id'] == trackRes.value &&
+              l['album_id'] == albumRes.value,
+        )
+        .firstOrNull;
+    if (link == null) {
+      return err(
+        404,
+        'RelationNotFound',
+        'Relation between Track and Album not found.',
+      );
+    }
+    link['position'] = posOpt.value;
+    return ok({
+      'track_id': trackRes.value,
+      'album_id': albumRes.value,
+      'position': posOpt.value,
+    }, message: 'Update Track_Album success.');
+  }
+
+  Map<String, dynamic> removeTrackAlbum(Map<String, dynamic> params) {
+    final trackRes = _reqString(params, 'track_id');
+    if (trackRes.error != null) return trackRes.error!;
+    final trackId = trackRes.value!;
+
+    String? albumId;
+    if (params.containsKey('album_id')) {
+      final rawAlbumId = params['album_id'];
+      if (rawAlbumId == null ||
+          rawAlbumId is! String ||
+          rawAlbumId.trim().isEmpty) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'album_id' must be a non-empty string",
+        );
+      }
+      albumId = rawAlbumId.trim();
+    }
+
+    final track = _findById(_tracks, trackId);
+    if (track == null) {
+      return err(404, 'TrackNotFound', 'Track not found: $trackId');
+    }
+
+    if (albumId != null) {
+      final before = _trackAlbums.length;
+      _trackAlbums.removeWhere(
+        (l) => l['track_id'] == trackId && l['album_id'] == albumId,
+      );
+      if (_trackAlbums.length == before) {
+        return err(
+          404,
+          'RelationNotFound',
+          'Relation between Track and Album not found.',
+        );
+      }
+    } else {
+      _trackAlbums.removeWhere((l) => l['track_id'] == trackId);
+      track['album_title'] = null;
+      track['track_number'] = null;
+      track['_album_overridden'] = false;
+    }
+
+    return ok(<String, dynamic>{}, message: 'Remove Track_Album success.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Domain: Library Query Projection (`library.query_tracks`)
+  // ---------------------------------------------------------------------------
+
+  static const Set<String> _allowedLibraryQueryKeys = {
+    'search',
+    'sort_by',
+    'sort_dir',
+    'artist_id',
+    'album_id',
+    'work_id',
+    'tag_id',
+    'playlist_id',
+    'limit',
+    'offset',
+  };
+
+  static const Set<String> _allowedLibrarySortBy = {
+    'title',
+    'artist',
+    'album',
+    'duration',
+    'year',
+    'created_at',
+    'updated_at',
+    'position',
+    'sample_rate',
+    'bit_depth',
+  };
+
+  int _audioVersionCountForPcmHash(String pcmHash) {
+    if (pcmHash.isEmpty) return 0;
+    final audio = _findAudio(pcmHash);
+    if (audio == null) return 0;
+    final parentHash = (audio['parent_hash'] as String?) ?? '';
+    final hasValidParent =
+        parentHash.isNotEmpty &&
+        parentHash != pcmHash &&
+        _findAudio(parentHash) != null;
+    final masterHash = hasValidParent ? parentHash : pcmHash;
+    int count = _findAudio(masterHash) != null ? 1 : 0;
+    for (final a in _audios) {
+      if (a['pcm_hash'] != masterHash && a['parent_hash'] == masterHash) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  Map<String, dynamic> queryLibraryTracks(Map<String, dynamic> params) {
+    for (final entry in params.entries) {
+      if (!_allowedLibraryQueryKeys.contains(entry.key)) {
+        return err(400, 'InvalidValue', "Unknown parameter: '${entry.key}'.");
+      }
+      if (entry.value == null) {
+        return err(
+          400,
+          'InvalidValue',
+          "Value of key '${entry.key}' cannot be null.",
+        );
+      }
+    }
+
+    int limit = 200;
+    if (params.containsKey('limit')) {
+      final raw = params['limit'];
+      if (raw is! int) {
+        return err(400, 'InvalidValue', "Parameter 'limit' must be an integer");
+      }
+      if (raw < 1 || raw > 2000) {
+        return err(
+          400,
+          'OutOfRange',
+          "Parameter 'limit' must be between 1 and 2000",
+        );
+      }
+      limit = raw;
+    }
+
+    int offset = 0;
+    if (params.containsKey('offset')) {
+      final raw = params['offset'];
+      if (raw is! int) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'offset' must be an integer",
+        );
+      }
+      if (raw < 0) {
+        return err(400, 'OutOfRange', "Parameter 'offset' must be >= 0");
+      }
+      offset = raw;
+    }
+
+    String sortBy = 'title';
+    if (params.containsKey('sort_by')) {
+      final raw = params['sort_by'];
+      if (raw is! String || !_allowedLibrarySortBy.contains(raw)) {
+        return err(400, 'InvalidValue', "Invalid sort_by value: '$raw'.");
+      }
+      sortBy = raw;
+    }
+
+    String sortDir = 'asc';
+    if (params.containsKey('sort_dir')) {
+      final raw = params['sort_dir'];
+      if (raw is! String || (raw != 'asc' && raw != 'desc')) {
+        return err(
+          400,
+          'InvalidValue',
+          "Invalid sort_dir value: '$raw'. Must be 'asc' or 'desc'.",
+        );
+      }
+      sortDir = raw;
+    }
+
+    String? search;
+    if (params.containsKey('search')) {
+      final raw = params['search'];
+      if (raw is! String || _hasControlChars(raw)) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'search' must be a single-line string",
+        );
+      }
+      final trimmed = raw.trim();
+      if (trimmed.isNotEmpty) {
+        search = trimmed.toLowerCase();
+      }
+    }
+
+    String? extractIdFilter(String key) {
+      if (!params.containsKey(key)) return null;
+      final raw = params[key];
+      if (raw is! String || raw.trim().isEmpty) {
+        return null;
+      }
+      return raw.trim();
+    }
+
+    for (final idKey in const [
+      'artist_id',
+      'album_id',
+      'work_id',
+      'tag_id',
+      'playlist_id',
+    ]) {
+      if (params.containsKey(idKey)) {
+        final raw = params[idKey];
+        if (raw is! String || raw.trim().isEmpty) {
+          return err(
+            400,
+            'InvalidValue',
+            "Parameter '$idKey' must be a non-empty string",
+          );
+        }
+      }
+    }
+
+    final filterArtistId = extractIdFilter('artist_id');
+    final filterAlbumId = extractIdFilter('album_id');
+    final filterWorkId = extractIdFilter('work_id');
+    final filterTagId = extractIdFilter('tag_id');
+    final filterPlaylistId = extractIdFilter('playlist_id');
+
+    final playlistOrder = filterPlaylistId != null
+        ? (_playlistTracks[filterPlaylistId] ?? const <String>[])
+        : null;
+    final playlistIndexByTrackId = <String, int>{};
+    if (playlistOrder != null) {
+      for (int i = 0; i < playlistOrder.length; i++) {
+        playlistIndexByTrackId.putIfAbsent(playlistOrder[i], () => i);
+      }
+    }
+
+    final projections = <({Map<String, dynamic> json, int? playlistPos})>[];
+
+    for (final rawTrack in _tracks) {
+      final trackId = rawTrack['id'] as String;
+
+      if (filterWorkId != null && rawTrack['work_id'] != filterWorkId) {
+        continue;
+      }
+      if (filterPlaylistId != null &&
+          !playlistIndexByTrackId.containsKey(trackId)) {
+        continue;
+      }
+
+      final artistLinks =
+          _trackArtists.where((l) => l['track_id'] == trackId).toList()
+            ..sort((a, b) {
+              final posCmp = ((a['position'] as int?) ?? 0).compareTo(
+                (b['position'] as int?) ?? 0,
+              );
+              if (posCmp != 0) return posCmp;
+              return ((a['artist_id'] as String?) ?? '').compareTo(
+                (b['artist_id'] as String?) ?? '',
+              );
+            });
+
+      if (filterArtistId != null &&
+          !artistLinks.any((l) => l['artist_id'] == filterArtistId)) {
+        continue;
+      }
+
+      final albumLinks =
+          _trackAlbums.where((l) => l['track_id'] == trackId).toList()
+            ..sort((a, b) {
+              final posCmp = ((a['position'] as int?) ?? 0).compareTo(
+                (b['position'] as int?) ?? 0,
+              );
+              if (posCmp != 0) return posCmp;
+              return ((a['album_id'] as String?) ?? '').compareTo(
+                (b['album_id'] as String?) ?? '',
+              );
+            });
+
+      Map<String, dynamic>? matchedAlbumLink;
+      if (filterAlbumId != null) {
+        matchedAlbumLink = albumLinks
+            .where((l) => l['album_id'] == filterAlbumId)
+            .firstOrNull;
+        if (matchedAlbumLink == null) continue;
+      } else if (rawTrack['_album_overridden'] != true &&
+          albumLinks.isNotEmpty) {
+        matchedAlbumLink = albumLinks.first;
+      }
+
+      final tagIds =
+          _entityTags
+              .where((e) => e['entity_id'] == trackId)
+              .map((e) => e['tag_id'] ?? '')
+              .where((id) => id.isNotEmpty)
+              .toSet()
+              .toList()
+            ..sort();
+
+      if (filterTagId != null && !tagIds.contains(filterTagId)) {
+        continue;
+      }
+
+      final anchorAlbumId = matchedAlbumLink?['album_id'] as String?;
+      final anchorTrackNumber = matchedAlbumLink?['position'] as int?;
+      final hydrated = _hydrateTrack(
+        rawTrack,
+        anchorAlbumId: anchorAlbumId,
+        anchorTrackNumber: anchorTrackNumber,
+      );
+
+      final artistsArr = <Map<String, dynamic>>[];
+      for (final link in artistLinks) {
+        final aid = (link['artist_id'] as String?) ?? '';
+        final artist = _findById(_artists, aid);
+        if (artist == null) continue;
+        artistsArr.add({
+          'artist_id': aid,
+          'name': artist['name'] as String? ?? '',
+          'role': link['role'],
+          'position': link['position'],
+        });
+      }
+
+      if (search != null) {
+        final matchesTitle = ((hydrated['title'] as String?) ?? '')
+            .toLowerCase()
+            .contains(search);
+        final matchesWork = ((hydrated['work_title'] as String?) ?? '')
+            .toLowerCase()
+            .contains(search);
+        final matchesArtist =
+            ((hydrated['artist_name'] as String?) ?? '').toLowerCase().contains(
+              search,
+            ) ||
+            artistsArr.any(
+              (a) => ((a['name'] as String?) ?? '').toLowerCase().contains(
+                search!,
+              ),
+            );
+        final matchesAlbum = ((hydrated['album_title'] as String?) ?? '')
+            .toLowerCase()
+            .contains(search);
+        final matchesIsrc = ((hydrated['isrc'] as String?) ?? '')
+            .toLowerCase()
+            .contains(search);
+        if (!matchesTitle &&
+            !matchesWork &&
+            !matchesArtist &&
+            !matchesAlbum &&
+            !matchesIsrc) {
+          continue;
+        }
+      }
+
+      final pcmHash = (hydrated['pcm_hash'] as String?) ?? '';
+      final itemJson = <String, dynamic>{
+        ...hydrated,
+        'album_id': anchorAlbumId,
+        'created_at': rawTrack['created_at'],
+        'updated_at': rawTrack['updated_at'],
+        'version_count': _audioVersionCountForPcmHash(pcmHash),
+        'artists': artistsArr,
+        'tag_ids': tagIds,
+      };
+
+      projections.add((
+        json: itemJson,
+        playlistPos: playlistIndexByTrackId[trackId],
+      ));
+    }
+
+    int compareNullable<T extends Comparable<Object>>(
+      T? a,
+      T? b, {
+      required bool desc,
+    }) {
+      if (a == null && b == null) return 0;
+      if (a == null) return 1; // NULLs always sort LAST
+      if (b == null) return -1;
+      final cmp = a.compareTo(b);
+      return desc ? -cmp : cmp;
+    }
+
+    final isDesc = sortDir == 'desc';
+    projections.sort((a, b) {
+      int cmp = 0;
+      switch (sortBy) {
+        case 'title':
+          cmp = compareNullable(
+            (a.json['title'] as String?)?.toLowerCase(),
+            (b.json['title'] as String?)?.toLowerCase(),
+            desc: isDesc,
+          );
+          break;
+        case 'artist':
+          cmp = compareNullable(
+            (a.json['artist_name'] as String?)?.toLowerCase(),
+            (b.json['artist_name'] as String?)?.toLowerCase(),
+            desc: isDesc,
+          );
+          break;
+        case 'album':
+          cmp = compareNullable(
+            (a.json['album_title'] as String?)?.toLowerCase(),
+            (b.json['album_title'] as String?)?.toLowerCase(),
+            desc: isDesc,
+          );
+          break;
+        case 'duration':
+          cmp = compareNullable(
+            a.json['duration'] as int?,
+            b.json['duration'] as int?,
+            desc: isDesc,
+          );
+          break;
+        case 'year':
+          cmp = compareNullable(
+            a.json['recording_year'] as int?,
+            b.json['recording_year'] as int?,
+            desc: isDesc,
+          );
+          break;
+        case 'created_at':
+          cmp = compareNullable(
+            a.json['created_at'] as String?,
+            b.json['created_at'] as String?,
+            desc: isDesc,
+          );
+          break;
+        case 'updated_at':
+          cmp = compareNullable(
+            a.json['updated_at'] as String?,
+            b.json['updated_at'] as String?,
+            desc: isDesc,
+          );
+          break;
+        case 'position':
+          cmp = compareNullable(
+            a.playlistPos ?? a.json['track_number'] as int?,
+            b.playlistPos ?? b.json['track_number'] as int?,
+            desc: isDesc,
+          );
+          break;
+        case 'sample_rate':
+          cmp = compareNullable(
+            a.json['sample_rate'] as int?,
+            b.json['sample_rate'] as int?,
+            desc: isDesc,
+          );
+          break;
+        case 'bit_depth':
+          cmp = compareNullable(
+            a.json['bit_depth'] as int?,
+            b.json['bit_depth'] as int?,
+            desc: isDesc,
+          );
+          break;
+      }
+      if (cmp != 0) return cmp;
+      return ((a.json['id'] as String?) ?? '').compareTo(
+        (b.json['id'] as String?) ?? '',
+      );
+    });
+
+    final totalCount = projections.length;
+    final start = offset.clamp(0, totalCount);
+    final end = math.min(start + limit, totalCount);
+    final slice = start < end
+        ? projections.sublist(start, end).map((e) => _cloneMap(e.json)).toList()
+        : <Map<String, dynamic>>[];
+
+    return ok({
+      'items': slice,
+      'total_count': totalCount,
+      'offset': offset,
+      'limit': limit,
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // Domain: Playlists & Playlist_Track
   // ---------------------------------------------------------------------------

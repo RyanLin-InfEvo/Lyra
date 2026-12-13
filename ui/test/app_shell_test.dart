@@ -1437,9 +1437,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AssetInspectorDrawer), findsNothing);
 
-      // 9. Open Inspector by clicking on a Track Resolution Badge
+      // 9. Open Inspector by clicking on a Track Resolution Badge (Hotel California row)
+      final hotelRow = find.ancestor(
+        of: find.text('Hotel California (Live on MTV 1994)').first,
+        matching: find.byType(Row),
+      );
       final trackResolutionBadge = find.descendant(
-        of: find.byType(TracksView),
+        of: hotelRow,
         matching: find.textContaining('24-bit/96kHz'),
       );
       expect(trackResolutionBadge, findsWidgets);
@@ -3439,8 +3443,11 @@ void main() {
         await tester.pumpWidget(_buildAppShellTest(service: service));
         await tester.pumpAndSettle();
 
-        // Select track trk-001
-        await tester.tap(find.text(track.title!).first);
+        // Activate track trk-001 (double-click plays & sets currentTrack)
+        final trackFinder = find.text(track.title!).first;
+        await tester.tap(trackFinder);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(trackFinder);
         await tester.pumpAndSettle();
 
         // Open inspector (Meta+I)

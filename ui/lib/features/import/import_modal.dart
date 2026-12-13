@@ -2366,6 +2366,8 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
                             thumbBytes,
                             width: 36.0,
                             height: 36.0,
+                            cacheWidth: 72,
+                            cacheHeight: 72,
                             fit: BoxFit.cover,
                             gaplessPlayback: true,
                             errorBuilder: (_, _, _) => Icon(

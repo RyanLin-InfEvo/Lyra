@@ -198,7 +198,8 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['UpdateWork'] = (p) => _state.updateWork(p);
     _mockHandlers['DeleteWork'] = (p) => _state.deleteWork(p);
 
-    // --- Tracks ---
+    // --- Tracks & Library Query ---
+    _mockHandlers['library.query_tracks'] = (p) => _state.queryLibraryTracks(p);
     _mockHandlers['ListTracks'] = (p) => _state.listTracks(p);
     _mockHandlers['GetTrack'] = (p) => _state.getTrack(p);
     _mockHandlers['GetTracksByTitle'] = (p) => _state.getTracksByTitle(p);
@@ -206,6 +207,11 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['UpdateTrack'] = (p) => _state.updateTrack(p);
     _mockHandlers['ProbeTrackMetadata'] = (p) => _state.probeTrackMetadata(p);
     _mockHandlers['ImportTrack'] = (p) => _state.importTrack(p);
+
+    // --- Track-Album ---
+    _mockHandlers['AddTrackAlbum'] = (p) => _state.addTrackAlbum(p);
+    _mockHandlers['RemoveTrackAlbum'] = (p) => _state.removeTrackAlbum(p);
+    _mockHandlers['UpdateTrackAlbum'] = (p) => _state.updateTrackAlbum(p);
 
     // --- Artists ---
     _mockHandlers['ListArtists'] = (p) => _state.listArtists(p);

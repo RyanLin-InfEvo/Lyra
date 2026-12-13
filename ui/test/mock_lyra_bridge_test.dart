@@ -1539,5 +1539,116 @@ void main() {
         expect(statsAfter['data']['wal_uncommitted_pages'], equals(0));
       },
     );
+
+    test(
+      'S2-Query: library.query_tracks supports projection hydration, filters, sorting, and strict validation',
+      () async {
+        final fullRes = await bridge.executeCommand('library.query_tracks', {
+          'limit': 50,
+          'offset': 0,
+        });
+        expect(fullRes['code'], equals(200));
+        final data = fullRes['data'] as Map<String, dynamic>;
+        final items = (data['items'] as List).cast<Map<String, dynamic>>();
+        expect(items, isNotEmpty);
+        expect(data['total_count'], equals(items.length));
+        expect(items.first.containsKey('version_count'), isTrue);
+        expect(items.first.containsKey('artists'), isTrue);
+        expect(items.first.containsKey('tag_ids'), isTrue);
+        expect(items.first.containsKey('album_id'), isTrue);
+
+        // Search filter
+        final searchRes = await bridge.executeCommand('library.query_tracks', {
+          'search': 'So What',
+        });
+        expect(searchRes['code'], equals(200));
+        final matched = (searchRes['data']['items'] as List)
+            .cast<Map<String, dynamic>>();
+        expect(matched, isNotEmpty);
+        expect(
+          matched.any((m) => (m['title'] as String?) == 'So What'),
+          isTrue,
+        );
+
+        // Strict fail-fast validation: unknown key, explicit null, bad sort_by, out-of-range limit
+        final badKey = await bridge.executeCommand('library.query_tracks', {
+          'unknown_param': 1,
+        });
+        expect(badKey['code'], equals(400));
+        expect(badKey['error']['type'], equals('InvalidValue'));
+
+        final nullVal = await bridge.executeCommand('library.query_tracks', {
+          'search': null,
+        });
+        expect(nullVal['code'], equals(400));
+        expect(nullVal['error']['type'], equals('InvalidValue'));
+
+        final badSort = await bridge.executeCommand('library.query_tracks', {
+          'sort_by': 'invalid_col',
+        });
+        expect(badSort['code'], equals(400));
+        expect(badSort['error']['type'], equals('InvalidValue'));
+
+        final badLimit = await bridge.executeCommand('library.query_tracks', {
+          'limit': 5000,
+        });
+        expect(badLimit['code'], equals(400));
+        expect(badLimit['error']['type'], equals('OutOfRange'));
+      },
+    );
+
+    test(
+      'P2-4: AddTrackAlbum, UpdateTrackAlbum, and RemoveTrackAlbum mutate relations and validate errors',
+      () async {
+        // Add relation
+        final addRes = await bridge.executeCommand('AddTrackAlbum', {
+          'track_id': 'trk-001',
+          'album_id': 'alb-002',
+          'position': 5,
+        });
+        expect(addRes['code'], equals(201));
+        expect(addRes['data']['position'], equals(5));
+
+        // Update relation position
+        final updRes = await bridge.executeCommand('UpdateTrackAlbum', {
+          'track_id': 'trk-001',
+          'album_id': 'alb-002',
+          'position': 9,
+        });
+        expect(updRes['code'], equals(200));
+        expect(updRes['data']['position'], equals(9));
+
+        // Remove specific relation
+        final remRes = await bridge.executeCommand('RemoveTrackAlbum', {
+          'track_id': 'trk-001',
+          'album_id': 'alb-002',
+        });
+        expect(remRes['code'], equals(200));
+
+        // Removing again -> 404 RelationNotFound
+        final remAgain = await bridge.executeCommand('RemoveTrackAlbum', {
+          'track_id': 'trk-001',
+          'album_id': 'alb-002',
+        });
+        expect(remAgain['code'], equals(404));
+        expect(remAgain['error']['type'], equals('RelationNotFound'));
+
+        // Explicit null album_id -> 400 InvalidValue
+        final nullAlbum = await bridge.executeCommand('RemoveTrackAlbum', {
+          'track_id': 'trk-001',
+          'album_id': null,
+        });
+        expect(nullAlbum['code'], equals(400));
+        expect(nullAlbum['error']['type'], equals('InvalidValue'));
+
+        // Nonexistent track -> 404 TrackNotFound
+        final missingTrack = await bridge.executeCommand('AddTrackAlbum', {
+          'track_id': 'trk-nonexistent',
+          'album_id': 'alb-001',
+        });
+        expect(missingTrack['code'], equals(404));
+        expect(missingTrack['error']['type'], equals('TrackNotFound'));
+      },
+    );
   });
 }

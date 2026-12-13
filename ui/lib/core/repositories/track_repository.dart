@@ -1,15 +1,168 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'package:flutter/foundation.dart';
+
 import '../../features/models/image_asset.dart';
 import '../../features/models/track.dart';
 import '../../features/models/track_probe.dart';
 import '../bridge/lyra_bridge.dart';
 import 'base_repository.dart';
 
+/// Ordered artist credit returned by `library.query_tracks`.
+@immutable
+class LibraryTrackArtistCredit {
+  final String artistId;
+  final String name;
+  final String? role;
+  final int? position;
+
+  const LibraryTrackArtistCredit({
+    required this.artistId,
+    required this.name,
+    this.role,
+    this.position,
+  });
+
+  factory LibraryTrackArtistCredit.fromJson(Map<String, dynamic> json) {
+    return LibraryTrackArtistCredit(
+      artistId: json['artist_id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      role: json['role']?.toString(),
+      position: (json['position'] as num?)?.toInt(),
+    );
+  }
+}
+
+/// Pre-hydrated track projection item returned by `library.query_tracks`.
+@immutable
+class LibraryTrackItem {
+  final Track track;
+  final String? albumId;
+  final int versionCount;
+  final List<LibraryTrackArtistCredit> artists;
+  final List<String> tagIds;
+  final String? createdAt;
+  final String? updatedAt;
+
+  const LibraryTrackItem({
+    required this.track,
+    this.albumId,
+    this.versionCount = 0,
+    this.artists = const [],
+    this.tagIds = const [],
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  factory LibraryTrackItem.fromJson(Map<String, dynamic> json) {
+    final rawArtists = json['artists'];
+    final artists = rawArtists is List
+        ? rawArtists
+              .whereType<Map>()
+              .map(
+                (a) => LibraryTrackArtistCredit.fromJson(
+                  Map<String, dynamic>.from(a),
+                ),
+              )
+              .toList(growable: false)
+        : const <LibraryTrackArtistCredit>[];
+
+    final rawTagIds = json['tag_ids'];
+    final tagIds = rawTagIds is List
+        ? rawTagIds
+              .map((t) => t?.toString() ?? '')
+              .where((id) => id.isNotEmpty)
+              .toList(growable: false)
+        : const <String>[];
+
+    return LibraryTrackItem(
+      track: Track.fromJson(json),
+      albumId: json['album_id']?.toString(),
+      versionCount: (json['version_count'] as num?)?.toInt() ?? 0,
+      artists: artists,
+      tagIds: tagIds,
+      createdAt: json['created_at']?.toString(),
+      updatedAt: json['updated_at']?.toString(),
+    );
+  }
+}
+
+/// Paginated response envelope returned by `library.query_tracks`.
+@immutable
+class LibraryTracksPage {
+  final List<LibraryTrackItem> items;
+  final int totalCount;
+  final int offset;
+  final int limit;
+
+  const LibraryTracksPage({
+    required this.items,
+    required this.totalCount,
+    required this.offset,
+    required this.limit,
+  });
+
+  bool get hasMore => offset + items.length < totalCount;
+}
+
 /// Domain repository for track recording entities (Tier 2).
 class TrackRepository extends BaseRepository {
   TrackRepository([super.bridge]);
+
+  /// Executes the pre-hydrated `library.query_tracks` projection query.
+  Future<LibraryTracksPage> queryLibraryTracks({
+    String? search,
+    String? sortBy,
+    String? sortDir,
+    String? artistId,
+    String? albumId,
+    String? workId,
+    String? tagId,
+    String? playlistId,
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    final trimmedSearch = search?.trim();
+    final params = <String, dynamic>{
+      'limit': limit,
+      'offset': offset,
+      if (trimmedSearch != null && trimmedSearch.isNotEmpty)
+        'search': trimmedSearch,
+      if (sortBy != null && sortBy.isNotEmpty) 'sort_by': sortBy,
+      if (sortDir != null && sortDir.isNotEmpty) 'sort_dir': sortDir,
+      if (artistId != null && artistId.isNotEmpty) 'artist_id': artistId,
+      if (albumId != null && albumId.isNotEmpty) 'album_id': albumId,
+      if (workId != null && workId.isNotEmpty) 'work_id': workId,
+      if (tagId != null && tagId.isNotEmpty) 'tag_id': tagId,
+      if (playlistId != null && playlistId.isNotEmpty)
+        'playlist_id': playlistId,
+    };
+    final response = await bridge.executeCommand(
+      'library.query_tracks',
+      params,
+    );
+    final data = unpackMap(response);
+    final rawItems = data['items'];
+    final items = rawItems is List
+        ? rawItems
+              .whereType<Map>()
+              .map(
+                (item) =>
+                    LibraryTrackItem.fromJson(Map<String, dynamic>.from(item)),
+              )
+              .toList()
+        : const <LibraryTrackItem>[];
+    final totalCount = (data['total_count'] as num?)?.toInt() ?? items.length;
+    final resOffset = (data['offset'] as num?)?.toInt() ?? offset;
+    final resLimit = (data['limit'] as num?)?.toInt() ?? limit;
+    return LibraryTracksPage(
+      items: items,
+      totalCount: totalCount,
+      offset: resOffset,
+      limit: resLimit,
+    );
+  }
 
   /// Lists audio tracks with optional pagination and search query filter.
   Future<List<Track>> listTracks({

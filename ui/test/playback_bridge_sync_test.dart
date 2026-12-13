@@ -3,7 +3,7 @@
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:ui/core/bridge/mock_lyra_bridge.dart';
@@ -767,6 +767,213 @@ void main() {
         expect(resumeCalls, equals(0));
       },
     );
+
+    test(
+      'M11-UI: audio_track_changed reconciles file_path after queue mutation near gapless boundary',
+      () async {
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          autoStartTimer: false,
+        );
+        addTearDown(controller.dispose);
+
+        // Start playing tracks[0] with [tracks[0], tracks[1], tracks[2]]
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 3));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.currentIndex, equals(0));
+
+        // Backend preloaded tracks[1]. Mutate queue before gapless boundary by
+        // inserting tracks[3] right after currentIndex, pushing tracks[1] to index 2.
+        controller.playNext(tracks[3]);
+        expect(controller.queue[1].id, equals(tracks[3].id));
+        expect(controller.queue[2].id, equals(tracks[1].id));
+
+        bridge.emitMockEvent({
+          'event': 'audio_track_changed',
+          'data': {
+            'state': 'PLAYING',
+            'position': 0.0,
+            'file_path': '/mock/cas/objects/${tracks[1].pcmHash}.flac',
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        // Reconciled to index 2 (tracks[1]), NOT blindly index 1 (tracks[3]).
+        expect(controller.currentIndex, equals(2));
+        expect(controller.currentTrack?.id, equals(tracks[1].id));
+        expect(controller.isPlaying, isTrue);
+      },
+    );
+
+    test(
+      'M11-UI: audio_error transitions to stopped/error state and resume recovers via audio.play',
+      () async {
+        String? reportedError;
+        var playCalls = 0;
+        var resumeCalls = 0;
+        bridge.registerMockHandler('audio.play', (params) {
+          playCalls++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'state': 'PLAYING',
+              'position': 0.0,
+              'file_path': '/mock/cas/${params['track_id']}.flac',
+            },
+          };
+        });
+        bridge.registerMockHandler('audio.resume', (_) {
+          resumeCalls++;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': 0.0},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          autoStartTimer: false,
+          onPlaybackError: (msg) => reportedError = msg,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.isPlaying, isTrue);
+        expect(playCalls, equals(1));
+
+        bridge.emitMockEvent({
+          'event': 'audio_error',
+          'data': {'message': 'Decoder read failure'},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(controller.isPlaying, isFalse);
+        expect(controller.lastError, equals('Decoder read failure'));
+        expect(reportedError, equals('Decoder read failure'));
+
+        // Resuming after error should re-dispatch audio.play (not audio.resume)
+        controller.resume();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(playCalls, equals(2));
+        expect(resumeCalls, equals(0));
+        expect(controller.isPlaying, isTrue);
+        expect(controller.lastError, isNull);
+      },
+    );
+
+    test(
+      'M12: removing current track while paused sends audio.stop so resume plays new track',
+      () async {
+        final commands = <String>[];
+        final playedTrackIds = <String>[];
+        bridge.registerMockHandler('audio.play', (params) {
+          commands.add('audio.play');
+          playedTrackIds.add(params['track_id']?.toString() ?? '');
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': 0.0},
+          };
+        });
+        bridge.registerMockHandler('audio.pause', (_) {
+          commands.add('audio.pause');
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PAUSED', 'position': 10.0},
+          };
+        });
+        bridge.registerMockHandler('audio.stop', (_) {
+          commands.add('audio.stop');
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'STOPPED', 'position': 0.0},
+          };
+        });
+        bridge.registerMockHandler('audio.resume', (_) {
+          commands.add('audio.resume');
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': 10.0},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          autoStartTimer: false,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        controller.pause();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.isPlaying, isFalse);
+
+        // Remove current (index 0) while paused; tracks[1] becomes new current.
+        controller.removeFromQueue(0);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.currentTrack?.id, equals(tracks[1].id));
+        expect(commands, contains('audio.stop'));
+
+        // Resume must dispatch audio.play for tracks[1], NOT audio.resume.
+        controller.resume();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(commands.where((c) => c == 'audio.resume'), isEmpty);
+        expect(playedTrackIds.last, equals(tracks[1].id));
+      },
+    );
+
+    test(
+      'M12: RepeatMode.one allows manual next/previous while audio_ended still repeats current track',
+      () async {
+        final playedTrackIds = <String>[];
+        bridge.registerMockHandler('audio.play', (params) {
+          playedTrackIds.add(params['track_id']?.toString() ?? '');
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {'state': 'PLAYING', 'position': 0.0},
+          };
+        });
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          autoStartTimer: false,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        controller.setRepeatMode(RepeatMode.one);
+
+        // Automatic completion (audio_ended) repeats tracks[0]
+        bridge.emitMockEvent({
+          'event': 'audio_ended',
+          'data': {'state': 'STOPPED'},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.currentIndex, equals(0));
+        expect(playedTrackIds.last, equals(tracks[0].id));
+
+        // Manual next() advances to tracks[1]
+        controller.next();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.currentIndex, equals(1));
+        expect(playedTrackIds.last, equals(tracks[1].id));
+
+        // Manual previous() retreats back to tracks[0]
+        controller.previous();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.currentIndex, equals(0));
+        expect(playedTrackIds.last, equals(tracks[0].id));
+      },
+    );
   });
 
   group('AppShell Volume, Toast & Bidirectional Device Sync Tests', () {
@@ -878,6 +1085,105 @@ void main() {
         // Drain saveConfig status timer and toast auto-dismiss timer cleanly
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 12));
+      },
+    );
+
+    test(
+      'unresolved audio_track_changed does not force PLAYING or reset position while paused',
+      () async {
+        final bridge = MockLyraBridge();
+        await bridge.initialize();
+        addTearDown(bridge.dispose);
+        final service = CoreMusicService(bridge: bridge);
+        addTearDown(service.dispose);
+        final tracks = await service.getTracks();
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          autoStartTimer: false,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        controller.seek(const Duration(seconds: 30));
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        controller.pause();
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        expect(controller.isPlaying, isFalse);
+        expect(controller.positionNotifier.value, equals(const Duration(seconds: 30)));
+
+        bridge.emitMockEvent({
+          'event': 'audio_track_changed',
+          'data': {
+            'file_path': '/cas/objects/removed/missing_track.flac',
+            'duration': 200.0,
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+
+        expect(controller.isPlaying, isFalse);
+        expect(controller.currentIndex, equals(0));
+        expect(controller.currentTrack?.id, equals(tracks[0].id));
+        expect(
+          controller.positionNotifier.value,
+          equals(const Duration(seconds: 30)),
+        );
+      },
+    );
+
+    test(
+      'unresolved audio_track_changed stops playback when backend confirms missing track is PLAYING',
+      () async {
+        final bridge = MockLyraBridge();
+        await bridge.initialize();
+        addTearDown(bridge.dispose);
+        final service = CoreMusicService(bridge: bridge);
+        addTearDown(service.dispose);
+        final tracks = await service.getTracks();
+
+        const missingPath = '/cas/objects/removed/gapless_missing.flac';
+        var stopCount = 0;
+
+        final controller = PlaybackQueueController(
+          bridge: bridge,
+          autoStartTimer: false,
+        );
+        addTearDown(controller.dispose);
+
+        controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        controller.seek(const Duration(seconds: 30));
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        bridge.registerMockHandler('audio.get_state', (_) async {
+          return {
+            'code': 200,
+            'data': {
+              'state': 'PLAYING',
+              'file_path': missingPath,
+              'position': 0.2,
+              'duration': 180.0,
+            },
+          };
+        });
+        bridge.registerMockHandler('audio.stop', (_) async {
+          stopCount++;
+          return {'code': 200, 'data': {'state': 'STOPPED'}};
+        });
+
+        bridge.emitMockEvent({
+          'event': 'audio_track_changed',
+          'data': {
+            'file_path': missingPath,
+            'duration': 180.0,
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(controller.isPlaying, isFalse);
+        expect(stopCount, greaterThanOrEqualTo(1));
       },
     );
   });
