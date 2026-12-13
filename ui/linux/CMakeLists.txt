@@ -126,3 +126,11 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+
+get_filename_component(LYRA_CORE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../../core/build/liblyra_core.so" ABSOLUTE)
+install(CODE "
+  if(EXISTS \"${LYRA_CORE_LIB}\")
+    file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/lib\" TYPE FILE FILES \"${LYRA_CORE_LIB}\")
+  endif()
+" COMPONENT Runtime)

@@ -40,6 +40,12 @@ pkgs.mkShell rec {
   CHROME_EXECUTABLE = "${pkgs.chromium}/bin/chromium";
 
   shellHook = ''
+    if [ -d /run/opengl-driver/share/egl/egl_external_platform.d ]; then
+      export __EGL_EXTERNAL_PLATFORM_CONFIG_DIRS="/run/opengl-driver/share/egl/egl_external_platform.d''${__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS:+:$__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS}"
+    fi
+    if [ -d /run/opengl-driver/share/glvnd/egl_vendor.d ]; then
+      export __EGL_VENDOR_LIBRARY_DIRS="/run/opengl-driver/share/glvnd/egl_vendor.d''${__EGL_VENDOR_LIBRARY_DIRS:+:$__EGL_VENDOR_LIBRARY_DIRS}"
+    fi
     export GDK_BACKEND="''${GDK_BACKEND:-x11}"
     export LD_LIBRARY_PATH="/run/opengl-driver/lib:/run/opengl-driver-32/lib:${pkgs.lib.makeLibraryPath buildInputs}:$LD_LIBRARY_PATH"
     export CHROME_EXECUTABLE="${pkgs.chromium}/bin/chromium"
