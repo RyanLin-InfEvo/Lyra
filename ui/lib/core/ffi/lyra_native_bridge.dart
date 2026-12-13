@@ -7,6 +7,7 @@ import 'dart:ffi';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../bridge/lyra_bridge.dart';
 import '../bridge/mock_lyra_bridge.dart';
@@ -15,7 +16,31 @@ import 'lyra_ffi_bindings.dart';
 export '../bridge/lyra_bridge.dart';
 export '../bridge/mock_lyra_bridge.dart';
 
-/// Production asynchronous native bridge executing C++ operations via background [Isolate].
+/// Execution lane for native FFI commands dispatched by [LyraNativeBridge].
+enum LyraWorkerLane {
+  /// Low-latency worker lane dedicated to real-time `audio.*` playback controls
+  /// and the `NativeCallable.listener` native event callback.
+  fastAudio,
+
+  /// Background worker lane dedicated to bulk IO, imports, metadata probing,
+  /// waveform generation, CAS/DB maintenance, and catalog queries.
+  bulkIo,
+}
+
+/// Worker entry point signature for [LyraNativeBridge] isolate lanes.
+@visibleForTesting
+typedef LyraWorkerEntryPoint = void Function(LyraWorkerInitConfig config);
+
+/// Production asynchronous native bridge executing C++ operations across two
+/// isolated background lanes:
+///
+/// - **Fast Audio Lane** ([LyraWorkerLane.fastAudio]): owns `lyra_init` /
+///   `lyra_deinit`, hosts `NativeCallable.listener` for push events, and
+///   handles real-time `audio.*` commands so playback is never head-of-line
+///   blocked by bulk IO.
+/// - **Bulk IO Lane** ([LyraWorkerLane.bulkIo]): handles imports, metadata
+///   probing, waveform extraction, `cas.*`, `db.*`, `library.query_tracks`,
+///   and catalog/CRUD commands.
 class LyraNativeBridge extends MockLyraBridge {
   /// Shared singleton instance for backward compatibility.
   static LyraNativeBridge get instance {
@@ -41,6 +66,18 @@ class LyraNativeBridge extends MockLyraBridge {
   /// Awaits disposal of the current shared singleton instance before resetting it.
   static Future<void> resetInstanceAsync() => LyraBridge.resetInstanceAsync();
 
+  /// Determines which background worker lane executes [command].
+  ///
+  /// Real-time `audio.*` commands (excluding `audio.get_waveform`, which
+  /// decodes full audio files) route to [LyraWorkerLane.fastAudio]. All other
+  /// commands route to [LyraWorkerLane.bulkIo].
+  static LyraWorkerLane routeCommandToLane(String command) {
+    if (command.startsWith('audio.') && command != 'audio.get_waveform') {
+      return LyraWorkerLane.fastAudio;
+    }
+    return LyraWorkerLane.bulkIo;
+  }
+
   /// Parses a raw JSON event payload emitted by the native core into a map.
   ///
   /// Returns `null` if [rawJson] is empty, malformed, or not a JSON object.
@@ -62,23 +99,69 @@ class LyraNativeBridge extends MockLyraBridge {
     }
   }
 
+  final LyraWorkerEntryPoint _fastAudioWorkerEntry;
+  final LyraWorkerEntryPoint _bulkIoWorkerEntry;
+  final bool _skipLibraryPrecheck;
+  final bool _skipNativeFallbackDeinit;
+  final Duration _bulkShutdownTimeout;
+  final Duration _audioShutdownTimeout;
+
   bool _nativeInitialized = false;
   bool _mockMode = false;
   bool _nativeDisposed = false;
+  bool _nativeCoreMayBeInitialized = false;
 
   Future<void>? _initFuture;
   Future<void>? _disposeFuture;
 
-  Isolate? _workerIsolate;
-  SendPort? _workerSendPort;
-  ReceivePort? _responseReceivePort;
-  StreamSubscription<dynamic>? _responseSubscription;
+  _WorkerLaneHandle? _fastAudioLane;
+  _WorkerLaneHandle? _bulkIoLane;
   String? _activeDynamicLibraryPath;
 
   int _requestCounter = 0;
-  final Map<int, Completer<Map<String, dynamic>>> _pendingRequests = {};
 
-  LyraNativeBridge() : super();
+  LyraNativeBridge()
+    : _fastAudioWorkerEntry = _fastAudioWorkerEntryPoint,
+      _bulkIoWorkerEntry = _bulkIoWorkerEntryPoint,
+      _skipLibraryPrecheck = false,
+      _skipNativeFallbackDeinit = false,
+      _bulkShutdownTimeout = const Duration(seconds: 2),
+      _audioShutdownTimeout = const Duration(seconds: 5),
+      super();
+
+  /// Test-only constructor allowing custom worker entry points and shutdown
+  /// timeouts to verify dual-lane isolation, crash fail-fast, and non-blocking
+  /// teardown deterministically without requiring a compiled native library.
+  @visibleForTesting
+  LyraNativeBridge.forTesting({
+    LyraWorkerEntryPoint? fastAudioWorkerEntry,
+    LyraWorkerEntryPoint? bulkIoWorkerEntry,
+    bool skipLibraryPrecheck = true,
+    bool skipNativeFallbackDeinit = true,
+    Duration bulkShutdownTimeout = const Duration(milliseconds: 250),
+    Duration audioShutdownTimeout = const Duration(milliseconds: 500),
+  }) : _fastAudioWorkerEntry =
+           fastAudioWorkerEntry ?? _fastAudioWorkerEntryPoint,
+       _bulkIoWorkerEntry = bulkIoWorkerEntry ?? _bulkIoWorkerEntryPoint,
+       _skipLibraryPrecheck = skipLibraryPrecheck,
+       _skipNativeFallbackDeinit = skipNativeFallbackDeinit,
+       _bulkShutdownTimeout = bulkShutdownTimeout,
+       _audioShutdownTimeout = audioShutdownTimeout,
+       super();
+
+  /// Exposes the active Fast Audio worker isolate for white-box tests.
+  @visibleForTesting
+  Isolate? get debugFastAudioIsolate => _fastAudioLane?.isolate;
+
+  /// Exposes the active Bulk IO worker isolate for white-box tests.
+  @visibleForTesting
+  Isolate? get debugBulkIoIsolate => _bulkIoLane?.isolate;
+
+  /// Whether persistent exit listeners are currently attached to both lanes.
+  @visibleForTesting
+  bool get debugHasPersistentExitListeners =>
+      (_fastAudioLane?.exitSubscription != null) &&
+      (_bulkIoLane?.exitSubscription != null);
 
   @override
   bool get isMockMode => _mockMode;
@@ -154,30 +237,32 @@ class LyraNativeBridge extends MockLyraBridge {
     }
 
     try {
-      // Test dynamic library availability in current process first
-      final dylib = LyraFfiBindings.tryLoadDynamicLibrary(
-        customPath: dynamicLibraryPath,
-      );
-
-      if (dylib == null) {
-        if (enableMockFallback) {
-          _mockMode = true;
-          _nativeInitialized = true;
-          return;
-        }
-        throw const LyraBridgeException(
-          'Lyra dynamic library not found and mock fallback is disabled.',
+      if (!_skipLibraryPrecheck) {
+        // Test dynamic library availability in current process first
+        final dylib = LyraFfiBindings.tryLoadDynamicLibrary(
+          customPath: dynamicLibraryPath,
         );
+
+        if (dylib == null) {
+          if (enableMockFallback) {
+            _mockMode = true;
+            _nativeInitialized = true;
+            return;
+          }
+          throw const LyraBridgeException(
+            'Lyra dynamic library not found and mock fallback is disabled.',
+          );
+        }
       }
 
       _activeDynamicLibraryPath = dynamicLibraryPath;
-      await _spawnWorkerIsolate(
+      await _spawnWorkerLanes(
         storageRoot: storageRoot,
         dynamicLibraryPath: dynamicLibraryPath,
       );
 
       if (_nativeDisposed) {
-        await _teardownWorkerIsolate();
+        await _teardownWorkerIsolates();
         throw const LyraBridgeException(
           'LyraNativeBridge was disposed during initialization.',
         );
@@ -186,7 +271,7 @@ class LyraNativeBridge extends MockLyraBridge {
       _mockMode = false;
       _nativeInitialized = true;
     } catch (e) {
-      await _teardownWorkerIsolate();
+      await _teardownWorkerIsolates();
       if (_nativeDisposed) {
         if (e is LyraBridgeException) {
           rethrow;
@@ -210,85 +295,176 @@ class LyraNativeBridge extends MockLyraBridge {
     }
   }
 
-  /// Spawns background worker isolate and establishes handshake.
-  Future<void> _spawnWorkerIsolate({
+  /// Spawns both worker lanes: Fast Audio first (initializing `lyra_init` and
+  /// registering `NativeCallable.listener`), then Bulk IO.
+  Future<void> _spawnWorkerLanes({
     required String storageRoot,
     String? dynamicLibraryPath,
   }) async {
+    final audioHandle = await _spawnLane(
+      lane: LyraWorkerLane.fastAudio,
+      entryPoint: _fastAudioWorkerEntry,
+      storageRoot: storageRoot,
+      dynamicLibraryPath: dynamicLibraryPath,
+    );
+    _fastAudioLane = audioHandle;
+    _nativeCoreMayBeInitialized = !_skipNativeFallbackDeinit;
+
+    if (_nativeDisposed) {
+      return;
+    }
+
+    final bulkHandle = await _spawnLane(
+      lane: LyraWorkerLane.bulkIo,
+      entryPoint: _bulkIoWorkerEntry,
+      storageRoot: storageRoot,
+      dynamicLibraryPath: dynamicLibraryPath,
+    );
+    _bulkIoLane = bulkHandle;
+  }
+
+  /// Spawns a single worker lane with persistent `onExit` and `onError`
+  /// listeners that remain active for the entire lifetime of the isolate.
+  Future<_WorkerLaneHandle> _spawnLane({
+    required LyraWorkerLane lane,
+    required LyraWorkerEntryPoint entryPoint,
+    required String storageRoot,
+    String? dynamicLibraryPath,
+  }) async {
+    final handle = _WorkerLaneHandle(lane);
     final initReceivePort = ReceivePort();
-    _responseReceivePort = ReceivePort();
-    _responseSubscription = _responseReceivePort!.listen(
-      _handleWorkerMessage,
-      onError: (error) {
-        for (final completer in _pendingRequests.values) {
-          if (!completer.isCompleted) {
-            completer.completeError(
-              LyraBridgeException('Worker isolate communication error: $error'),
-            );
-          }
-        }
-        _pendingRequests.clear();
+    final handshakeCompleter = Completer<Object?>();
+
+    final initSub = initReceivePort.listen((message) {
+      if (!handshakeCompleter.isCompleted) {
+        handshakeCompleter.complete(message);
+      }
+    });
+
+    handle.responseReceivePort = ReceivePort();
+    handle.responseSubscription = handle.responseReceivePort!.listen(
+      (message) => _handleLaneMessage(handle, message),
+      onError: (Object error) {
+        handle.failAllPending(
+          LyraBridgeException(
+            '${handle.label} worker isolate communication error: $error',
+          ),
+        );
       },
       onDone: () {
-        for (final completer in _pendingRequests.values) {
-          if (!completer.isCompleted) {
-            completer.completeError(
-              const LyraBridgeException(
-                'Worker isolate terminated unexpectedly.',
-              ),
-            );
-          }
+        if (!handle.shuttingDown && !_nativeDisposed) {
+          handle.failAllPending(
+            StateError(
+              'Lyra ${handle.label} worker isolate channel closed unexpectedly.',
+            ),
+          );
         }
-        _pendingRequests.clear();
       },
     );
 
-    Isolate? isolate;
+    handle.errorReceivePort = ReceivePort();
+    handle.errorSubscription = handle.errorReceivePort!.listen((dynamic msg) {
+      if (msg is List && msg.isNotEmpty) {
+        handle.lastError = msg.first?.toString();
+      } else if (msg != null) {
+        handle.lastError = msg.toString();
+      }
+    });
+
+    // Persistent onExit port — attached atomically via Isolate.spawn(onExit:)
+    // and intentionally kept alive after handshake so unexpected crashes fail
+    // all pending completers immediately with a descriptive StateError.
+    handle.exitReceivePort = ReceivePort();
+    handle.exitSubscription = handle.exitReceivePort!.listen((_) {
+      if (!handshakeCompleter.isCompleted) {
+        handshakeCompleter.complete(null);
+      }
+      _handleLaneUnexpectedExit(handle);
+    });
+
     try {
-      isolate = await Isolate.spawn(
-        _isolateWorkerEntry,
-        _IsolateInitConfig(
+      final isolate = await Isolate.spawn(
+        entryPoint,
+        LyraWorkerInitConfig(
+          lane: lane,
           handshakeSendPort: initReceivePort.sendPort,
-          eventSendPort: _responseReceivePort!.sendPort,
+          eventSendPort: handle.responseReceivePort!.sendPort,
           storageRoot: storageRoot,
           dynamicLibraryPath: dynamicLibraryPath,
         ),
+        onExit: handle.exitReceivePort!.sendPort,
+        onError: handle.errorReceivePort!.sendPort,
+        errorsAreFatal: true,
+        debugName: 'lyra_${handle.label}_worker',
       );
-      _workerIsolate = isolate;
-      isolate.addOnExitListener(initReceivePort.sendPort);
+      handle.isolate = isolate;
 
-      final dynamic rawHandshake = await initReceivePort.first;
-      if (rawHandshake is! _IsolateHandshakeMessage) {
-        throw const LyraBridgeException(
-          'Worker isolate terminated unexpectedly during startup.',
+      final dynamic rawHandshake = await handshakeCompleter.future;
+      if (rawHandshake is! LyraWorkerHandshake) {
+        throw LyraBridgeException(
+          '${handle.label} worker isolate terminated unexpectedly during startup.',
         );
       }
 
       if (!rawHandshake.success || rawHandshake.workerSendPort == null) {
         throw LyraBridgeException(
           rawHandshake.errorMessage ??
-              'Isolate worker failed during startup initialization.',
+              '${handle.label} isolate worker failed during startup initialization.',
         );
       }
 
-      _workerSendPort = rawHandshake.workerSendPort;
+      handle.sendPort = rawHandshake.workerSendPort;
+      return handle;
+    } catch (_) {
+      handle.shuttingDown = true;
+      handle.isolate?.kill(priority: Isolate.immediate);
+      handle.isolate = null;
+      handle.sendPort = null;
+      await handle.closePorts();
+      rethrow;
     } finally {
-      isolate?.removeOnExitListener(initReceivePort.sendPort);
+      await initSub.cancel();
       initReceivePort.close();
     }
   }
 
-  /// Handles response and push-event messages delivered from the background worker.
-  void _handleWorkerMessage(dynamic message) {
-    if (message is _IsolateEventMessage) {
+  /// Handles unexpected exit of either worker lane, failing all pending
+  /// requests for that lane immediately with a descriptive [StateError]
+  /// without disturbing the other lane.
+  void _handleLaneUnexpectedExit(_WorkerLaneHandle handle) {
+    if (handle.exited) {
+      return;
+    }
+    handle.exited = true;
+    handle.sendPort = null;
+    handle.isolate = null;
+
+    if (handle.shuttingDown || _nativeDisposed) {
+      return;
+    }
+
+    final detail = handle.lastError != null
+        ? ' Last error: ${handle.lastError}'
+        : '';
+    handle.failAllPending(
+      StateError(
+        'Lyra ${handle.label} worker isolate exited unexpectedly.$detail',
+      ),
+    );
+    unawaited(handle.closePorts());
+  }
+
+  /// Handles response and push-event messages delivered from a worker lane.
+  void _handleLaneMessage(_WorkerLaneHandle handle, dynamic message) {
+    if (message is LyraWorkerEvent) {
       if (!_nativeDisposed) {
         emitMockEvent(message.event);
       }
       return;
     }
 
-    if (message is _IsolateResponseMessage) {
-      final completer = _pendingRequests.remove(message.requestId);
+    if (message is LyraWorkerResponse) {
+      final completer = handle.pendingRequests.remove(message.requestId);
       if (completer != null && !completer.isCompleted) {
         if (message.error != null) {
           completer.completeError(
@@ -305,57 +481,136 @@ class LyraNativeBridge extends MockLyraBridge {
     }
   }
 
-  /// Gracefully tears down the background worker isolate, ensuring the native
-  /// event callback is unregistered, `lyra_deinit()` completes, queued native
-  /// event strings are drained and freed, and `NativeCallable` is closed before
-  /// terminating the isolate.
-  Future<void> _teardownWorkerIsolate() async {
-    final isolate = _workerIsolate;
-    final sendPort = _workerSendPort;
+  /// Coordinates orderly shutdown across both worker lanes without ever
+  /// blocking the main UI thread on synchronous FFI `deinit()`.
+  ///
+  /// Shutdown order:
+  /// 1. Bulk IO lane drains/stops first so no new DB/CAS calls race with teardown.
+  /// 2. Fast Audio lane unregisters `NativeCallable.listener`, calls `lyra_deinit()`,
+  ///    drains queued native event strings, and closes `NativeCallable`.
+  /// 3. If Fast Audio lane could not acknowledge teardown (e.g. crashed earlier
+  ///    or timed out), best-effort native cleanup runs in a detached background
+  ///    isolate — NEVER synchronously on the main UI thread.
+  Future<void> _teardownWorkerIsolates() async {
+    final bulkLane = _bulkIoLane;
+    final audioLane = _fastAudioLane;
     final activeLibPath = _activeDynamicLibraryPath;
-    _workerIsolate = null;
-    _workerSendPort = null;
+    final shouldFallbackDeinit = _nativeCoreMayBeInitialized;
+
+    _bulkIoLane = null;
+    _fastAudioLane = null;
     _activeDynamicLibraryPath = null;
+    _nativeCoreMayBeInitialized = false;
+
+    if (bulkLane != null) {
+      await _shutdownLane(bulkLane, timeout: _bulkShutdownTimeout);
+    }
+
+    var audioLaneAcked = false;
+    if (audioLane != null) {
+      audioLaneAcked = await _shutdownLane(
+        audioLane,
+        timeout: _audioShutdownTimeout,
+      );
+    }
+
+    if (audioLane != null && !audioLaneAcked && shouldFallbackDeinit) {
+      await _runBackgroundFallbackDeinit(activeLibPath);
+    }
+  }
+
+  Future<bool> _shutdownLane(
+    _WorkerLaneHandle handle, {
+    required Duration timeout,
+  }) async {
+    handle.shuttingDown = true;
+    final isolate = handle.isolate;
+    final sendPort = handle.sendPort;
+    handle.isolate = null;
+    handle.sendPort = null;
 
     var workerAcked = false;
-    if (isolate != null && sendPort != null) {
+    if (isolate != null && sendPort != null && !handle.exited) {
       final ackPort = ReceivePort();
-      isolate.addOnExitListener(ackPort.sendPort);
+      final exitWaitPort = ReceivePort();
+      final doneCompleter = Completer<Object?>();
+
+      final ackSub = ackPort.listen((message) {
+        if (!doneCompleter.isCompleted) {
+          doneCompleter.complete(message);
+        }
+      });
+      final exitSub = exitWaitPort.listen((_) {
+        if (!doneCompleter.isCompleted) {
+          doneCompleter.complete(null);
+        }
+      });
+
+      isolate.addOnExitListener(exitWaitPort.sendPort);
       try {
-        sendPort.send(_IsolateDisposeMessage(ackSendPort: ackPort.sendPort));
-        final dynamic ack = await ackPort.first.timeout(
-          const Duration(seconds: 5),
-        );
+        sendPort.send(LyraWorkerDispose(ackSendPort: ackPort.sendPort));
+        final dynamic ack = await doneCompleter.future.timeout(timeout);
         workerAcked = ack == true;
       } catch (_) {
-        // Timeout or isolate already terminated; force kill and run fallback below
+        // Timeout or isolate exited before acknowledging; terminate isolate
+        // below without blocking the main UI thread on native FFI calls.
       } finally {
-        isolate.removeOnExitListener(ackPort.sendPort);
+        isolate.removeOnExitListener(exitWaitPort.sendPort);
+        await ackSub.cancel();
+        await exitSub.cancel();
         ackPort.close();
-        isolate.kill(priority: Isolate.immediate);
-      }
-
-      if (!workerAcked) {
-        try {
-          final fallbackBindings = LyraFfiBindings.load(
-            customPath: activeLibPath,
-          );
-          fallbackBindings.unregisterOwnedEventCallback();
-          fallbackBindings.deinit();
-        } catch (_) {
-          // Best-effort native teardown when worker could not acknowledge
+        exitWaitPort.close();
+        if (!handle.exited) {
+          isolate.kill(priority: Isolate.immediate);
         }
       }
-    } else if (isolate != null) {
+    } else if (isolate != null && !handle.exited) {
       isolate.kill(priority: Isolate.immediate);
     }
 
-    final sub = _responseSubscription;
-    final port = _responseReceivePort;
-    _responseSubscription = null;
-    _responseReceivePort = null;
-    await sub?.cancel();
-    port?.close();
+    await handle.closePorts();
+    return workerAcked;
+  }
+
+  /// Runs fallback native `unregisterOwnedEventCallback()` + `deinit()` on a
+  /// detached background isolate so the main UI thread never blocks waiting on
+  /// in-flight C++ locks.
+  Future<void> _runBackgroundFallbackDeinit(String? dynamicLibraryPath) async {
+    final donePort = ReceivePort();
+    final exitPort = ReceivePort();
+    final completer = Completer<void>();
+
+    final doneSub = donePort.listen((_) {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    final exitSub = exitPort.listen((_) {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+
+    try {
+      await Isolate.spawn(
+        _fallbackNativeDeinitEntry,
+        _FallbackDeinitConfig(
+          dynamicLibraryPath: dynamicLibraryPath,
+          doneSendPort: donePort.sendPort,
+        ),
+        onExit: exitPort.sendPort,
+        debugName: 'lyra_fallback_deinit',
+      );
+      await completer.future.timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // Best-effort off-main-thread teardown: never block the UI thread if
+      // native deinit is waiting on an in-flight slow C++ command.
+    } finally {
+      await doneSub.cancel();
+      await exitSub.cancel();
+      donePort.close();
+      exitPort.close();
+    }
   }
 
   @override
@@ -392,17 +647,36 @@ class LyraNativeBridge extends MockLyraBridge {
       return dispatchMockCommand(command, params);
     }
 
-    final workerSendPort = _workerSendPort;
-    final responseReceivePort = _responseReceivePort;
+    final lane = routeCommandToLane(command);
+    final handle = lane == LyraWorkerLane.fastAudio
+        ? _fastAudioLane
+        : _bulkIoLane;
+
+    if (handle == null) {
+      throw LyraBridgeException(
+        '${lane.name} worker isolate is not available.',
+      );
+    }
+
+    if (handle.exited) {
+      throw StateError(
+        'Lyra ${handle.label} worker isolate is not running (exited unexpectedly).',
+      );
+    }
+
+    final workerSendPort = handle.sendPort;
+    final responseReceivePort = handle.responseReceivePort;
     if (workerSendPort == null || responseReceivePort == null) {
-      throw const LyraBridgeException('Worker isolate is not available.');
+      throw LyraBridgeException(
+        '${handle.label} worker isolate is not available.',
+      );
     }
 
     final requestId = ++_requestCounter;
     final completer = Completer<Map<String, dynamic>>();
-    _pendingRequests[requestId] = completer;
+    handle.pendingRequests[requestId] = completer;
 
-    final request = _IsolateRequestMessage(
+    final request = LyraWorkerRequest(
       requestId: requestId,
       commandPayload: {'command': command, 'params': params},
       responseSendPort: responseReceivePort.sendPort,
@@ -437,16 +711,11 @@ class LyraNativeBridge extends MockLyraBridge {
     _nativeDisposed = true;
     _nativeInitialized = false;
 
-    for (final completer in _pendingRequests.values) {
-      if (!completer.isCompleted) {
-        completer.completeError(
-          const LyraBridgeException(
-            'LyraNativeBridge disposed while request was pending.',
-          ),
-        );
-      }
-    }
-    _pendingRequests.clear();
+    const disposedError = LyraBridgeException(
+      'LyraNativeBridge disposed while request was pending.',
+    );
+    _fastAudioLane?.failAllPending(disposedError);
+    _bulkIoLane?.failAllPending(disposedError);
 
     final pendingInit = _initFuture;
     if (pendingInit != null) {
@@ -457,22 +726,89 @@ class LyraNativeBridge extends MockLyraBridge {
       }
     }
 
-    await _teardownWorkerIsolate();
+    await _teardownWorkerIsolates();
     await super.dispose();
   }
 }
 
 // ---------------------------------------------------------------------------
-// Background Worker Isolate Implementation
+// Per-Lane Lifecycle State
 // ---------------------------------------------------------------------------
 
-class _IsolateInitConfig {
+class _WorkerLaneHandle {
+  final LyraWorkerLane lane;
+  Isolate? isolate;
+  SendPort? sendPort;
+  ReceivePort? responseReceivePort;
+  StreamSubscription<dynamic>? responseSubscription;
+  ReceivePort? exitReceivePort;
+  StreamSubscription<dynamic>? exitSubscription;
+  ReceivePort? errorReceivePort;
+  StreamSubscription<dynamic>? errorSubscription;
+  final Map<int, Completer<Map<String, dynamic>>> pendingRequests = {};
+
+  bool exited = false;
+  bool shuttingDown = false;
+  String? lastError;
+
+  _WorkerLaneHandle(this.lane);
+
+  String get label =>
+      lane == LyraWorkerLane.fastAudio ? 'fast-audio' : 'bulk-io';
+
+  void failAllPending(Object error) {
+    if (pendingRequests.isEmpty) {
+      return;
+    }
+    final pending = List<Completer<Map<String, dynamic>>>.of(
+      pendingRequests.values,
+    );
+    pendingRequests.clear();
+    for (final completer in pending) {
+      if (!completer.isCompleted) {
+        completer.completeError(error);
+      }
+    }
+  }
+
+  Future<void> closePorts() async {
+    final respSub = responseSubscription;
+    final respPort = responseReceivePort;
+    final exSub = exitSubscription;
+    final exPort = exitReceivePort;
+    final errSub = errorSubscription;
+    final errPort = errorReceivePort;
+
+    responseSubscription = null;
+    responseReceivePort = null;
+    exitSubscription = null;
+    exitReceivePort = null;
+    errorSubscription = null;
+    errorReceivePort = null;
+
+    await respSub?.cancel();
+    respPort?.close();
+    await exSub?.cancel();
+    exPort?.close();
+    await errSub?.cancel();
+    errPort?.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Background Worker Isolate Protocol & Entry Points
+// ---------------------------------------------------------------------------
+
+@visibleForTesting
+class LyraWorkerInitConfig {
+  final LyraWorkerLane lane;
   final SendPort handshakeSendPort;
   final SendPort eventSendPort;
   final String storageRoot;
   final String? dynamicLibraryPath;
 
-  const _IsolateInitConfig({
+  const LyraWorkerInitConfig({
+    required this.lane,
     required this.handshakeSendPort,
     required this.eventSendPort,
     required this.storageRoot,
@@ -480,37 +816,40 @@ class _IsolateInitConfig {
   });
 }
 
-class _IsolateHandshakeMessage {
+@visibleForTesting
+class LyraWorkerHandshake {
   final bool success;
   final SendPort? workerSendPort;
   final String? errorMessage;
 
-  const _IsolateHandshakeMessage({
+  const LyraWorkerHandshake({
     required this.success,
     this.workerSendPort,
     this.errorMessage,
   });
 }
 
-class _IsolateRequestMessage {
+@visibleForTesting
+class LyraWorkerRequest {
   final int requestId;
   final Map<String, dynamic> commandPayload;
   final SendPort responseSendPort;
 
-  const _IsolateRequestMessage({
+  const LyraWorkerRequest({
     required this.requestId,
     required this.commandPayload,
     required this.responseSendPort,
   });
 }
 
-class _IsolateResponseMessage {
+@visibleForTesting
+class LyraWorkerResponse {
   final int requestId;
   final Map<String, dynamic>? data;
   final int? code;
   final String? error;
 
-  const _IsolateResponseMessage({
+  const LyraWorkerResponse({
     required this.requestId,
     this.data,
     this.code,
@@ -518,20 +857,102 @@ class _IsolateResponseMessage {
   });
 }
 
-class _IsolateEventMessage {
+@visibleForTesting
+class LyraWorkerEvent {
   final Map<String, dynamic> event;
 
-  const _IsolateEventMessage(this.event);
+  const LyraWorkerEvent(this.event);
 }
 
-class _IsolateDisposeMessage {
+@visibleForTesting
+class LyraWorkerDispose {
   final SendPort ackSendPort;
 
-  const _IsolateDisposeMessage({required this.ackSendPort});
+  const LyraWorkerDispose({required this.ackSendPort});
 }
 
-/// Worker entry point executed inside background [Isolate].
-void _isolateWorkerEntry(_IsolateInitConfig config) {
+class _FallbackDeinitConfig {
+  final String? dynamicLibraryPath;
+  final SendPort doneSendPort;
+
+  const _FallbackDeinitConfig({
+    required this.dynamicLibraryPath,
+    required this.doneSendPort,
+  });
+}
+
+void _fallbackNativeDeinitEntry(_FallbackDeinitConfig config) {
+  try {
+    final bindings = LyraFfiBindings.load(
+      customPath: config.dynamicLibraryPath,
+    );
+    bindings.unregisterOwnedEventCallback();
+    bindings.deinit();
+  } catch (_) {
+    // Best-effort cleanup
+  } finally {
+    config.doneSendPort.send(true);
+  }
+}
+
+void _dispatchRequestOnBindings(
+  LyraFfiBindings bindings,
+  LyraWorkerRequest message,
+) {
+  try {
+    final jsonRequestStr = jsonEncode(message.commandPayload);
+    final jsonResponseStr = bindings.dispatch(jsonRequestStr);
+    final dynamic decoded = jsonDecode(jsonResponseStr);
+
+    if (decoded is Map<String, dynamic>) {
+      final rawCode = decoded['code'];
+      final code = rawCode is num ? rawCode.toInt() : null;
+      if (code != null && code >= 400) {
+        final errorMap = decoded['error'];
+        final errorMsg = errorMap is Map
+            ? errorMap['message']?.toString()
+            : null;
+        message.responseSendPort.send(
+          LyraWorkerResponse(
+            requestId: message.requestId,
+            data: decoded,
+            code: code,
+            error: errorMsg ?? 'Command failed with code $code',
+          ),
+        );
+      } else {
+        message.responseSendPort.send(
+          LyraWorkerResponse(
+            requestId: message.requestId,
+            data: decoded,
+            code: code ?? 200,
+          ),
+        );
+      }
+    } else {
+      message.responseSendPort.send(
+        LyraWorkerResponse(
+          requestId: message.requestId,
+          data: {'result': decoded},
+          code: 200,
+        ),
+      );
+    }
+  } catch (e) {
+    message.responseSendPort.send(
+      LyraWorkerResponse(
+        requestId: message.requestId,
+        error: e.toString(),
+        code: 500,
+      ),
+    );
+  }
+}
+
+/// Fast Audio Lane entry point: owns `lyra_init` / `lyra_deinit`, hosts
+/// `NativeCallable.listener` for push events, and serves real-time `audio.*`
+/// commands without head-of-line blocking from bulk IO.
+void _fastAudioWorkerEntryPoint(LyraWorkerInitConfig config) {
   final requestReceivePort = ReceivePort();
   LyraFfiBindings? bindings;
   NativeCallable<LyraEventCallbackNative>? eventCallable;
@@ -578,7 +999,7 @@ void _isolateWorkerEntry(_IsolateInitConfig config) {
     final initCode = bindings.init(config.storageRoot);
     if (initCode != 0) {
       config.handshakeSendPort.send(
-        _IsolateHandshakeMessage(
+        LyraWorkerHandshake(
           success: false,
           errorMessage: 'lyra_init returned non-zero error code: $initCode',
         ),
@@ -611,7 +1032,7 @@ void _isolateWorkerEntry(_IsolateInitConfig config) {
 
       final parsed = LyraNativeBridge.parseEventJson(rawJson);
       if (parsed != null) {
-        config.eventSendPort.send(_IsolateEventMessage(parsed));
+        config.eventSendPort.send(LyraWorkerEvent(parsed));
       }
     });
     eventCallable = callable;
@@ -620,7 +1041,7 @@ void _isolateWorkerEntry(_IsolateInitConfig config) {
     callbackRegistered = true;
 
     config.handshakeSendPort.send(
-      _IsolateHandshakeMessage(
+      LyraWorkerHandshake(
         success: true,
         workerSendPort: requestReceivePort.sendPort,
       ),
@@ -629,9 +1050,10 @@ void _isolateWorkerEntry(_IsolateInitConfig config) {
     unawaited(
       cleanupNative(drainQueuedEvents: false).whenComplete(() {
         config.handshakeSendPort.send(
-          _IsolateHandshakeMessage(
+          LyraWorkerHandshake(
             success: false,
-            errorMessage: 'Failed to load native bindings in isolate: $e',
+            errorMessage:
+                'Failed to initialize fast-audio native bindings in isolate: $e',
           ),
         );
         requestReceivePort.close();
@@ -641,7 +1063,7 @@ void _isolateWorkerEntry(_IsolateInitConfig config) {
   }
 
   requestReceivePort.listen((message) async {
-    if (message is _IsolateDisposeMessage) {
+    if (message is LyraWorkerDispose) {
       if (disposing) {
         message.ackSendPort.send(true);
         return;
@@ -656,55 +1078,53 @@ void _isolateWorkerEntry(_IsolateInitConfig config) {
       return;
     }
 
-    if (message is _IsolateRequestMessage) {
-      try {
-        final jsonRequestStr = jsonEncode(message.commandPayload);
-        final jsonResponseStr = bindings!.dispatch(jsonRequestStr);
-        final dynamic decoded = jsonDecode(jsonResponseStr);
+    if (message is LyraWorkerRequest) {
+      _dispatchRequestOnBindings(bindings!, message);
+    }
+  });
+}
 
-        if (decoded is Map<String, dynamic>) {
-          final rawCode = decoded['code'];
-          final code = rawCode is num ? rawCode.toInt() : null;
-          if (code != null && code >= 400) {
-            final errorMap = decoded['error'];
-            final errorMsg = errorMap is Map
-                ? errorMap['message']?.toString()
-                : null;
-            message.responseSendPort.send(
-              _IsolateResponseMessage(
-                requestId: message.requestId,
-                data: decoded,
-                code: code,
-                error: errorMsg ?? 'Command failed with code $code',
-              ),
-            );
-          } else {
-            message.responseSendPort.send(
-              _IsolateResponseMessage(
-                requestId: message.requestId,
-                data: decoded,
-                code: code ?? 200,
-              ),
-            );
-          }
-        } else {
-          message.responseSendPort.send(
-            _IsolateResponseMessage(
-              requestId: message.requestId,
-              data: {'result': decoded},
-              code: 200,
-            ),
-          );
-        }
-      } catch (e) {
-        message.responseSendPort.send(
-          _IsolateResponseMessage(
-            requestId: message.requestId,
-            error: e.toString(),
-            code: 500,
-          ),
-        );
-      }
+/// Bulk IO Lane entry point: shares the already-initialized process-wide
+/// `lyra_core` library to serve imports, probing, waveform generation,
+/// `cas.*`, `db.*`, and catalog queries without blocking playback.
+void _bulkIoWorkerEntryPoint(LyraWorkerInitConfig config) {
+  final requestReceivePort = ReceivePort();
+  LyraFfiBindings? bindings;
+  var disposing = false;
+
+  try {
+    bindings = LyraFfiBindings.load(customPath: config.dynamicLibraryPath);
+    config.handshakeSendPort.send(
+      LyraWorkerHandshake(
+        success: true,
+        workerSendPort: requestReceivePort.sendPort,
+      ),
+    );
+  } catch (e) {
+    config.handshakeSendPort.send(
+      LyraWorkerHandshake(
+        success: false,
+        errorMessage: 'Failed to load bulk-io native bindings in isolate: $e',
+      ),
+    );
+    requestReceivePort.close();
+    return;
+  }
+
+  requestReceivePort.listen((message) {
+    if (message is LyraWorkerDispose) {
+      disposing = true;
+      requestReceivePort.close();
+      message.ackSendPort.send(true);
+      return;
+    }
+
+    if (disposing) {
+      return;
+    }
+
+    if (message is LyraWorkerRequest) {
+      _dispatchRequestOnBindings(bindings!, message);
     }
   });
 }

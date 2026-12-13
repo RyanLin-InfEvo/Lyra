@@ -52,6 +52,99 @@ Future<void> initializeLyraBridge({
   );
 }
 
+/// Result of initializing [PreferencesService] at application startup.
+class PreferencesInitResult {
+  final PreferencesService service;
+  final String? recoveryBackupPath;
+  final Object? error;
+
+  const PreferencesInitResult({
+    required this.service,
+    this.recoveryBackupPath,
+    this.error,
+  });
+
+  /// Whether initialization recovered from a corrupt preferences file by
+  /// backing it up and creating a fresh persistent store.
+  bool get recoveredFromCorruption => recoveryBackupPath != null;
+
+  /// Whether initialization had to fall back to ephemeral in-memory storage.
+  bool get isInMemoryFallback => service is InMemoryPreferencesService;
+}
+
+/// Initializes [PreferencesService] with corrupt-JSON recovery support.
+///
+/// On Linux, [configureLinuxSharedPreferences] installs an atomic preference
+/// store that writes via `.tmp` -> `fsync` -> `rename` and backs up corrupt
+/// JSON files to `.corrupt.<timestamp>`. If [getSharedPreferences] still
+/// throws (for example, when a caller supplies an explicit recovery hook or
+/// runs against a store with auto-recovery disabled), [recoverCorruptPreferences]
+/// is invoked to back up the corrupt file and retry persistent initialization
+/// before falling back to [InMemoryPreferencesService].
+Future<PreferencesInitResult> initializePreferencesService({
+  Future<SharedPreferences> Function()? getSharedPreferences,
+  Future<String?> Function()? recoverCorruptPreferences,
+  String? Function()? readRecoveryBackupPath,
+}) async {
+  final loader = getSharedPreferences ?? SharedPreferences.getInstance;
+  try {
+    final prefs = await loader();
+    final backupPath = readRecoveryBackupPath?.call();
+    if (backupPath != null && backupPath.isNotEmpty) {
+      debugPrint(
+        '[Lyra] WARNING: Recovered from corrupt preferences JSON. '
+        'Corrupt file backed up to: $backupPath. '
+        'Using fresh persistent SharedPreferencesService.',
+      );
+    } else {
+      debugPrint(
+        '[Lyra] PreferencesService initialized: SharedPreferencesService',
+      );
+    }
+    return PreferencesInitResult(
+      service: SharedPreferencesService(prefs),
+      recoveryBackupPath: backupPath,
+    );
+  } catch (e, stack) {
+    debugPrint('[Lyra] SharedPreferences initialization failed: $e\n$stack');
+
+    if (recoverCorruptPreferences != null) {
+      try {
+        final backupPath = await recoverCorruptPreferences();
+        if (backupPath != null && backupPath.isNotEmpty) {
+          debugPrint(
+            '[Lyra] WARNING: Backed up corrupt preferences file to: '
+            '$backupPath. Retrying persistent SharedPreferences initialization...',
+          );
+          final recoveredPrefs = await loader();
+          debugPrint(
+            '[Lyra] PreferencesService recovered: SharedPreferencesService',
+          );
+          return PreferencesInitResult(
+            service: SharedPreferencesService(recoveredPrefs),
+            recoveryBackupPath: backupPath,
+            error: e,
+          );
+        }
+      } catch (recoveryError, recoveryStack) {
+        debugPrint(
+          '[Lyra] Corrupt preferences recovery failed: '
+          '$recoveryError\n$recoveryStack',
+        );
+      }
+    }
+
+    debugPrint(
+      '[Lyra] WARNING: Falling back to InMemoryPreferencesService; '
+      'settings changes will not persist across restarts.',
+    );
+    return PreferencesInitResult(
+      service: InMemoryPreferencesService(),
+      error: e,
+    );
+  }
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   registerLyraLicenses();
@@ -66,18 +159,8 @@ void main() async {
     await migrateLinuxPreferences();
   }
   await initializeLyraBridge();
-  PreferencesService preferencesService;
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    preferencesService = SharedPreferencesService(prefs);
-    debugPrint(
-      '[Lyra] PreferencesService initialized: SharedPreferencesService',
-    );
-  } catch (e, stack) {
-    debugPrint('[Lyra] SharedPreferences initialization failed: $e\n$stack');
-    preferencesService = InMemoryPreferencesService();
-  }
-  runApp(LyraApp(preferencesService: preferencesService));
+  final prefsInit = await initializePreferencesService();
+  runApp(LyraApp(preferencesService: prefsInit.service));
 }
 
 /// Root application widget configuring Shadcn theme and Lyra Design System Scope.

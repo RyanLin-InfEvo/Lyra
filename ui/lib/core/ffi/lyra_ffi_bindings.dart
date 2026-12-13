@@ -3,7 +3,10 @@
 
 import 'dart:ffi';
 import 'dart:io';
+
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart'
+    show kDebugMode, kProfileMode, kReleaseMode, visibleForTesting;
 
 /// Low-level C Native Function Signatures
 typedef LyraInitNative = Int32 Function(Pointer<Utf8> storageRoot);
@@ -76,69 +79,137 @@ class LyraFfiBindings {
     return const ['liblyra_core.so', 'liblyra.so'];
   }
 
+  /// Detects whether the current process is executing under the Flutter or Dart
+  /// test runner rather than a packaged desktop application.
+  static bool _isDartTestRunner({
+    Map<String, String>? environment,
+    String? resolvedExecutable,
+    bool? isReleaseMode,
+  }) {
+    if (isReleaseMode ?? (kReleaseMode || kProfileMode)) {
+      return false;
+    }
+    final env = environment ?? Platform.environment;
+    if (env['FLUTTER_TEST'] == 'true') {
+      return true;
+    }
+    try {
+      final exe = resolvedExecutable ?? Platform.resolvedExecutable;
+      final segments = File(exe).uri.pathSegments;
+      if (segments.isEmpty) {
+        return false;
+      }
+      final exeBase = segments.last.toLowerCase();
+      return exeBase == 'flutter_tester' ||
+          exeBase == 'flutter_tester.exe' ||
+          exeBase == 'dart' ||
+          exeBase == 'dart.exe';
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Resolve potential lookup paths for the native library.
-  static List<String> getSearchPaths({String? customPath}) {
+  ///
+  /// Search order (hardened against CWD shared-library hijacking):
+  /// 1. Explicit [customPath] (if provided)
+  /// 2. Explicit environment overrides (`LYRA_CORE_LIB_PATH`, `LYRA_LIB_PATH`,
+  ///    `LYRA_LIB_DIR`)
+  /// 3. Executable-adjacent bundle directories (`$exeDir/lib/<lib>`,
+  ///    `$exeDir/<lib>`, and macOS `$exeDir/../Frameworks/<lib>`)
+  /// 4. Development & CWD-relative directories (restricted strictly to debug
+  ///    builds and Dart/Flutter test runners)
+  /// 5. System standard library names for fallback `DynamicLibrary.open`
+  static List<String> getSearchPaths({
+    String? customPath,
+    @visibleForTesting bool? allowDevPaths,
+    @visibleForTesting bool? isReleaseMode,
+    @visibleForTesting Map<String, String>? environment,
+    @visibleForTesting String? resolvedExecutable,
+    @visibleForTesting String? currentDirectory,
+  }) {
     if (customPath != null && customPath.isNotEmpty) {
       return [customPath];
     }
 
+    final env = environment ?? Platform.environment;
     final paths = <String>[];
+    final libNames = getLibraryFileNames();
 
-    // Check environment variables
-    final envPath =
-        Platform.environment['LYRA_CORE_LIB_PATH'] ??
-        Platform.environment['LYRA_LIB_PATH'];
+    // 1. Explicit environment variable overrides
+    final envPath = env['LYRA_CORE_LIB_PATH'] ?? env['LYRA_LIB_PATH'];
     if (envPath != null && envPath.isNotEmpty) {
       paths.add(envPath);
     }
 
-    final envDir = Platform.environment['LYRA_LIB_DIR'];
-    final libNames = getLibraryFileNames();
-
+    final envDir = env['LYRA_LIB_DIR'];
     if (envDir != null && envDir.isNotEmpty) {
       for (final name in libNames) {
         paths.add('$envDir/$name');
       }
     }
 
-    // Relative project paths for development & testing
-    final currentDir = Directory.current.path;
-    final devDirs = [
-      currentDir,
-      '$currentDir/core/build',
-      '$currentDir/../core/build',
-      '$currentDir/../../core/build',
-      '$currentDir/../../../core/build',
-      '$currentDir/build',
-      '$currentDir/lib',
-    ];
-
-    for (final dir in devDirs) {
-      for (final name in libNames) {
-        paths.add('$dir/$name');
-      }
-    }
-
-    // Executable-adjacent directories for desktop bundles
+    // 2. Executable-adjacent directories for desktop bundles (searched BEFORE
+    //    any CWD-relative dev paths to prevent CWD shared-library hijacking).
+    String? exeDir;
     try {
-      final exeDir = File(Platform.resolvedExecutable).parent.path;
-      paths.add('$exeDir/lib');
-      paths.add(exeDir);
-      for (final name in libNames) {
-        paths.add('$exeDir/lib/$name');
-        paths.add('$exeDir/$name');
-        // Flutter desktop debug/release bundle lives under
-        // <repo>/ui/build/<platform>/<arch>/<mode>/bundle/
-        paths.add('$exeDir/../../../../../../core/build/$name');
-        if (Platform.isMacOS) {
-          paths.add('$exeDir/../Frameworks/$name');
+      final exePath = resolvedExecutable ?? Platform.resolvedExecutable;
+      if (exePath.isNotEmpty) {
+        exeDir = File(exePath).parent.path;
+        for (final name in libNames) {
+          paths.add('$exeDir/lib/$name');
+          paths.add('$exeDir/$name');
+          if (Platform.isMacOS) {
+            paths.add('$exeDir/../Frameworks/$name');
+          }
         }
       }
     } catch (_) {
       // Ignore Platform.resolvedExecutable errors in test harness
     }
 
-    // System standard library names for fallback DynamicLibrary.open
+    // 3. Development / CWD-relative paths are strictly restricted to debug
+    //    and test environments so release desktop bundles cannot load an
+    //    untrusted library from the current working directory.
+    final releaseMode = isReleaseMode ?? (kReleaseMode || kProfileMode);
+    final isDevOrTest =
+        allowDevPaths ??
+        (!releaseMode &&
+            (kDebugMode ||
+                _isDartTestRunner(
+                  environment: env,
+                  resolvedExecutable: resolvedExecutable,
+                  isReleaseMode: releaseMode,
+                )));
+
+    if (isDevOrTest) {
+      if (exeDir != null) {
+        for (final name in libNames) {
+          // Flutter desktop debug bundle lives under
+          // <repo>/ui/build/<platform>/<arch>/<mode>/bundle/
+          paths.add('$exeDir/../../../../../../core/build/$name');
+        }
+      }
+
+      final currentDir = currentDirectory ?? Directory.current.path;
+      final devDirs = [
+        currentDir,
+        '$currentDir/core/build',
+        '$currentDir/../core/build',
+        '$currentDir/../../core/build',
+        '$currentDir/../../../core/build',
+        '$currentDir/build',
+        '$currentDir/lib',
+      ];
+
+      for (final dir in devDirs) {
+        for (final name in libNames) {
+          paths.add('$dir/$name');
+        }
+      }
+    }
+
+    // 4. System standard library names for fallback DynamicLibrary.open
     for (final name in libNames) {
       paths.add(name);
     }
