@@ -14,6 +14,61 @@
 
 namespace lyra {
 
+enum class LibraryTrackSortBy {
+    Title,
+    Artist,
+    Album,
+    Duration,
+    Year,
+    CreatedAt,
+    UpdatedAt,
+    Position,
+    SampleRate,
+    BitDepth,
+};
+
+enum class LibraryTrackSortDir {
+    Asc,
+    Desc,
+};
+
+struct LibraryTrackQuery {
+    std::optional<std::string> search;
+    LibraryTrackSortBy sort_by{LibraryTrackSortBy::Title};
+    LibraryTrackSortDir sort_dir{LibraryTrackSortDir::Asc};
+    std::optional<std::string> artist_id;
+    std::optional<std::string> album_id;
+    std::optional<std::string> work_id;
+    std::optional<std::string> tag_id;
+    std::optional<std::string> playlist_id;
+    int limit{200};
+    int offset{0};
+};
+
+struct LibraryTrackArtist {
+    std::string artist_id;
+    std::string name;
+    std::optional<std::string> role;
+    std::optional<int> position;
+};
+
+struct LibraryTrackProjection {
+    Track track;
+    std::optional<std::string> album_id;
+    std::optional<std::string> created_at;
+    std::optional<std::string> updated_at;
+    int version_count{0};
+    std::vector<LibraryTrackArtist> artists;
+    std::vector<std::string> tag_ids;
+};
+
+struct LibraryTrackQueryResult {
+    std::vector<LibraryTrackProjection> items;
+    int total_count{0};
+    int offset{0};
+    int limit{200};
+};
+
 class ITrackRepository {
   public:
     virtual ~ITrackRepository() = default;
@@ -23,6 +78,8 @@ class ITrackRepository {
     virtual tl::expected<Track, std::string> get(const std::string &track_id) = 0;
     virtual tl::expected<PaginatedResult<Track>, std::string> list(
         int offset, int limit, const std::optional<std::string> &search) = 0;
+    virtual tl::expected<LibraryTrackQueryResult, std::string> query_tracks(
+        const LibraryTrackQuery &query) = 0;
 
     virtual tl::expected<void, std::string> add_artist(const TrackArtistParams &params) = 0;
     virtual tl::expected<void, std::string> remove_artist(const std::string &track_id, const std::string &artist_id) = 0;

@@ -5,7 +5,10 @@
 #pragma once
 
 #include <SQLiteCpp/SQLiteCpp.h>
+#include <atomic>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <tl/expected.hpp>
 #include <type_traits>
@@ -34,6 +37,16 @@ class ITransaction {
 };
 
 /**
+ * @brief Runtime SQLite PRAGMA settings propagated across all thread-local connections.
+ */
+struct DatabaseRuntimeSettings {
+    int cache_size_kb{128 * 1024};
+    int64_t mmap_size_bytes{536870912};
+    int busy_timeout_ms{30000};
+    int wal_autocheckpoint{1000};
+};
+
+/**
  * @brief Interface for database access and transaction coordination (Unit of Work).
  */
 class IDatabaseContext {
@@ -54,6 +67,15 @@ class IDatabaseContext {
      * @brief Returns true if the current thread has an active transaction on this database.
      */
     virtual bool is_in_transaction() const = 0;
+
+    /**
+     * @brief Updates runtime SQLite PRAGMA settings to be propagated to all connections.
+     * @return true if the implementation handles cross-thread propagation; false otherwise.
+     */
+    virtual bool set_runtime_settings(const DatabaseRuntimeSettings &settings) {
+        (void)settings;
+        return false;
+    }
 
     /**
      * @brief Executes an action within a transaction.
@@ -84,14 +106,27 @@ class IDatabaseContext {
 
 class SqliteDatabaseContext : public IDatabaseContext {
   public:
+    static constexpr int kCurrentSchemaVersion = 1;
+
     explicit SqliteDatabaseContext(const std::string &db_path);
 
     std::unique_ptr<ITransaction> begin_transaction() override;
     SQLite::Database &get_db() override;
     bool is_in_transaction() const override;
+    bool set_runtime_settings(const DatabaseRuntimeSettings &settings) override;
+
+    /**
+     * @brief Invalidates all thread-local SQLite connections globally and immediately
+     *        closes connections held by the calling thread (for clean deinit/re-init).
+     */
+    static void invalidate_all_connections() noexcept;
 
   private:
     std::string m_db_path;
+    uint64_t m_instance_id{0};
+    mutable std::mutex m_settings_mutex;
+    DatabaseRuntimeSettings m_runtime_settings;
+    std::atomic<uint64_t> m_settings_generation{0};
 
     void init_schema();
 
@@ -131,10 +166,6 @@ class SqliteDatabaseContext : public IDatabaseContext {
             if (!m_active || m_committed) return;
             if (m_savepoint_name.empty()) {
                 m_db.exec("COMMIT;");
-                try {
-                    m_db.exec("PRAGMA wal_checkpoint(PASSIVE);");
-                } catch (...) {
-                }
             } else {
                 m_db.exec("RELEASE SAVEPOINT " + m_savepoint_name + ";");
             }

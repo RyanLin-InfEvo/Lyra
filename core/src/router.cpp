@@ -15,6 +15,7 @@
 #include "handlers/cas_handlers.h"
 #include "handlers/db_handlers.h"
 #include "handlers/image_handlers.h"
+#include "handlers/library_handlers.h"
 #include "handlers/playback_handlers.h"
 #include "handlers/playlist_handlers.h"
 #include "handlers/source_data_handlers.h"
@@ -152,6 +153,7 @@ void Router::init_handlers() {
     register_text_handlers(m_handlers, *m_text_service);
     register_cas_handlers(m_handlers, *m_cas_maintenance_service);
     register_db_handlers(m_handlers, *m_db_maintenance_service);
+    register_library_handlers(m_handlers, *m_track_repo);
 }
 
 json Router::route(const json &request) {

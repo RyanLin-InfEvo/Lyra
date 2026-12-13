@@ -48,7 +48,7 @@ class TestDbMaintenanceApi(BaseLyraTestCase):
         self.assertGreater(data["database_size_bytes"], 0)
         self.assertGreater(data["page_size_bytes"], 0)
         self.assertGreater(data["page_count"], 0)
-        self.assertEqual(data["schema_version"], 0)
+        self.assertEqual(data["schema_version"], 1)
         self.assertEqual(data["journal_mode"], "WAL")
         self.assertTrue(len(data["sqlite_version"]) > 0)
 

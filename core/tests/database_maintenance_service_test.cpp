@@ -160,7 +160,7 @@ void test_stats_checkpoint_vacuum_and_integrity() {
         assert(stats->database_size_bytes > 0);
         assert(stats->page_size_bytes > 0);
         assert(stats->page_count > 0);
-        assert(stats->schema_version == 0);
+        assert(stats->schema_version == 1);
         assert(!stats->sqlite_version.empty());
         assert(stats->journal_mode == "WAL");
         assert(stats->integrity_status == "Unknown");
@@ -275,8 +275,10 @@ void test_wal_uncommitted_pages_accuracy() {
                 ins.reset();
                 ins.clearBindings();
             }
-            tx->commit(); // runs PASSIVE checkpoint
+            tx->commit();
         }
+        // Explicitly run PASSIVE checkpoint (commit() no longer forces per-commit checkpointing)
+        db.exec("PRAGMA wal_checkpoint(PASSIVE);");
         auto stats = svc.get_stats();
         assert(stats.has_value());
         assert(stats->wal_size_bytes > 0);

@@ -12,6 +12,48 @@
 
 namespace lyra {
 
+namespace {
+
+tl::expected<void, std::string> validate_star_topology(
+    SQLite::Database &db,
+    const std::string &pcm_hash,
+    const std::string &parent_hash) {
+    if (parent_hash.empty()) {
+        return {};
+    }
+    if (parent_hash == pcm_hash) {
+        return tl::unexpected("Star topology violation: Audio cannot be its own parent.");
+    }
+
+    {
+        SQLite::Statement parent_stmt(db, "SELECT parent_hash FROM Audio WHERE pcm_hash = ?");
+        parent_stmt.bind(1, parent_hash);
+        if (parent_stmt.executeStep()) {
+            if (!parent_stmt.isColumnNull(0) && !parent_stmt.getColumn(0).getString().empty()) {
+                parent_stmt.reset();
+                return tl::unexpected(
+                    "Star topology violation: parent Audio is already a derived version.");
+            }
+        }
+        parent_stmt.reset();
+    }
+
+    {
+        SQLite::Statement child_stmt(db, "SELECT 1 FROM Audio WHERE parent_hash = ? LIMIT 1");
+        child_stmt.bind(1, pcm_hash);
+        if (child_stmt.executeStep()) {
+            child_stmt.reset();
+            return tl::unexpected(
+                "Star topology violation: Audio with existing children cannot become a child.");
+        }
+        child_stmt.reset();
+    }
+
+    return {};
+}
+
+} // namespace
+
 SqliteAudioRepository::SqliteAudioRepository(IDatabaseContext &context)
     : m_context(context) {}
 
@@ -19,6 +61,13 @@ tl::expected<void, std::string> SqliteAudioRepository::insert(const Audio &audio
     try {
         auto transaction = m_context.begin_transaction();
         auto &db = m_context.get_db();
+
+        if (!audio.parent_hash.empty()) {
+            if (auto star_res = validate_star_topology(db, audio.pcm_hash, audio.parent_hash);
+                !star_res) {
+                return star_res;
+            }
+        }
 
         SQLite::Statement query(db,
                                 "INSERT INTO Audio (pcm_hash, parent_hash, quality_score, bit_depth, sample_rate, channels, duration, integrated_loudness, true_peak) "
@@ -38,6 +87,7 @@ tl::expected<void, std::string> SqliteAudioRepository::insert(const Audio &audio
         query.bind(9, audio.true_peak);
 
         query.exec();
+        query.reset();
         transaction->commit();
     } catch (const std::exception &e) {
         return tl::unexpected(e.what());
@@ -49,6 +99,13 @@ tl::expected<void, std::string> SqliteAudioRepository::update(const AudioUpdate 
     try {
         auto transaction = m_context.begin_transaction();
         auto &db = m_context.get_db();
+
+        if (data.parent_hash.has_value() && !data.parent_hash->empty()) {
+            if (auto star_res = validate_star_topology(db, data.pcm_hash, *data.parent_hash);
+                !star_res) {
+                return star_res;
+            }
+        }
 
         std::string sql = "UPDATE Audio SET ";
         std::vector<std::string> fields;
@@ -87,7 +144,9 @@ tl::expected<void, std::string> SqliteAudioRepository::update(const AudioUpdate 
         if (data.true_peak) query.bind(bind_idx++, *data.true_peak);
         query.bind(bind_idx, data.pcm_hash);
 
-        if (query.exec() == 0) return tl::unexpected("Audio not found.");
+        const int affected = query.exec();
+        query.reset();
+        if (affected == 0) return tl::unexpected("Audio not found.");
 
         transaction->commit();
     } catch (const std::exception &e) {

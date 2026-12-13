@@ -19,6 +19,8 @@ class SqliteTrackRepository : public ITrackRepository, public SqliteEntityReposi
     tl::expected<Track, std::string> get(const std::string &track_id) override;
     tl::expected<PaginatedResult<Track>, std::string> list(
         int offset, int limit, const std::optional<std::string> &search) override;
+    tl::expected<LibraryTrackQueryResult, std::string> query_tracks(
+        const LibraryTrackQuery &query) override;
 
     tl::expected<void, std::string> add_artist(const TrackArtistParams &params) override;
     tl::expected<void, std::string> remove_artist(const std::string &track_id, const std::string &artist_id) override;

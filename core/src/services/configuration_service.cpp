@@ -937,32 +937,87 @@ json ConfigurationService::get_config_json() const {
           {"mode", ingestion_mode}}}};
 }
 
-void ConfigurationService::apply_cache_size(int kb) {
+void ConfigurationService::propagate_database_settings(int cache_size_kb,
+                                                       int64_t mmap_size_bytes,
+                                                       int busy_timeout_ms,
+                                                       int wal_autocheckpoint) {
+    DatabaseRuntimeSettings settings{
+        .cache_size_kb = cache_size_kb,
+        .mmap_size_bytes = mmap_size_bytes,
+        .busy_timeout_ms = busy_timeout_ms,
+        .wal_autocheckpoint = wal_autocheckpoint,
+    };
+    if (m_db_context.set_runtime_settings(settings)) {
+        return;
+    }
     try {
-        m_db_context.get_db().exec(fmt::format("PRAGMA cache_size = -{};", kb));
+        m_db_context.get_db().exec(fmt::format("PRAGMA cache_size = -{};", cache_size_kb));
     } catch (...) {
     }
+    try {
+        m_db_context.get_db().exec(fmt::format("PRAGMA mmap_size = {};", mmap_size_bytes));
+    } catch (...) {
+    }
+    try {
+        m_db_context.get_db().setBusyTimeout(busy_timeout_ms);
+    } catch (...) {
+    }
+    try {
+        m_db_context.get_db().exec(fmt::format("PRAGMA wal_autocheckpoint = {};", wal_autocheckpoint));
+    } catch (...) {
+    }
+}
+
+void ConfigurationService::apply_cache_size(int kb) {
+    int64_t mmap_size_bytes;
+    int busy_timeout_ms;
+    int wal_autocheckpoint;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        mmap_size_bytes = m_mmap_size_bytes;
+        busy_timeout_ms = m_busy_timeout_ms;
+        wal_autocheckpoint = m_wal_autocheckpoint;
+    }
+    propagate_database_settings(kb, mmap_size_bytes, busy_timeout_ms, wal_autocheckpoint);
 }
 
 void ConfigurationService::apply_mmap_size(int64_t bytes) {
-    try {
-        m_db_context.get_db().exec(fmt::format("PRAGMA mmap_size = {};", bytes));
-    } catch (...) {
+    int cache_size_kb;
+    int busy_timeout_ms;
+    int wal_autocheckpoint;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        cache_size_kb = m_cache_size_kb;
+        busy_timeout_ms = m_busy_timeout_ms;
+        wal_autocheckpoint = m_wal_autocheckpoint;
     }
+    propagate_database_settings(cache_size_kb, bytes, busy_timeout_ms, wal_autocheckpoint);
 }
 
 void ConfigurationService::apply_busy_timeout(int ms) {
-    try {
-        m_db_context.get_db().setBusyTimeout(ms);
-    } catch (...) {
+    int cache_size_kb;
+    int64_t mmap_size_bytes;
+    int wal_autocheckpoint;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        cache_size_kb = m_cache_size_kb;
+        mmap_size_bytes = m_mmap_size_bytes;
+        wal_autocheckpoint = m_wal_autocheckpoint;
     }
+    propagate_database_settings(cache_size_kb, mmap_size_bytes, ms, wal_autocheckpoint);
 }
 
 void ConfigurationService::apply_wal_autocheckpoint(int frames) {
-    try {
-        m_db_context.get_db().exec(fmt::format("PRAGMA wal_autocheckpoint = {};", frames));
-    } catch (...) {
+    int cache_size_kb;
+    int64_t mmap_size_bytes;
+    int busy_timeout_ms;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        cache_size_kb = m_cache_size_kb;
+        mmap_size_bytes = m_mmap_size_bytes;
+        busy_timeout_ms = m_busy_timeout_ms;
     }
+    propagate_database_settings(cache_size_kb, mmap_size_bytes, busy_timeout_ms, frames);
 }
 
 void ConfigurationService::apply_volume(double vol) {
@@ -1015,10 +1070,7 @@ void ConfigurationService::apply_database_settings() {
         busy_timeout_ms = m_busy_timeout_ms;
     }
 
-    apply_cache_size(cache_size_kb);
-    apply_mmap_size(mmap_size_bytes);
-    apply_busy_timeout(busy_timeout_ms);
-    apply_wal_autocheckpoint(wal_autocheckpoint);
+    propagate_database_settings(cache_size_kb, mmap_size_bytes, busy_timeout_ms, wal_autocheckpoint);
 }
 
 void ConfigurationService::apply_audio_settings() {

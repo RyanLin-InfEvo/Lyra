@@ -71,6 +71,7 @@ set(CPP
     src/handlers/db_handlers.cpp
     src/handlers/handler_helpers.cpp
     src/handlers/image_handlers.cpp
+    src/handlers/library_handlers.cpp
     src/handlers/playback_error_mapper.cpp
     src/handlers/playback_handlers.cpp
     src/handlers/playlist_handlers.cpp

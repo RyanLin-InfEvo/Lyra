@@ -156,6 +156,10 @@ class ConfigurationService {
 
     void seed_defaults();
     void load_config();
+    void propagate_database_settings(int cache_size_kb,
+                                     int64_t mmap_size_bytes,
+                                     int busy_timeout_ms,
+                                     int wal_autocheckpoint);
 };
 
 } // namespace lyra

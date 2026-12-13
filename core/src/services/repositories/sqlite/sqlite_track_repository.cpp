@@ -3,8 +3,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "sqlite_track_repository.h"
+#include <algorithm>
+#include <cctype>
 #include <initializer_list>
+#include <nlohmann/json.hpp>
 #include <string_view>
+#include <vector>
 
 namespace lyra {
 
@@ -19,6 +23,52 @@ constexpr const char *kTrackHydratedSelectCols =
     "asst.file_hash AS asset_file_hash, "
     "CASE WHEN au.sample_rate > 0 THEN au.sample_rate ELSE NULL END AS sample_rate, "
     "CASE WHEN au.bit_depth > 0 THEN au.bit_depth ELSE NULL END AS bit_depth, ";
+
+bool has_fts_indexable_char(std::string_view token) {
+    for (unsigned char c : token) {
+        if (std::isalnum(c) != 0 || c >= 0x80) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string build_fts_prefix_term(std::string_view token) {
+    std::string out;
+    out.reserve(token.size() + 4);
+    out.push_back('"');
+    for (char c : token) {
+        if (c == '"') {
+            out.push_back('"');
+            out.push_back('"');
+        } else {
+            out.push_back(c);
+        }
+    }
+    out.push_back('"');
+    out.push_back('*');
+    return out;
+}
+
+std::vector<std::string> split_search_tokens(std::string_view raw, size_t max_tokens = 16) {
+    std::vector<std::string> tokens;
+    size_t i = 0;
+    const size_t n = raw.size();
+    while (i < n && tokens.size() < max_tokens) {
+        while (i < n && std::isspace(static_cast<unsigned char>(raw[i])) != 0) {
+            ++i;
+        }
+        if (i >= n) {
+            break;
+        }
+        const size_t start = i;
+        while (i < n && std::isspace(static_cast<unsigned char>(raw[i])) == 0) {
+            ++i;
+        }
+        tokens.emplace_back(raw.substr(start, i - start));
+    }
+    return tokens;
+}
 
 std::string build_ext_match_sql(std::string_view expr, std::initializer_list<const char *> exts) {
     std::string out;
@@ -36,9 +86,8 @@ std::string build_ext_match_sql(std::string_view expr, std::initializer_list<con
     return out;
 }
 
-// Shared 1-to-1 LEFT JOIN clauses for Work, Audio, primary Artist, and primary Asset.
-const std::string &track_hydrated_common_joins() {
-    static const std::string kJoins = []() {
+const std::string &track_primary_asset_join() {
+    static const std::string kAssetJoin = []() {
         const std::string trim_chars = "' ' || CHAR(9) || CHAR(10) || CHAR(13)";
         const std::string base_mime = "LOWER(TRIM(CASE "
                                       "WHEN INSTR(COALESCE(a2.mime_type, ''), ';') > 0 "
@@ -52,20 +101,7 @@ const std::string &track_hydrated_common_joins() {
         const std::string lossy_ext_mime =
             build_ext_match_sql(base_mime, {".mp3", ".aac", ".m4a", ".ogg", ".opus", ".webm"});
 
-        std::string sql = "LEFT JOIN Work w ON w.id = t.work_id "
-                          "LEFT JOIN Audio au ON au.pcm_hash = t.pcm_hash "
-                          "LEFT JOIN Track_Artist ta_primary " // Track_Artist, select a main artist
-                          "  ON ta_primary.track_id = t.id "
-                          " AND ta_primary.artist_id = ( "
-                          "     SELECT ta2.artist_id FROM Track_Artist ta2 "
-                          "     WHERE ta2.track_id = t.id "
-                          "     ORDER BY CASE WHEN ta2.role = 'main' THEN 0 ELSE 1 END ASC, "
-                          "              (ta2.position IS NULL) ASC, ta2.position ASC, "
-                          "              ta2.artist_id ASC "
-                          "     LIMIT 1 "
-                          " ) "                                                  //
-                          "LEFT JOIN Artist ar ON ar.id = ta_primary.artist_id " // Join the artist(s) just
-                          "LEFT JOIN Audio_Asset aa_primary "
+        std::string sql = "LEFT JOIN Audio_Asset aa_primary "
                           "  ON aa_primary.pcm_hash = t.pcm_hash "
                           " AND aa_primary.file_hash = ( "
                           "     SELECT aa2.file_hash FROM Audio_Asset aa2 "
@@ -109,6 +145,28 @@ const std::string &track_hydrated_common_joins() {
                           "     LIMIT 1 "
                           " ) "
                           "LEFT JOIN Asset asst ON asst.file_hash = aa_primary.file_hash ";
+        return sql;
+    }();
+    return kAssetJoin;
+}
+
+// Shared 1-to-1 LEFT JOIN clauses for Work, Audio, primary Artist, and primary Asset.
+const std::string &track_hydrated_common_joins() {
+    static const std::string kJoins = []() {
+        std::string sql = "LEFT JOIN Work w ON w.id = t.work_id "
+                          "LEFT JOIN Audio au ON au.pcm_hash = t.pcm_hash "
+                          "LEFT JOIN Track_Artist ta_primary " // Track_Artist, select a main artist
+                          "  ON ta_primary.track_id = t.id "
+                          " AND ta_primary.artist_id = ( "
+                          "     SELECT ta2.artist_id FROM Track_Artist ta2 "
+                          "     WHERE ta2.track_id = t.id "
+                          "     ORDER BY CASE WHEN ta2.role = 'main' THEN 0 ELSE 1 END ASC, "
+                          "              (ta2.position IS NULL) ASC, ta2.position ASC, "
+                          "              ta2.artist_id ASC "
+                          "     LIMIT 1 "
+                          " ) " //
+                          "LEFT JOIN Artist ar ON ar.id = ta_primary.artist_id ";
+        sql += track_primary_asset_join();
         return sql;
     }();
     return kJoins;
@@ -194,8 +252,42 @@ tl::expected<PaginatedResult<Track>, std::string> SqliteTrackRepository::list(
         auto &db = m_context.get_db();
 
         std::string where_clause;
+        std::vector<std::string> search_binds;
         if (search.has_value()) {
-            where_clause = R"( WHERE "title" LIKE ? ESCAPE '\' )";
+            const auto tokens = split_search_tokens(*search);
+            std::string fts_expr;
+            std::vector<std::string> like_tokens;
+            for (const auto &tok : tokens) {
+                if (has_fts_indexable_char(tok)) {
+                    if (!fts_expr.empty()) {
+                        fts_expr.push_back(' ');
+                    }
+                    fts_expr += build_fts_prefix_term(tok);
+                } else {
+                    like_tokens.push_back(tok);
+                }
+            }
+
+            std::vector<std::string> predicates;
+            if (!fts_expr.empty()) {
+                predicates.emplace_back(
+                    "\"Track\".rowid IN (SELECT rowid FROM Track_FTS WHERE Track_FTS MATCH ?)");
+                search_binds.push_back(std::move(fts_expr));
+            }
+            for (const auto &lt : like_tokens) {
+                predicates.emplace_back(R"("title" LIKE ? ESCAPE '\')");
+                search_binds.push_back("%" + SqliteHelper::escape_like(lt, '\\') + "%");
+            }
+            if (!predicates.empty()) {
+                where_clause = " WHERE ";
+                for (size_t i = 0; i < predicates.size(); ++i) {
+                    if (i > 0) {
+                        where_clause += " AND ";
+                    }
+                    where_clause += predicates[i];
+                }
+                where_clause += " ";
+            }
         }
 
         const std::string count_sql = "SELECT COUNT(*) FROM \"Track\"" + where_clause;
@@ -211,9 +303,9 @@ tl::expected<PaginatedResult<Track>, std::string> SqliteTrackRepository::list(
         int total = 0;
         {
             SQLite::Statement count_query(db, count_sql);
-            if (search.has_value()) {
-                std::string query_param = "%" + SqliteHelper::escape_like(search.value(), '\\') + "%";
-                count_query.bind(1, query_param);
+            int bind_idx = 1;
+            for (const auto &val : search_binds) {
+                count_query.bind(bind_idx++, val);
             }
             if (!count_query.executeStep()) {
                 count_query.reset();
@@ -225,9 +317,8 @@ tl::expected<PaginatedResult<Track>, std::string> SqliteTrackRepository::list(
 
         SQLite::Statement select_query(db, select_sql);
         int bind_idx = 1;
-        if (search.has_value()) {
-            std::string query_param = "%" + SqliteHelper::escape_like(search.value(), '\\') + "%";
-            select_query.bind(bind_idx++, query_param);
+        for (const auto &val : search_binds) {
+            select_query.bind(bind_idx++, val);
         }
         select_query.bind(bind_idx++, limit);
         select_query.bind(bind_idx++, offset);
@@ -240,6 +331,328 @@ tl::expected<PaginatedResult<Track>, std::string> SqliteTrackRepository::list(
             .offset = offset,
             .limit = limit,
         };
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
+}
+
+tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_tracks(
+    const LibraryTrackQuery &query) {
+    try {
+        auto &db = m_context.get_db();
+
+        // 1. Build shared `filtered` CTE + bind vector.
+        std::string filtered_cte = "WITH filtered AS (SELECT t.id FROM Track t WHERE 1=1";
+        std::vector<std::string> filter_binds;
+
+        if (query.work_id.has_value()) {
+            filtered_cte += " AND t.work_id = ?";
+            filter_binds.push_back(*query.work_id);
+        }
+        if (query.artist_id.has_value()) {
+            filtered_cte +=
+                " AND EXISTS (SELECT 1 FROM Track_Artist ta_f WHERE ta_f.track_id = t.id AND ta_f.artist_id = ?)";
+            filter_binds.push_back(*query.artist_id);
+        }
+        if (query.album_id.has_value()) {
+            filtered_cte +=
+                " AND EXISTS (SELECT 1 FROM Track_Album tal_f WHERE tal_f.track_id = t.id AND tal_f.album_id = ?)";
+            filter_binds.push_back(*query.album_id);
+        }
+        if (query.tag_id.has_value()) {
+            filtered_cte +=
+                " AND EXISTS (SELECT 1 FROM Entity_Tag et_f WHERE et_f.entity_id = t.id AND et_f.tag_id = ?)";
+            filter_binds.push_back(*query.tag_id);
+        }
+        if (query.playlist_id.has_value()) {
+            filtered_cte +=
+                " AND EXISTS (SELECT 1 FROM Playlist_Track pt_f WHERE pt_f.track_id = t.id AND pt_f.playlist_id = ?)";
+            filter_binds.push_back(*query.playlist_id);
+        }
+
+        if (query.search.has_value()) {
+            const auto tokens = split_search_tokens(*query.search);
+            for (const auto &tok : tokens) {
+                if (has_fts_indexable_char(tok)) {
+                    const std::string fts_term = build_fts_prefix_term(tok);
+                    filtered_cte +=
+                        " AND t.id IN ("
+                        "   SELECT t_s.id FROM Track_FTS f JOIN Track t_s ON t_s.rowid = f.rowid WHERE Track_FTS MATCH ?"
+                        "   UNION"
+                        "   SELECT t_s.id FROM Work_FTS f JOIN Work w_s ON w_s.rowid = f.rowid JOIN Track t_s ON t_s.work_id = w_s.id WHERE Work_FTS MATCH ?"
+                        "   UNION"
+                        "   SELECT ta_s.track_id FROM Artist_FTS f JOIN Artist ar_s ON ar_s.rowid = f.rowid JOIN Track_Artist ta_s ON ta_s.artist_id = ar_s.id WHERE Artist_FTS MATCH ?"
+                        "   UNION"
+                        "   SELECT tal_s.track_id FROM Album_FTS f JOIN Album al_s ON al_s.rowid = f.rowid JOIN Track_Album tal_s ON tal_s.album_id = al_s.id WHERE Album_FTS MATCH ?"
+                        " )";
+                    filter_binds.push_back(fts_term);
+                    filter_binds.push_back(fts_term);
+                    filter_binds.push_back(fts_term);
+                    filter_binds.push_back(fts_term);
+                } else {
+                    const std::string like_pat = "%" + SqliteHelper::escape_like(tok, '\\') + "%";
+                    filtered_cte +=
+                        R"( AND ()"
+                        R"(   t.title LIKE ? ESCAPE '\')"
+                        R"(   OR EXISTS (SELECT 1 FROM Work w_s WHERE w_s.id = t.work_id AND w_s.title LIKE ? ESCAPE '\'))"
+                        R"(   OR EXISTS (SELECT 1 FROM Track_Artist ta_s JOIN Artist ar_s ON ar_s.id = ta_s.artist_id WHERE ta_s.track_id = t.id AND ar_s.name LIKE ? ESCAPE '\'))"
+                        R"(   OR EXISTS (SELECT 1 FROM Track_Album tal_s JOIN Album al_s ON al_s.id = tal_s.album_id WHERE tal_s.track_id = t.id AND al_s.title LIKE ? ESCAPE '\'))"
+                        R"( ))";
+                    filter_binds.push_back(like_pat);
+                    filter_binds.push_back(like_pat);
+                    filter_binds.push_back(like_pat);
+                    filter_binds.push_back(like_pat);
+                }
+            }
+        }
+        filtered_cte += ")";
+
+        // 2. Exact total_count across all matching rows (even when offset >= total_count).
+        int total_count = 0;
+        {
+            SQLite::Statement count_stmt(db, filtered_cte + " SELECT COUNT(*) FROM filtered");
+            int bind_idx = 1;
+            for (const auto &val : filter_binds) {
+                count_stmt.bind(bind_idx++, val);
+            }
+            if (!count_stmt.executeStep()) {
+                count_stmt.reset();
+                return tl::unexpected("Failed to query total track count.");
+            }
+            total_count = count_stmt.getColumn(0).getInt();
+            count_stmt.reset();
+        }
+
+        LibraryTrackQueryResult result;
+        result.total_count = total_count;
+        result.offset = query.offset;
+        result.limit = query.limit;
+
+        if (total_count == 0 || query.offset >= total_count) {
+            return result;
+        }
+
+        // 3. Sort key expression & join for `paged` CTE.
+        std::string sort_key_expr;
+        std::string paged_extra_join;
+        std::vector<std::string> paged_sort_binds;
+        bool is_text_sort = false;
+
+        switch (query.sort_by) {
+            case LibraryTrackSortBy::Title:
+                sort_key_expr = "t.title";
+                is_text_sort = true;
+                break;
+            case LibraryTrackSortBy::Artist:
+                sort_key_expr =
+                    "(SELECT ar_sort.name FROM Track_Artist ta_sort "
+                    " INNER JOIN Artist ar_sort ON ar_sort.id = ta_sort.artist_id "
+                    " WHERE ta_sort.track_id = t.id "
+                    " ORDER BY CASE WHEN ta_sort.role = 'main' THEN 0 ELSE 1 END ASC, "
+                    "          (ta_sort.position IS NULL) ASC, ta_sort.position ASC, "
+                    "          ta_sort.artist_id ASC "
+                    " LIMIT 1)";
+                is_text_sort = true;
+                break;
+            case LibraryTrackSortBy::Album:
+                if (query.album_id.has_value()) {
+                    sort_key_expr =
+                        "(SELECT al_sort.title FROM Album al_sort WHERE al_sort.id = ? LIMIT 1)";
+                    paged_sort_binds.push_back(*query.album_id);
+                } else {
+                    sort_key_expr =
+                        "(SELECT al_sort.title FROM Track_Album tal_sort "
+                        " INNER JOIN Album al_sort ON al_sort.id = tal_sort.album_id "
+                        " WHERE tal_sort.track_id = t.id "
+                        " ORDER BY (tal_sort.position IS NULL) ASC, tal_sort.position ASC, tal_sort.album_id ASC "
+                        " LIMIT 1)";
+                }
+                is_text_sort = true;
+                break;
+            case LibraryTrackSortBy::Duration:
+                sort_key_expr = "t.duration";
+                break;
+            case LibraryTrackSortBy::Year:
+                sort_key_expr = "t.recording_year";
+                break;
+            case LibraryTrackSortBy::CreatedAt:
+                paged_extra_join = "LEFT JOIN Entity e_sort ON e_sort.id = t.id ";
+                sort_key_expr = "e_sort.created_at";
+                break;
+            case LibraryTrackSortBy::UpdatedAt:
+                paged_extra_join = "LEFT JOIN Entity e_sort ON e_sort.id = t.id ";
+                sort_key_expr = "e_sort.updated_at";
+                break;
+            case LibraryTrackSortBy::Position:
+                if (query.playlist_id.has_value()) {
+                    sort_key_expr =
+                        "(SELECT pt_sort.position FROM Playlist_Track pt_sort "
+                        " WHERE pt_sort.playlist_id = ? AND pt_sort.track_id = t.id LIMIT 1)";
+                    paged_sort_binds.push_back(*query.playlist_id);
+                } else if (query.album_id.has_value()) {
+                    sort_key_expr =
+                        "(SELECT tal_sort.position FROM Track_Album tal_sort "
+                        " WHERE tal_sort.album_id = ? AND tal_sort.track_id = t.id LIMIT 1)";
+                    paged_sort_binds.push_back(*query.album_id);
+                } else {
+                    sort_key_expr =
+                        "(SELECT tal_sort.position FROM Track_Album tal_sort "
+                        " WHERE tal_sort.track_id = t.id "
+                        " ORDER BY (tal_sort.position IS NULL) ASC, tal_sort.position ASC, tal_sort.album_id ASC "
+                        " LIMIT 1)";
+                }
+                break;
+            case LibraryTrackSortBy::SampleRate:
+                paged_extra_join = "LEFT JOIN Audio au_sort ON au_sort.pcm_hash = t.pcm_hash ";
+                sort_key_expr = "CASE WHEN au_sort.sample_rate > 0 THEN au_sort.sample_rate ELSE NULL END";
+                break;
+            case LibraryTrackSortBy::BitDepth:
+                paged_extra_join = "LEFT JOIN Audio au_sort ON au_sort.pcm_hash = t.pcm_hash ";
+                sort_key_expr = "CASE WHEN au_sort.bit_depth > 0 THEN au_sort.bit_depth ELSE NULL END";
+                break;
+        }
+
+        const char *dir_sql = (query.sort_dir == LibraryTrackSortDir::Desc) ? "DESC" : "ASC";
+        const char *collate_sql = is_text_sort ? " COLLATE NOCASE " : " ";
+
+        // 4. Single batch projection query over the paginated rows.
+        std::string sql = filtered_cte;
+        sql += ", paged AS (SELECT t.*, ";
+        sql += sort_key_expr;
+        sql += " AS _sort_key FROM filtered f INNER JOIN Track t ON t.id = f.id ";
+        sql += paged_extra_join;
+        sql += "ORDER BY (_sort_key IS NULL) ASC, _sort_key";
+        sql += collate_sql;
+        sql += dir_sql;
+        sql += ", t.id ASC LIMIT ? OFFSET ?) ";
+
+        sql += "SELECT "
+               "t.*, "
+               "e.created_at AS created_at, "
+               "e.updated_at AS updated_at, "
+               "w.title AS work_title, "
+               "asst.mime_type AS asset_mime_type, "
+               "asst.file_hash AS asset_file_hash, "
+               "CASE WHEN au.sample_rate > 0 THEN au.sample_rate ELSE NULL END AS sample_rate, "
+               "CASE WHEN au.bit_depth > 0 THEN au.bit_depth ELSE NULL END AS bit_depth, "
+               "al.id AS album_id, "
+               "al.title AS album_title, ";
+        sql += query.album_id.has_value()
+                   ? "tal_anchor.position AS track_number, "
+                   : "tal_primary.position AS track_number, ";
+        sql += "CASE WHEN au.pcm_hash IS NULL THEN 0 ELSE ("
+               "  SELECT COUNT(*) FROM Audio a_ver "
+               "  WHERE a_ver.pcm_hash = COALESCE(au.parent_hash, au.pcm_hash) "
+               "     OR a_ver.parent_hash = COALESCE(au.parent_hash, au.pcm_hash)"
+               ") END AS version_count, "
+               "COALESCE(("
+               "  SELECT json_group_array("
+               "    json_object("
+               "      'artist_id', ta_all.artist_id,"
+               "      'name', ar_all.name,"
+               "      'role', ta_all.role,"
+               "      'position', ta_all.position"
+               "    )"
+               "    ORDER BY CASE WHEN ta_all.role = 'main' THEN 0 ELSE 1 END ASC,"
+               "             (ta_all.position IS NULL) ASC, ta_all.position ASC,"
+               "             ta_all.artist_id ASC"
+               "  ) "
+               "  FROM Track_Artist ta_all "
+               "  INNER JOIN Artist ar_all ON ar_all.id = ta_all.artist_id "
+               "  WHERE ta_all.track_id = t.id"
+               "), '[]') AS artists_json, "
+               "COALESCE(("
+               "  SELECT json_group_array(et_all.tag_id ORDER BY et_all.tag_id ASC) "
+               "  FROM Entity_Tag et_all "
+               "  WHERE et_all.entity_id = t.id"
+               "), '[]') AS tag_ids_json "
+               "FROM paged t "
+               "LEFT JOIN Entity e ON e.id = t.id "
+               "LEFT JOIN Work w ON w.id = t.work_id "
+               "LEFT JOIN Audio au ON au.pcm_hash = t.pcm_hash ";
+        sql += track_primary_asset_join();
+        if (query.album_id.has_value()) {
+            sql += "LEFT JOIN Track_Album tal_anchor ON tal_anchor.track_id = t.id AND tal_anchor.album_id = ? "
+                   "LEFT JOIN Album al ON al.id = tal_anchor.album_id ";
+        } else {
+            sql += kTrackPrimaryAlbumJoin;
+        }
+        sql += "ORDER BY (t._sort_key IS NULL) ASC, t._sort_key";
+        sql += collate_sql;
+        sql += dir_sql;
+        sql += ", t.id ASC";
+
+        SQLite::Statement stmt(db, sql);
+        int bind_idx = 1;
+        for (const auto &val : filter_binds) {
+            stmt.bind(bind_idx++, val);
+        }
+        for (const auto &val : paged_sort_binds) {
+            stmt.bind(bind_idx++, val);
+        }
+        stmt.bind(bind_idx++, query.limit);
+        stmt.bind(bind_idx++, query.offset);
+        if (query.album_id.has_value()) {
+            stmt.bind(bind_idx++, *query.album_id);
+        }
+
+        result.items.reserve(static_cast<size_t>(std::min(query.limit, total_count - query.offset)));
+        while (stmt.executeStep()) {
+            LibraryTrackProjection proj;
+            proj.track = SqliteMappers::map_track(stmt);
+            proj.album_id = SqliteHelper::get_optional<std::string>(stmt, "album_id");
+            proj.created_at = SqliteHelper::get_optional<std::string>(stmt, "created_at");
+            proj.updated_at = SqliteHelper::get_optional<std::string>(stmt, "updated_at");
+            proj.version_count = SqliteHelper::get_safe<int>(stmt, "version_count", 0);
+
+            const std::string artists_raw =
+                SqliteHelper::get_safe<std::string>(stmt, "artists_json", "[]");
+            if (!artists_raw.empty() && artists_raw != "[]") {
+                const auto parsed_artists = nlohmann::json::parse(artists_raw);
+                if (parsed_artists.is_array()) {
+                    proj.artists.reserve(parsed_artists.size());
+                    for (const auto &a : parsed_artists) {
+                        if (!a.is_object()) continue;
+                        LibraryTrackArtist artist;
+                        if (a.contains("artist_id") && a["artist_id"].is_string()) {
+                            artist.artist_id = a["artist_id"].get<std::string>();
+                        }
+                        if (a.contains("name") && a["name"].is_string()) {
+                            artist.name = a["name"].get<std::string>();
+                        }
+                        if (a.contains("role") && a["role"].is_string()) {
+                            artist.role = a["role"].get<std::string>();
+                        }
+                        if (a.contains("position") && a["position"].is_number_integer()) {
+                            artist.position = a["position"].get<int>();
+                        }
+                        proj.artists.push_back(std::move(artist));
+                    }
+                }
+            }
+            if (!proj.artists.empty()) {
+                proj.track.artist_name = proj.artists.front().name;
+            }
+
+            const std::string tags_raw =
+                SqliteHelper::get_safe<std::string>(stmt, "tag_ids_json", "[]");
+            if (!tags_raw.empty() && tags_raw != "[]") {
+                const auto parsed_tags = nlohmann::json::parse(tags_raw);
+                if (parsed_tags.is_array()) {
+                    proj.tag_ids.reserve(parsed_tags.size());
+                    for (const auto &tid : parsed_tags) {
+                        if (tid.is_string()) {
+                            proj.tag_ids.push_back(tid.get<std::string>());
+                        }
+                    }
+                }
+            }
+
+            result.items.push_back(std::move(proj));
+        }
+        stmt.reset();
+
+        return result;
     } catch (const std::exception &e) {
         return tl::unexpected(e.what());
     }

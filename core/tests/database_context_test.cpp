@@ -2,12 +2,15 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#include "../src/services/configuration_service.h"
 #include "../src/services/database_context.h"
 #include "../src/utils/uuid_generator.h"
 #include <SQLiteCpp/SQLiteCpp.h>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <string>
+#include <thread>
 #include <tl/expected.hpp>
 
 using namespace lyra;
@@ -403,6 +406,94 @@ bool test_schema_indexes(const std::string &db_path) {
             std::cerr << "test_schema_indexes FAILED: idx_Track_work_id does not index column work_id\n";
             return false;
         }
+
+        // Verify v1 user_version
+        {
+            SQLite::Statement uv(db, "PRAGMA user_version;");
+            if (!uv.executeStep() || uv.getColumn(0).getInt() != SqliteDatabaseContext::kCurrentSchemaVersion) {
+                std::cerr << "test_schema_indexes FAILED: expected user_version == 1\n";
+                return false;
+            }
+            uv.reset();
+        }
+
+        // Verify duplicate index idx_Work_iswc is NOT present
+        {
+            SQLite::Statement dup(db, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_Work_iswc';");
+            if (!dup.executeStep() || dup.getColumn(0).getInt() != 0) {
+                std::cerr << "test_schema_indexes FAILED: duplicate idx_Work_iswc should not exist\n";
+                return false;
+            }
+            dup.reset();
+        }
+
+        // Verify Track has only 1 autoindex (PRIMARY KEY, no duplicate UNIQUE on id)
+        {
+            SQLite::Statement idx_list(db, "PRAGMA index_list('Track');");
+            int autoindex_count = 0;
+            while (idx_list.executeStep()) {
+                const std::string origin = idx_list.getColumn(3).getString();
+                if (origin == "pk" || origin == "u") {
+                    ++autoindex_count;
+                }
+            }
+            idx_list.reset();
+            if (autoindex_count != 1) {
+                std::cerr << "test_schema_indexes FAILED: expected exactly 1 pk/u autoindex on Track, got "
+                          << autoindex_count << "\n";
+                return false;
+            }
+        }
+
+        // Verify 3 new composite indexes exist
+        const char *expected_indexes[][2] = {
+            {"idx_PlaylistTrack_track_id", "Playlist_Track"},
+            {"idx_TrackAlbum_track_pos", "Track_Album"},
+            {"idx_TrackArtist_track_role_pos", "Track_Artist"},
+        };
+        for (const auto &pair : expected_indexes) {
+            SQLite::Statement q(
+                db, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ? AND tbl_name = ?;");
+            q.bind(1, pair[0]);
+            q.bind(2, pair[1]);
+            if (!q.executeStep() || q.getColumn(0).getInt() != 1) {
+                std::cerr << "test_schema_indexes FAILED: missing index " << pair[0] << " on " << pair[1] << "\n";
+                return false;
+            }
+            q.reset();
+        }
+
+        // Verify 4 FTS5 virtual tables exist
+        for (const char *fts_name : {"Track_FTS", "Work_FTS", "Artist_FTS", "Album_FTS"}) {
+            SQLite::Statement q(
+                db, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?;");
+            q.bind(1, fts_name);
+            if (!q.executeStep() || q.getColumn(0).getInt() != 1) {
+                std::cerr << "test_schema_indexes FAILED: missing FTS5 table " << fts_name << "\n";
+                return false;
+            }
+            q.reset();
+        }
+
+        // Verify fk_Track_Audio foreign key exists on Track
+        {
+            SQLite::Statement fk(db, "PRAGMA foreign_key_list('Track');");
+            bool found_audio_fk = false;
+            while (fk.executeStep()) {
+                if (fk.getColumn(2).getString() == "Audio" &&
+                    fk.getColumn(3).getString() == "pcm_hash" &&
+                    fk.getColumn(4).getString() == "pcm_hash" &&
+                    fk.getColumn(5).getString() == "CASCADE" &&
+                    fk.getColumn(6).getString() == "RESTRICT") {
+                    found_audio_fk = true;
+                }
+            }
+            fk.reset();
+            if (!found_audio_fk) {
+                std::cerr << "test_schema_indexes FAILED: fk_Track_Audio missing or misconfigured\n";
+                return false;
+            }
+        }
         return true;
     } catch (const std::exception &e) {
         std::cerr << "test_schema_indexes failed with unexpected exception: " << e.what() << "\n";
@@ -466,6 +557,377 @@ bool test_post_commit_before_scope_exit_starts_fresh_top_level_tx(const std::str
     }
 }
 
+bool test_default_pragmas_and_cross_thread_propagation(const std::string &base_path) {
+    const std::string db_path = base_path + "_pragmas.db";
+    std::filesystem::remove(db_path);
+    std::filesystem::remove(db_path + "-wal");
+    std::filesystem::remove(db_path + "-shm");
+
+    try {
+        SqliteDatabaseContext ctx(db_path);
+        auto &main_db = ctx.get_db();
+
+        // [M5] Verify default wal_autocheckpoint == 1000 and busy_timeout == 30000
+        {
+            SQLite::Statement q_wal(main_db, "PRAGMA wal_autocheckpoint;");
+            if (!q_wal.executeStep() || q_wal.getColumn(0).getInt() != ConfigurationService::DEFAULT_WAL_AUTOCHECKPOINT) {
+                std::cerr << "test_default_pragmas FAILED: unexpected default wal_autocheckpoint\n";
+                return false;
+            }
+            q_wal.reset();
+
+            SQLite::Statement q_bt(main_db, "PRAGMA busy_timeout;");
+            if (!q_bt.executeStep() || q_bt.getColumn(0).getInt() != ConfigurationService::DEFAULT_BUSY_TIMEOUT_MS) {
+                std::cerr << "test_default_pragmas FAILED: unexpected default busy_timeout\n";
+                return false;
+            }
+            q_bt.reset();
+        }
+
+        // [M6] Open connection on worker thread, then change runtime settings on main thread,
+        // and verify worker thread automatically picks up all 4 PRAGMAs on next get_db().
+        int worker_cache = 0;
+        int64_t worker_mmap = -1;
+        int worker_bt = 0;
+        int worker_wal = 0;
+
+        bool worker_initial_ok = false;
+        std::thread worker([&]() {
+            auto &wdb = ctx.get_db();
+            SQLite::Statement q(wdb, "PRAGMA wal_autocheckpoint;");
+            worker_initial_ok = (q.executeStep() && q.getColumn(0).getInt() == 1000);
+            q.reset();
+        });
+        worker.join();
+        if (!worker_initial_ok) {
+            std::cerr << "test_default_pragmas FAILED: worker initial wal_autocheckpoint != 1000\n";
+            return false;
+        }
+
+        // Use a persistent worker thread to verify an ALREADY-OPEN thread_local connection updates!
+        bool synced_ok = false;
+        std::atomic<bool> ready_for_update{false};
+        std::atomic<bool> update_done{false};
+        std::thread persistent_worker([&]() {
+            (void)ctx.get_db(); // open thread_local connection before settings update
+            ready_for_update.store(true, std::memory_order_release);
+            while (!update_done.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            auto &wdb = ctx.get_db(); // must observe bumped settings_generation and apply PRAGMAs
+            {
+                SQLite::Statement q(wdb, "PRAGMA cache_size;");
+                if (q.executeStep()) worker_cache = q.getColumn(0).getInt();
+                q.reset();
+            }
+            {
+                SQLite::Statement q(wdb, "PRAGMA mmap_size;");
+                if (q.executeStep()) worker_mmap = q.getColumn(0).getInt64();
+                q.reset();
+            }
+            {
+                SQLite::Statement q(wdb, "PRAGMA busy_timeout;");
+                if (q.executeStep()) worker_bt = q.getColumn(0).getInt();
+                q.reset();
+            }
+            {
+                SQLite::Statement q(wdb, "PRAGMA wal_autocheckpoint;");
+                if (q.executeStep()) worker_wal = q.getColumn(0).getInt();
+                q.reset();
+            }
+            synced_ok = (worker_cache == -4096 && worker_mmap == 0 && worker_bt == 5000 && worker_wal == 250);
+        });
+
+        while (!ready_for_update.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        DatabaseRuntimeSettings updated{
+            .cache_size_kb = 4096,
+            .mmap_size_bytes = 0,
+            .busy_timeout_ms = 5000,
+            .wal_autocheckpoint = 250,
+        };
+        ctx.set_runtime_settings(updated);
+        update_done.store(true, std::memory_order_release);
+        persistent_worker.join();
+
+        if (!synced_ok) {
+            std::cerr << "test_default_pragmas FAILED: cross-thread PRAGMA sync mismatch: cache="
+                      << worker_cache << " mmap=" << worker_mmap << " bt=" << worker_bt
+                      << " wal=" << worker_wal << "\n";
+            return false;
+        }
+
+        // [M6] Verify invalidate_all_connections() closes and reopens connection cleanly
+        sqlite3 *handle_before = ctx.get_db().getHandle();
+        SqliteDatabaseContext::invalidate_all_connections();
+        auto &reopened_db = ctx.get_db();
+        if (reopened_db.getHandle() == nullptr) {
+            std::cerr << "test_default_pragmas FAILED: reopened handle is null\n";
+            return false;
+        }
+        (void)handle_before;
+        // Reopened connection must still have latest runtime settings applied
+        {
+            SQLite::Statement q(reopened_db, "PRAGMA wal_autocheckpoint;");
+            if (!q.executeStep() || q.getColumn(0).getInt() != 250) {
+                std::cerr << "test_default_pragmas FAILED: reopened connection lost runtime wal_autocheckpoint\n";
+                return false;
+            }
+            q.reset();
+        }
+
+        SqliteDatabaseContext::invalidate_all_connections();
+        std::filesystem::remove(db_path);
+        std::filesystem::remove(db_path + "-wal");
+        std::filesystem::remove(db_path + "-shm");
+        return true;
+    } catch (const std::exception &e) {
+        std::cerr << "test_default_pragmas failed with exception: " << e.what() << "\n";
+        return false;
+    }
+}
+
+bool test_v0_to_v1_migration_and_star_topology(const std::string &base_path) {
+    const std::string db_path = base_path + "_mig_v0.db";
+    std::filesystem::remove(db_path);
+    std::filesystem::remove(db_path + "-wal");
+    std::filesystem::remove(db_path + "-shm");
+
+    try {
+        // 1. Seed a genuine v0 schema DB (user_version=0, Track without fk_Track_Audio & with duplicate UNIQUE(id),
+        //    Work with duplicate idx_Work_iswc, orphaned Track.pcm_hash, and multi-level Audio parent chain).
+        {
+            SQLite::Database raw(db_path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+            raw.exec("PRAGMA user_version = 0;");
+            raw.exec("CREATE TABLE Entity (id TEXT PRIMARY KEY, entity_type TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));");
+            raw.exec("CREATE TABLE Audio (pcm_hash TEXT PRIMARY KEY, parent_hash TEXT NULL REFERENCES Audio(pcm_hash) ON DELETE SET NULL ON UPDATE CASCADE, quality_score INTEGER, bit_depth INTEGER, sample_rate INTEGER, channels INTEGER, duration REAL, integrated_loudness REAL, true_peak REAL);");
+            raw.exec("CREATE TABLE Work (id TEXT PRIMARY KEY REFERENCES Entity(id) ON DELETE CASCADE, title TEXT NOT NULL, composition_start_year INTEGER, composition_end_year INTEGER, composition_date_text TEXT, iswc TEXT NULL UNIQUE, musicbrainz_id TEXT);");
+            raw.exec("CREATE INDEX idx_Work_iswc ON Work (iswc);");
+            raw.exec("CREATE TABLE Track (id TEXT NOT NULL UNIQUE PRIMARY KEY REFERENCES Entity(id) ON DELETE CASCADE, work_id TEXT NULL REFERENCES Work(id) ON DELETE SET NULL, pcm_hash TEXT NOT NULL, title TEXT, recording_year INTEGER, recording_month INTEGER, recording_day INTEGER, recording_location TEXT, duration INTEGER, isrc TEXT, musicbrainz_id TEXT, ytm_id TEXT, spotify_id TEXT);");
+
+            raw.exec("INSERT INTO Entity (id, entity_type) VALUES ('w1', 'work'), ('t1', 'track'), ('t2', 'track');");
+            raw.exec("INSERT INTO Work (id, title) VALUES ('w1', 'Migrated Work');");
+            raw.exec("INSERT INTO Audio (pcm_hash, parent_hash) VALUES ('a_root', NULL), ('a_mid', 'a_root'), ('a_leaf', 'a_mid'), ('a_self', 'a_self');");
+            // t1 references existing Audio, t2 references orphaned pcm_hash 'a_orphan'
+            raw.exec("INSERT INTO Track (id, work_id, pcm_hash, title) VALUES ('t1', 'w1', 'a_root', 'Migrated Track One');");
+            raw.exec("INSERT INTO Track (id, work_id, pcm_hash, title) VALUES ('t2', NULL, 'a_orphan', 'Orphan Audio Track');");
+        }
+
+        // 2. Open with SqliteDatabaseContext -> must migrate v0 -> v1 cleanly
+        SqliteDatabaseContext ctx(db_path);
+        auto &db = ctx.get_db();
+
+        // Check user_version == 1
+        {
+            SQLite::Statement q(db, "PRAGMA user_version;");
+            if (!q.executeStep() || q.getColumn(0).getInt() != 1) {
+                std::cerr << "test_v0_to_v1_migration FAILED: user_version != 1\n";
+                return false;
+            }
+            q.reset();
+        }
+
+        // Orphaned Track 't2' must be preserved AND placeholder Audio 'a_orphan' must exist
+        {
+            SQLite::Statement q(db, "SELECT COUNT(*) FROM Audio WHERE pcm_hash = 'a_orphan';");
+            if (!q.executeStep() || q.getColumn(0).getInt() != 1) {
+                std::cerr << "test_v0_to_v1_migration FAILED: placeholder Audio for orphan Track missing\n";
+                return false;
+            }
+            q.reset();
+        }
+
+        // Multi-level chain a_leaf -> a_mid -> a_root must be flattened to a_leaf -> a_root, and a_self -> NULL
+        {
+            SQLite::Statement q1(db, "SELECT parent_hash FROM Audio WHERE pcm_hash = 'a_leaf';");
+            if (!q1.executeStep() || q1.getColumn(0).getString() != "a_root") {
+                std::cerr << "test_v0_to_v1_migration FAILED: a_leaf was not flattened to a_root\n";
+                return false;
+            }
+            q1.reset();
+            SQLite::Statement q2(db, "SELECT parent_hash FROM Audio WHERE pcm_hash = 'a_self';");
+            if (!q2.executeStep() || !q2.isColumnNull(0)) {
+                std::cerr << "test_v0_to_v1_migration FAILED: a_self self-loop was not healed to NULL\n";
+                return false;
+            }
+            q2.reset();
+        }
+
+        // FTS5 tables must already be populated with migrated rows
+        {
+            SQLite::Statement q(db, "SELECT COUNT(*) FROM Track_FTS WHERE Track_FTS MATCH '\"Migrated\"*';");
+            if (!q.executeStep() || q.getColumn(0).getInt() != 1) {
+                std::cerr << "test_v0_to_v1_migration FAILED: Track_FTS not rebuilt with migrated rows\n";
+                return false;
+            }
+            q.reset();
+        }
+
+        // fk_Track_Audio must reject deleting referenced Audio and reject inserting Track with missing Audio
+        bool delete_restricted = false;
+        try {
+            db.exec("DELETE FROM Audio WHERE pcm_hash = 'a_root';");
+        } catch (const SQLite::Exception &) {
+            delete_restricted = true;
+        }
+        if (!delete_restricted) {
+            std::cerr << "test_v0_to_v1_migration FAILED: fk_Track_Audio ON DELETE RESTRICT did not fire\n";
+            return false;
+        }
+
+        // [M7] Star topology SQLite CHECK/trigger enforcement
+        bool self_rejected = false;
+        try {
+            db.exec("INSERT INTO Audio (pcm_hash, parent_hash) VALUES ('bad_self', 'bad_self');");
+        } catch (const SQLite::Exception &) {
+            self_rejected = true;
+        }
+        bool grandchild_rejected = false;
+        try {
+            db.exec("INSERT INTO Audio (pcm_hash, parent_hash) VALUES ('bad_grandchild', 'a_mid');");
+        } catch (const SQLite::Exception &) {
+            grandchild_rejected = true;
+        }
+        bool reparent_root_with_children_rejected = false;
+        try {
+            db.exec("UPDATE Audio SET parent_hash = 'a_self' WHERE pcm_hash = 'a_root';");
+        } catch (const SQLite::Exception &) {
+            reparent_root_with_children_rejected = true;
+        }
+        if (!self_rejected || !grandchild_rejected || !reparent_root_with_children_rejected) {
+            std::cerr << "test_v0_to_v1_migration FAILED: star topology SQLite triggers failed ("
+                      << self_rejected << ", " << grandchild_rejected << ", "
+                      << reparent_root_with_children_rejected << ")\n";
+            return false;
+        }
+
+        SqliteDatabaseContext::invalidate_all_connections();
+        std::filesystem::remove(db_path);
+        std::filesystem::remove(db_path + "-wal");
+        std::filesystem::remove(db_path + "-shm");
+        return true;
+    } catch (const std::exception &e) {
+        std::cerr << "test_v0_to_v1_migration failed with exception: " << e.what() << "\n";
+        return false;
+    }
+}
+
+bool test_invalidate_deferred_during_active_transaction(const std::string &db_path) {
+    SqliteDatabaseContext ctx(db_path);
+    struct DeferredTableCleaner {
+        SqliteDatabaseContext &context;
+        ~DeferredTableCleaner() {
+            try {
+                // Re-fetch via get_db() instead of holding a SQLite::Database&
+                // across invalidate_all_connections(), which resets entry.db.
+                context.get_db().exec("DROP TABLE IF EXISTS test_invalidate_tx;");
+            } catch (...) {
+            }
+        }
+    } cleaner{ctx};
+    {
+        auto &initial_db = ctx.get_db();
+        initial_db.exec("CREATE TABLE IF NOT EXISTS test_invalidate_tx (id INTEGER PRIMARY KEY, val TEXT);");
+        initial_db.exec("DELETE FROM test_invalidate_tx;");
+    }
+
+    // Cross-thread invalidation during an active transaction must not reset the
+    // thread-local SQLite::Database handle until the transaction completes.
+    sqlite3 *handle_before = nullptr;
+    {
+        auto tx = ctx.begin_transaction();
+        auto &db_in_tx = ctx.get_db();
+        handle_before = db_in_tx.getHandle();
+        db_in_tx.exec("INSERT INTO test_invalidate_tx (id, val) VALUES (1, 'cross_thread');");
+
+        std::thread invalidator([] { SqliteDatabaseContext::invalidate_all_connections(); });
+        invalidator.join();
+
+        auto &db_after_inval = ctx.get_db();
+        if (&db_after_inval != &db_in_tx || db_after_inval.getHandle() != handle_before) {
+            std::cerr << "Connection was reset mid-transaction after cross-thread invalidation\n";
+            return false;
+        }
+        if (!ctx.is_in_transaction()) {
+            std::cerr << "Transaction depth lost after cross-thread invalidation\n";
+            return false;
+        }
+        db_after_inval.exec("INSERT INTO test_invalidate_tx (id, val) VALUES (2, 'still_same_tx');");
+        tx->commit();
+    }
+
+    // Once the transaction commits, the next get_db() must reopen a fresh connection.
+    auto &reopened_db = ctx.get_db();
+    if (reopened_db.getHandle() == handle_before) {
+        std::cerr << "Warning/Note: sqlite3 reused exact address; verifying committed rows...\n";
+    }
+    {
+        SQLite::Statement q(reopened_db, "SELECT COUNT(*) FROM test_invalidate_tx;");
+        if (!q.executeStep() || q.getColumn(0).getInt() != 2) {
+            std::cerr << "Committed rows missing after deferred cross-thread invalidation\n";
+            return false;
+        }
+    }
+
+    // Same-thread invalidation while holding an active transaction must also defer
+    // erasing entry.db and tl_depths until the transaction finishes.
+    {
+        auto tx = ctx.begin_transaction();
+        auto &db_in_tx = ctx.get_db();
+        sqlite3 *same_handle = db_in_tx.getHandle();
+        db_in_tx.exec("INSERT INTO test_invalidate_tx (id, val) VALUES (3, 'same_thread');");
+        SqliteDatabaseContext::invalidate_all_connections();
+        auto &db_after_inval = ctx.get_db();
+        if (&db_after_inval != &db_in_tx || db_after_inval.getHandle() != same_handle ||
+            !ctx.is_in_transaction()) {
+            std::cerr << "Connection or tx depth reset mid-transaction on same-thread invalidation\n";
+            return false;
+        }
+        tx->commit();
+    }
+    {
+        SQLite::Statement q(ctx.get_db(), "SELECT COUNT(*) FROM test_invalidate_tx;");
+        if (!q.executeStep() || q.getColumn(0).getInt() != 3) {
+            std::cerr << "Committed row missing after deferred same-thread invalidation\n";
+            return false;
+        }
+    }
+
+    // After commit on same-thread invalidation, connection must also survive rolling back cleanly
+    // when reopened and reflect a fresh connection epoch (verify by replacing DB at a temp path).
+    const std::string swap_path = db_path + ".swap_inval.db";
+    std::error_code ec;
+    std::filesystem::remove(swap_path, ec);
+    {
+        SqliteDatabaseContext swap_ctx(swap_path);
+        {
+            auto &swap_db = swap_ctx.get_db();
+            swap_db.exec("CREATE TABLE marker (v INTEGER);");
+            auto tx = swap_ctx.begin_transaction();
+            swap_db.exec("INSERT INTO marker (v) VALUES (42);");
+            std::thread invalidator([] { SqliteDatabaseContext::invalidate_all_connections(); });
+            invalidator.join();
+            tx->commit();
+        }
+        // Now outside tx: replace file on disk before next get_db().
+        std::filesystem::remove(swap_path, ec);
+        std::filesystem::remove(swap_path + "-wal", ec);
+        std::filesystem::remove(swap_path + "-shm", ec);
+        auto &fresh_db = swap_ctx.get_db();
+        SQLite::Statement check(fresh_db, "SELECT name FROM sqlite_master WHERE type='table' AND name='marker';");
+        if (check.executeStep()) {
+            std::cerr << "Stale connection was not refreshed on post-commit get_db()\n";
+            std::filesystem::remove(swap_path, ec);
+            return false;
+        }
+    }
+    std::filesystem::remove(swap_path, ec);
+    std::filesystem::remove(swap_path + "-wal", ec);
+    std::filesystem::remove(swap_path + "-shm", ec);
+    return true;
+}
+
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         std::cerr << "Usage: " << argv[0] << " <db_path>\n";
@@ -476,51 +938,69 @@ int main(int argc, char *argv[]) {
 
     bool all_passed = true;
 
-    std::cout << "[1/8] Running test_basic_transaction..." << std::endl;
+    std::cout << "[1/10] Running test_basic_transaction..." << std::endl;
     if (!test_basic_transaction(db_path1)) {
         std::cerr << "test_basic_transaction FAILED\n";
         all_passed = false;
     }
 
-    std::cout << "[2/8] Running test_savepoint_rollback..." << std::endl;
+    std::cout << "[2/10] Running test_savepoint_rollback..." << std::endl;
     if (!test_savepoint_rollback(db_path1)) {
         std::cerr << "test_savepoint_rollback FAILED\n";
         all_passed = false;
     }
 
-    std::cout << "[3/8] Running test_nested_savepoint_rollback_and_commit..." << std::endl;
+    std::cout << "[3/10] Running test_nested_savepoint_rollback_and_commit..." << std::endl;
     if (!test_nested_savepoint_rollback_and_commit(db_path1)) {
         std::cerr << "test_nested_savepoint_rollback_and_commit FAILED\n";
         all_passed = false;
     }
 
-    std::cout << "[4/8] Running test_context_isolation..." << std::endl;
+    std::cout << "[4/10] Running test_context_isolation..." << std::endl;
     if (!test_context_isolation(db_path1, db_path2)) {
         std::cerr << "test_context_isolation FAILED\n";
         all_passed = false;
     }
 
-    std::cout << "[5/8] Running test_wal_checkpoint_visibility..." << std::endl;
+    std::cout << "[5/10] Running test_wal_checkpoint_visibility..." << std::endl;
     if (!test_wal_checkpoint_visibility(db_path1)) {
         std::cerr << "test_wal_checkpoint_visibility FAILED\n";
         all_passed = false;
     }
 
-    std::cout << "[6/8] Running test_with_transaction..." << std::endl;
+    std::cout << "[6/10] Running test_with_transaction..." << std::endl;
     if (!test_with_transaction(db_path1)) {
         std::cerr << "test_with_transaction FAILED\n";
         all_passed = false;
     }
 
-    std::cout << "[7/8] Running test_schema_indexes..." << std::endl;
+    std::cout << "[7/10] Running test_schema_indexes..." << std::endl;
     if (!test_schema_indexes(db_path1)) {
         std::cerr << "test_schema_indexes FAILED\n";
         all_passed = false;
     }
 
-    std::cout << "[8/8] Running test_post_commit_before_scope_exit_starts_fresh_top_level_tx..." << std::endl;
+    std::cout << "[8/10] Running test_post_commit_before_scope_exit_starts_fresh_top_level_tx..." << std::endl;
     if (!test_post_commit_before_scope_exit_starts_fresh_top_level_tx(db_path1)) {
         std::cerr << "test_post_commit_before_scope_exit_starts_fresh_top_level_tx FAILED\n";
+        all_passed = false;
+    }
+
+    std::cout << "[9/10] Running test_default_pragmas_and_cross_thread_propagation..." << std::endl;
+    if (!test_default_pragmas_and_cross_thread_propagation(db_path1)) {
+        std::cerr << "test_default_pragmas_and_cross_thread_propagation FAILED\n";
+        all_passed = false;
+    }
+
+    std::cout << "[10/11] Running test_v0_to_v1_migration_and_star_topology..." << std::endl;
+    if (!test_v0_to_v1_migration_and_star_topology(db_path1)) {
+        std::cerr << "test_v0_to_v1_migration_and_star_topology FAILED\n";
+        all_passed = false;
+    }
+
+    std::cout << "[11/11] Running test_invalidate_deferred_during_active_transaction..." << std::endl;
+    if (!test_invalidate_deferred_during_active_transaction(db_path1)) {
+        std::cerr << "test_invalidate_deferred_during_active_transaction FAILED\n";
         all_passed = false;
     }
 
