@@ -497,6 +497,54 @@ bool test_entity_images(const std::string &temp_dir) {
     return true;
 }
 
+bool test_invalid_file_hash_returns_empty_path(const std::string &temp_dir) {
+    std::cout << "Running test_invalid_file_hash_returns_empty_path..." << std::endl;
+    std::string db_path = (std::filesystem::path(temp_dir) / "test_invalid_hash.db").string();
+    SqliteDatabaseContext ctx(db_path);
+
+    SqliteAlbumRepository album_repo(ctx);
+    SqliteArtistRepository artist_repo(ctx);
+    SqliteAssetRepository asset_repo(ctx);
+    SqliteImageRepository image_repo(ctx);
+    SqlitePlaylistRepository playlist_repo(ctx);
+    SqliteTrackRepository track_repo(ctx);
+
+    CoverArtService service(image_repo, track_repo, album_repo, artist_repo, playlist_repo, asset_repo, temp_dir);
+
+    for (const std::string &bad_hash : {
+             std::string(64, 'A'),
+             std::string("../../etc/passwd"),
+             std::string("not-a-valid-hash"),
+         }) {
+        Album album;
+        album.id = "album-bad-" + bad_hash.substr(0, 6);
+        album.title = "Corrupted Hash Album";
+        assert(album_repo.insert(album).has_value());
+
+        Asset asset;
+        asset.file_hash = bad_hash;
+        asset.mime_type = "image/png";
+        asset.asset_type = "image";
+        asset.file_size = 100;
+        assert(asset_repo.insert(asset).has_value());
+
+        Image img;
+        img.image_hash = "img-" + album.id;
+        img.file_hash = bad_hash;
+        img.width = 256;
+        img.height = 256;
+        assert(image_repo.insert(img).has_value());
+        assert(image_repo.link_entity(album.id, img.image_hash, "front").has_value());
+
+        auto res = service.get_album_cover(album.id);
+        assert(res.has_value());
+        assert(res.value().file_path.empty());
+    }
+
+    std::cout << "test_invalid_file_hash_returns_empty_path: SUCCESS" << std::endl;
+    return true;
+}
+
 int main(int argc, char *argv[]) {
     std::string temp_dir = "./temp_cover_art_test_dir";
     if (argc > 1) {
@@ -511,6 +559,7 @@ int main(int argc, char *argv[]) {
     assert(test_artist_cover(temp_dir));
     assert(test_playlist_cover(temp_dir));
     assert(test_entity_images(temp_dir));
+    assert(test_invalid_file_hash_returns_empty_path(temp_dir));
 
     std::cout << "ALL_COVER_ART_SERVICE_TESTS_PASSED" << std::endl;
     return 0;

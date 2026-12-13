@@ -544,6 +544,9 @@ tl::expected<SaveTextResult, Error> TextService::save_text(const SaveTextRequest
 }
 
 tl::expected<std::string, Error> TextService::read_cas_content(const std::string &file_hash) const {
+    if (!utils::StorageHelper::is_valid_sha256_hex(file_hash)) {
+        return tl::unexpected(Error{ErrorType::InvalidValue, "Invalid CAS file_hash: " + file_hash});
+    }
     const auto cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, file_hash);
     auto find_res = utils::StorageHelper::find_file_by_prefix(cas_dir, file_hash);
     if (!find_res.has_value()) {

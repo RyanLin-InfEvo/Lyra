@@ -914,6 +914,42 @@ bool test_bit_depth_codec_and_stream_bitrate() {
     return true;
 }
 
+bool test_extract_cover_thumbnail_rejects_decompression_bomb() {
+    std::cout << "Running test_extract_cover_thumbnail_rejects_decompression_bomb..." << std::endl;
+
+    struct Case {
+        std::optional<int> w;
+        std::optional<int> h;
+        const char *label;
+    };
+    const std::vector<Case> bad_cases = {
+        {16385, 1, "width > 16384"},
+        {1, 16385, "height > 16384"},
+        {10001, 10000, "pixels > 100 MP"},
+        {20000, 20000, "20000x20000 bomb"},
+        {0, 0, "0x0"},
+        {std::nullopt, std::nullopt, "missing dimensions"},
+    };
+
+    for (const auto &c : bad_cases) {
+        MediaMetadata meta;
+        meta.has_cover_art = true;
+        meta.cover_stream_index = 1;
+        meta.cover_width = c.w;
+        meta.cover_height = c.h;
+
+        // Pass real MP3 with valid cover art: guard MUST reject based on meta dimensions
+        // BEFORE spawning ffmpeg, so even a valid underlying file must return error.
+        auto thumb_res = AudioHelper::extract_cover_thumbnail("test_with_cover.mp3", meta, 64);
+        if (thumb_res.has_value()) {
+            std::cerr << "extract_cover_thumbnail should have rejected " << c.label << std::endl;
+            return false;
+        }
+    }
+
+    return true;
+}
+
 int main() {
     setup_fixtures();
 
@@ -933,6 +969,7 @@ int main() {
         if (!test_matches_format()) success = false;
         if (!test_format_from_mime_type_and_lossless()) success = false;
         if (!test_bit_depth_codec_and_stream_bitrate()) success = false;
+        if (!test_extract_cover_thumbnail_rejects_decompression_bomb()) success = false;
     } catch (const std::exception &e) {
         std::cerr << "Exception caught during tests: " << e.what() << std::endl;
         success = false;

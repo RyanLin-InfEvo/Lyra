@@ -6,6 +6,7 @@
 
 #include "audio_helper.h"
 #include "../models/audio.h"
+#include "../services/image_service.h"
 #include "process_runner.h"
 #include "sha256.h"
 #include <algorithm>
@@ -773,6 +774,10 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
 tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_art(
     const std::string &filepath,
     const MediaMetadata &meta) {
+    if (meta.cover_width.has_value() && meta.cover_height.has_value() &&
+        !ImageService::is_valid_dimensions(*meta.cover_width, *meta.cover_height)) {
+        return tl::unexpected("Embedded cover art has invalid or oversized dimensions");
+    }
     auto args_res = build_cover_art_ffmpeg_args(filepath, meta);
     if (!args_res) {
         return tl::unexpected(args_res.error());
@@ -810,6 +815,11 @@ tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_thumb
     int max_dimension) {
     if (!meta.has_cover_art) {
         return tl::unexpected("No embedded cover art found");
+    }
+
+    if (!meta.cover_width.has_value() || !meta.cover_height.has_value() ||
+        !ImageService::is_valid_dimensions(*meta.cover_width, *meta.cover_height)) {
+        return tl::unexpected("Embedded cover art has invalid or oversized dimensions");
     }
 
     const int clamped_dim = std::clamp(max_dimension, 32, 512);

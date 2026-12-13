@@ -1131,6 +1131,47 @@ bool test_content_control_char_validation(const std::filesystem::path &root) {
     return true;
 }
 
+bool test_read_cas_content_invalid_hash(const std::filesystem::path &root) {
+    const auto dir = root / "invalid_cas_hash";
+    std::filesystem::create_directories(dir);
+    SqliteDatabaseContext db((dir / "lyra.db").string());
+    SqliteAssetRepository asset_repo(db);
+    SqliteTextRepository text_repo(db);
+    TextService service(db, asset_repo, text_repo, dir.string());
+
+    int idx = 0;
+    for (const std::string &bad_hash : {
+             std::string(64, 'A'),
+             std::string("../../etc/passwd"),
+             std::string("not-a-valid-hash"),
+         }) {
+        Asset asset;
+        asset.file_hash = bad_hash;
+        asset.mime_type = "text/plain";
+        asset.asset_type = "text";
+        asset.file_size = 10;
+        if (!check(asset_repo.insert(asset).has_value(), "failed to insert test asset with bad hash")) {
+            return false;
+        }
+
+        Text txt;
+        txt.text_hash = std::string(63, 'a') + std::to_string(++idx);
+        txt.file_hash = bad_hash;
+        txt.format = "txt";
+        txt.language = "en";
+        if (!check(text_repo.insert(txt).has_value(), "failed to insert test text with bad file_hash")) {
+            return false;
+        }
+
+        auto res = service.get_text_by_hash(txt.text_hash);
+        if (!check(!res.has_value() && res.error().type == ErrorType::InvalidValue,
+                   "get_text_by_hash must return InvalidValue for invalid CAS file_hash: " + bad_hash)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -1143,6 +1184,7 @@ int main() {
     ok &= test_normalization_utf8_and_three_layer_dedup(root.path);
     ok &= test_crit1_self_heal_and_concurrent_cas(root.path);
     ok &= test_detect_format_and_embedded_lyrics(root.path);
+    ok &= test_read_cas_content_invalid_hash(root.path);
 
     if (!ok) {
         return 1;

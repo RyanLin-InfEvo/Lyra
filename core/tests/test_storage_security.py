@@ -111,6 +111,98 @@ class TestStorageSecurity(BaseLyraTestCase):
                 ]
             )
 
+    def _create_dummy_wav(self, path: str, duration_sec: float = 0.5) -> str:
+        sample_rate = 44100
+        channels = 2
+        num_samples = int(duration_sec * sample_rate * channels)
+        data_size = num_samples * 2
+        chunk_size = 36 + data_size
+        with open(path, "wb") as f:
+            f.write(b"RIFF")
+            f.write(struct.pack("<I", chunk_size))
+            f.write(b"WAVE")
+            f.write(b"fmt ")
+            f.write(struct.pack("<IHHIIHH", 16, 1, channels, sample_rate, sample_rate * channels * 2, channels * 2, 16))
+            f.write(b"data")
+            f.write(struct.pack("<I", data_size))
+            f.write(b"\x00" * data_size)
+        return path
+
+    def test_audio_play_uppercase_file_hash_returns_invalid_value(self):
+        """[Finding 1a] audio.play with uppercase 64-hex file_hash must return 400 InvalidValue (not InvalidCommandFormat)."""
+        upper_hash = "A" * 64
+        self.execute_raw_sqls(
+            [
+                (
+                    "INSERT INTO Asset (file_hash, mime_type, asset_type, file_size) VALUES (?, 'audio/wav', 'audio', 1024)",
+                    (upper_hash,),
+                ),
+            ]
+        )
+        try:
+            res = self.dispatch("audio.play", {"file_hash": upper_hash})
+            self.assertEqual(res.get("code"), 400, f"Expected 400, got: {res}")
+            self.assertEqual(
+                res.get("error", {}).get("type"),
+                "InvalidValue",
+                f"Expected InvalidValue (NOT InvalidCommandFormat), got: {res}",
+            )
+        finally:
+            self.execute_raw_sqls([("DELETE FROM Asset WHERE file_hash = ?", (upper_hash,))])
+
+    def test_audio_play_pcm_hash_skips_invalid_asset_hash_candidate(self):
+        """[Finding 1b] audio.play by pcm_hash with a higher-score invalid/uppercase asset hash skips it and plays the valid on-disk asset."""
+        wav_path = self._create_dummy_wav(os.path.join(self.test_db_dir, "fallback_valid.wav"))
+        ingest_res = self.dispatch("IngestAsset", {"source_path": wav_path, "source_type": "local_import"})
+        self.assertResponseCode(ingest_res, 200)
+        valid_file_hash = ingest_res["data"]["asset"]["file_hash"]
+        pcm_hash = ingest_res["data"]["audio"]["pcm_hash"]
+
+        bad_upper_hash = "B" * 64
+        self.execute_raw_sqls(
+            [
+                (
+                    "INSERT INTO Asset (file_hash, mime_type, asset_type, file_size) VALUES (?, 'audio/flac', 'audio', 999999999)",
+                    (bad_upper_hash,),
+                ),
+                (
+                    "INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES (?, ?)",
+                    (pcm_hash, bad_upper_hash),
+                ),
+            ]
+        )
+        try:
+            play_res = self.dispatch("audio.play", {"pcm_hash": pcm_hash})
+            self.assertResponseCode(play_res, 200)
+            self.assertEqual(play_res["data"]["state"], "PLAYING")
+            self.assertIn(valid_file_hash, play_res["data"]["file_path"])
+            self.dispatch("audio.stop", {})
+        finally:
+            self.execute_raw_sqls(
+                [
+                    ("DELETE FROM Audio_Asset WHERE file_hash = ?", (bad_upper_hash,)),
+                    ("DELETE FROM Asset WHERE file_hash = ?", (bad_upper_hash,)),
+                ]
+            )
+
+    def test_ingest_audio_with_non_alnum_and_long_extensions(self):
+        """[Finding 2] Ingesting audio files with non-alphanumeric or >15-char extensions must succeed on both fresh and dedup re-ingest."""
+        for fname in ("track.hi-res", "track.flac_backup", "track.superlongextension12345"):
+            src = self._create_dummy_wav(os.path.join(self.test_db_dir, fname))
+            res1 = self.dispatch("IngestAsset", {"source_path": src, "source_type": "local_import"})
+            self.assertIn(
+                res1.get("code"),
+                (200, 201),
+                f"Fresh IngestAsset failed for {fname}: {res1}",
+            )
+            # Dedup re-ingest of the same file with invalid extension must also succeed cleanly
+            res2 = self.dispatch("IngestAsset", {"source_path": src, "source_type": "local_import"})
+            self.assertIn(
+                res2.get("code"),
+                (200, 201),
+                f"Dedup re-ingest IngestAsset failed for {fname}: {res2}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

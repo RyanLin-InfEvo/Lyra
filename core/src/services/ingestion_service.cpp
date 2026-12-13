@@ -30,6 +30,7 @@
 #include "../models/track.h"
 #include "../services/configuration_service.h"
 #include "../services/database_context.h"
+#include "../services/image_service.h"
 #include "../services/repositories/i_album_repository.h"
 #include "../services/repositories/i_artist_repository.h"
 #include "../services/repositories/i_asset_repository.h"
@@ -48,11 +49,6 @@
 namespace lyra {
 
 namespace {
-
-struct ImageFormatInfo {
-    std::string mime_type;
-    std::string extension;
-};
 
 /**
  * Detects the image format (MIME type and file extension) of raw binary image data
@@ -542,6 +538,24 @@ std::string resolve_audio_mime_type(const std::string &ext, const utils::MediaMe
     return resolve_audio_extension_info(ext).mime_type;
 }
 
+std::string derive_canonical_audio_extension(const std::string &mime_type) {
+    if (mime_type == "audio/flac") return ".flac";
+    if (mime_type == "audio/wav" || mime_type == "audio/x-wav") return ".wav";
+    if (mime_type == "audio/mpeg") return ".mp3";
+    if (mime_type == "audio/mp4") return ".m4a";
+    if (mime_type == "audio/aac") return ".aac";
+    if (mime_type == "audio/alac") return ".alac";
+    if (mime_type == "audio/ogg") return ".ogg";
+    if (mime_type == "audio/opus") return ".opus";
+    if (mime_type == "audio/webm" || mime_type.rfind("audio/webm;", 0) == 0) return ".webm";
+    if (mime_type == "audio/x-aiff") return ".aiff";
+    if (mime_type == "audio/x-wavpack") return ".wv";
+    if (mime_type == "audio/x-ape") return ".ape";
+    if (mime_type == "audio/x-dsf") return ".dsf";
+    if (mime_type == "audio/x-dff") return ".dff";
+    return "";
+}
+
 } // namespace
 
 struct IngestionService::StagedCoverArt {
@@ -736,6 +750,13 @@ std::optional<IngestionService::StagedCoverArt> IngestionService::stage_cover_ar
         return std::nullopt;
     }
 
+    if (meta.cover_width.has_value() && meta.cover_height.has_value() &&
+        !ImageService::is_valid_dimensions(*meta.cover_width, *meta.cover_height)) {
+        std::cerr << "[WARN] Skipping embedded cover art with invalid or oversized probed dimensions ("
+                  << *meta.cover_width << "x" << *meta.cover_height << ")\n";
+        return std::nullopt;
+    }
+
     // Extract raw binary image data from the staged/CAS audio file, falling back to source path.
     auto cover_bytes_res = utils::AudioHelper::extract_cover_art(audio_path.string(), meta);
     if (!cover_bytes_res.has_value() && audio_path.string() != fallback_source_path) {
@@ -776,14 +797,28 @@ std::optional<IngestionService::StagedCoverArt> IngestionService::stage_cover_ar
         return std::nullopt;
     }
 
+    // Enforce anti-decompression-bomb & 0x0 dimension guard on extracted cover art
+    auto [parsed_w, parsed_h] = ImageService::parse_dimensions(img_temp_path, img_mime);
+    int final_w = parsed_w;
+    int final_h = parsed_h;
+    if (final_w <= 0 || final_h <= 0) {
+        final_w = meta.cover_width.value_or(0);
+        final_h = meta.cover_height.value_or(0);
+    }
+    if (!ImageService::is_valid_dimensions(final_w, final_h)) {
+        std::cerr << "[WARN] Skipping embedded cover art with invalid or oversized dimensions ("
+                  << final_w << "x" << final_h << ")\n";
+        return std::nullopt;
+    }
+
     StagedCoverArt staged;
     staged.image_hash = img_hash;
     staged.mime_type = img_mime;
     staged.temp_path = img_temp_path;
     staged.target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, img_hash, img_ext);
     staged.file_size = static_cast<int64_t>(img_bytes.size());
-    staged.width = meta.cover_width.value_or(0);
-    staged.height = meta.cover_height.value_or(0);
+    staged.width = final_w;
+    staged.height = final_h;
     staged.cleanup = std::move(img_cleanup);
     return staged;
 }
@@ -865,31 +900,17 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
     const std::string &note,
     bool extract_cover_art,
     const utils::MediaMetadata *pre_extracted_meta) {
-    const std::string ext = std::filesystem::path(source_path).extension().string();
-    const std::filesystem::path temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, ext);
-
-    auto cleanup = std::make_unique<utils::TempCleanup>(temp_path);
-
-    if (auto copy_res = utils::StorageHelper::copy_to_temp(source_path, temp_path);
-        !copy_res.has_value()) {
-        return tl::unexpected(copy_res.error());
-    }
-
-    // Calculate sha256 hash of the file (outside SQLite write lock)
-    std::string file_hash = utils::Sha256::hash_file(temp_path.string());
-    if (file_hash.empty()) {
-        return tl::unexpected("Failed to calculate SHA-256 hash of file");
-    }
-
-    StagedAudioIngest staged;
-    staged.source_path = source_path;
-    staged.source_type = source_type;
-    staged.note = note;
-
-    // Read-only CAS dedup probe (outside SQLite write lock)
-    if (auto existing_asset_res = m_asset_repo.get(file_hash);
-        existing_asset_res.has_value()) {
-        auto pcm_hashes_res = m_asset_repo.get_audio_by_asset(file_hash);
+    const std::string raw_ext = std::filesystem::path(source_path).extension().string();
+    const bool raw_ext_valid = utils::StorageHelper::is_valid_extension(raw_ext);
+    const std::string safe_temp_ext = raw_ext_valid ? raw_ext : "";
+    auto try_build_dedup_staged =
+        [&](const std::string &candidate_hash)
+        -> tl::expected<std::optional<StagedAudioIngest>, std::string> {
+        auto existing_asset_res = m_asset_repo.get(candidate_hash);
+        if (!existing_asset_res.has_value()) {
+            return std::optional<StagedAudioIngest>{std::nullopt};
+        }
+        auto pcm_hashes_res = m_asset_repo.get_audio_by_asset(candidate_hash);
         if (!pcm_hashes_res.has_value()) {
             return tl::unexpected("Failed to query audio relations: " + pcm_hashes_res.error());
         }
@@ -901,19 +922,27 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
             return tl::unexpected("Failed to retrieve audio metadata for existing asset: " + audio_res.error());
         }
 
-        staged.already_existed = true;
-        staged.asset = existing_asset_res.value();
-        staged.audio = audio_res.value();
+        StagedAudioIngest dedup;
+        dedup.source_path = source_path;
+        dedup.source_type = source_type;
+        dedup.note = note;
+        dedup.already_existed = true;
+        dedup.asset = existing_asset_res.value();
+        dedup.audio = audio_res.value();
 
         // Resolve the audio file path: prefer an existing CAS entry (by hash prefix,
         // then exact extension), falling back to source_path if not stored in CAS.
         std::filesystem::path resolved_audio_path;
-        auto cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, file_hash);
-        if (auto found_res = utils::StorageHelper::find_file_by_prefix(cas_dir, file_hash);
+        auto cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, candidate_hash);
+        if (auto found_res = utils::StorageHelper::find_file_by_prefix(cas_dir, candidate_hash);
             found_res.has_value()) {
             resolved_audio_path = found_res.value();
         } else {
-            auto candidate = utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, ext);
+            std::string dedup_ext = raw_ext_valid ? raw_ext : derive_canonical_audio_extension(existing_asset_res->mime_type);
+            if (!utils::StorageHelper::is_valid_extension(dedup_ext)) {
+                dedup_ext.clear();
+            }
+            auto candidate = utils::StorageHelper::resolve_cas_path(m_storage_root, candidate_hash, dedup_ext);
             std::error_code ec;
             if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
                 resolved_audio_path = std::move(candidate);
@@ -921,7 +950,7 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
                 resolved_audio_path = source_path;
             }
         }
-        staged.resolved_audio_path = resolved_audio_path;
+        dedup.resolved_audio_path = resolved_audio_path;
 
         if (extract_cover_art && m_image_repo) {
             std::optional<utils::MediaMetadata> on_demand_meta;
@@ -937,14 +966,62 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
                 }
             }
             if (cover_meta != nullptr && cover_meta->has_cover_art) {
-                staged.cover_art = stage_cover_art(resolved_audio_path, source_path, *cover_meta);
+                dedup.cover_art = stage_cover_art(resolved_audio_path, source_path, *cover_meta);
             }
         }
+        return std::optional<StagedAudioIngest>{std::move(dedup)};
+    };
 
-        // Temp copy is no longer needed for an already-ingested CAS asset.
-        cleanup->force_cleanup();
-        return staged;
+    // Fast path: hash source_path before allocating a temp copy so re-ingesting
+    // an existing CAS asset avoids copying its bytes. New files still copy to
+    // temp and re-hash temp_path below to preserve anti-TOCTOU safety.
+    {
+        std::error_code pre_ec;
+        if (std::filesystem::is_regular_file(source_path, pre_ec) && !pre_ec) {
+            const std::string source_hash = utils::Sha256::hash_file(source_path);
+            if (!source_hash.empty()) {
+                auto dedup_res = try_build_dedup_staged(source_hash);
+                if (!dedup_res.has_value()) {
+                    return tl::unexpected(dedup_res.error());
+                }
+                if (dedup_res->has_value()) {
+                    return std::move(**dedup_res);
+                }
+            }
+        }
     }
+
+    const std::filesystem::path temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, safe_temp_ext);
+
+    auto cleanup = std::make_unique<utils::TempCleanup>(temp_path);
+
+    if (auto copy_res = utils::StorageHelper::copy_to_temp(source_path, temp_path);
+        !copy_res.has_value()) {
+        return tl::unexpected(copy_res.error());
+    }
+
+    // Re-hash the isolated temp copy (outside SQLite write lock) to guard against TOCTOU mutation.
+    std::string file_hash = utils::Sha256::hash_file(temp_path.string());
+    if (file_hash.empty()) {
+        return tl::unexpected("Failed to calculate SHA-256 hash of file");
+    }
+
+    // Re-probe CAS dedup in case source_path changed into or raced with an existing asset during copy.
+    {
+        auto dedup_res = try_build_dedup_staged(file_hash);
+        if (!dedup_res.has_value()) {
+            return tl::unexpected(dedup_res.error());
+        }
+        if (dedup_res->has_value()) {
+            cleanup->force_cleanup();
+            return std::move(**dedup_res);
+        }
+    }
+
+    StagedAudioIngest staged;
+    staged.source_path = source_path;
+    staged.source_type = source_type;
+    staged.note = note;
 
     // Calculate PCM hash via ffmpeg (outside SQLite write lock)
     auto pcm_hash_res = utils::AudioHelper::calculate_pcm_hash(temp_path.string());
@@ -971,7 +1048,14 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
         return tl::unexpected("Invalid audio metadata: duration, channels, and sample rate must be finite and greater than zero.");
     }
 
-    std::filesystem::path target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, ext);
+    // Determine MIME type using real ffprobe codec_name (falling back to extension)
+    const std::string mime_type = resolve_audio_mime_type(raw_ext, extracted_meta);
+
+    std::string cas_ext = raw_ext_valid ? raw_ext : derive_canonical_audio_extension(mime_type);
+    if (!utils::StorageHelper::is_valid_extension(cas_ext)) {
+        cas_ext.clear();
+    }
+    std::filesystem::path target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, cas_ext);
 
     // Get file size from temp path before moving
     auto size_res = utils::StorageHelper::get_file_size(temp_path);
@@ -982,9 +1066,6 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
     if (file_size > static_cast<uintmax_t>(std::numeric_limits<int64_t>::max())) {
         return tl::unexpected("File size exceeds maximum 64-bit signed integer range");
     }
-
-    // Determine MIME type using real ffprobe codec_name (falling back to extension)
-    const std::string mime_type = resolve_audio_mime_type(ext, extracted_meta);
 
     Asset asset;
     asset.file_hash = file_hash;

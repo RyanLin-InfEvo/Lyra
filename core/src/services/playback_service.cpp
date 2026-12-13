@@ -483,11 +483,8 @@ tl::expected<ResolvedPlayback, PlaybackError> PlaybackService::resolve_asset(
         return tl::unexpected(PlaybackError{PlaybackErrorCode::InvalidParameter, "file_hash cannot be empty"});
     }
 
-    // Defensive validation: Ensure hash is exactly 64 hexadecimal characters to prevent path traversal
-    bool is_valid_hash = (file_hash.length() == 64) && std::all_of(file_hash.begin(), file_hash.end(), [](unsigned char c) {
-                             return std::isxdigit(c);
-                         });
-    if (!is_valid_hash) {
+    // Defensive validation: Ensure hash is exactly 64 lowercase hexadecimal characters to prevent path traversal
+    if (!utils::StorageHelper::is_valid_sha256_hex(file_hash)) {
         return tl::unexpected(PlaybackError{PlaybackErrorCode::InvalidParameter, "Invalid file hash format: " + file_hash});
     }
 
@@ -562,6 +559,10 @@ tl::expected<ResolvedPlayback, PlaybackError> PlaybackService::resolve_audio(
     // present on disk. Gracefully falls back to secondary candidates if a primary file is missing.
     for (const auto &candidate : candidates) {
         const auto &asset = candidate.asset;
+        if (!utils::StorageHelper::is_valid_sha256_hex(asset.file_hash)) {
+            std::cerr << "[WARN] Skipping candidate asset with invalid SHA-256 hash: " << asset.file_hash << std::endl;
+            continue;
+        }
         const std::filesystem::path target_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root.string(), asset.file_hash);
         if (!std::filesystem::exists(target_dir)) {
             std::cerr << "[WARN] CAS physical file missing for asset: " << asset.file_hash << std::endl;

@@ -90,32 +90,44 @@ tl::expected<CoverResolutionResult, Error> CoverArtService::resolve_image(
     }
 
     std::string path;
-    if (!ext.empty()) {
-        if (auto cas_path = utils::StorageHelper::resolve_cas_path(m_storage_root, img.file_hash, ext);
-            std::filesystem::exists(cas_path)) {
-            path = cas_path.string();
+    if (utils::StorageHelper::is_valid_sha256_hex(img.file_hash)) {
+        if (!ext.empty() && utils::StorageHelper::is_valid_extension(ext)) {
+            std::error_code ec;
+            if (auto cas_path = utils::StorageHelper::resolve_cas_path(m_storage_root, img.file_hash, ext);
+                std::filesystem::exists(cas_path, ec) && !ec) {
+                path = cas_path.string();
+            }
         }
-    }
 
-    if (path.empty()) {
-        if (auto cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, img.file_hash);
-            std::filesystem::exists(cas_dir)) {
-            if (auto find_res = utils::StorageHelper::find_file_by_prefix(cas_dir, img.file_hash);
-                find_res.has_value() && std::filesystem::exists(find_res.value())) {
-                path = find_res.value();
+        if (path.empty()) {
+            std::error_code dir_ec;
+            if (auto cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, img.file_hash);
+                std::filesystem::exists(cas_dir, dir_ec) && !dir_ec) {
+                if (auto find_res = utils::StorageHelper::find_file_by_prefix(cas_dir, img.file_hash);
+                    find_res.has_value()) {
+                    std::error_code found_ec;
+                    if (std::filesystem::exists(find_res.value(), found_ec) && !found_ec) {
+                        path = find_res.value();
+                    }
+                }
+            }
+        }
+
+        if (path.empty()) {
+            const std::string fallback_ext = ext.empty() ? ".jpg" : ext;
+            if (utils::StorageHelper::is_valid_extension(fallback_ext)) {
+                path = utils::StorageHelper::resolve_cas_path(m_storage_root, img.file_hash, fallback_ext).string();
             }
         }
     }
 
-    if (path.empty()) {
-        path = utils::StorageHelper::resolve_cas_path(m_storage_root, img.file_hash, ext.empty() ? ".jpg" : ext).string();
-    }
-
-    if (file_size == 0 && std::filesystem::exists(path)) {
+    if (file_size == 0 && !path.empty()) {
         std::error_code ec;
-        auto fs = std::filesystem::file_size(path, ec);
-        if (!ec) {
-            file_size = fs;
+        if (std::filesystem::exists(path, ec) && !ec) {
+            auto fs = std::filesystem::file_size(path, ec);
+            if (!ec) {
+                file_size = fs;
+            }
         }
     }
 

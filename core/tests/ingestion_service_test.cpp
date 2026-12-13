@@ -24,6 +24,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 using namespace lyra;
 
@@ -702,6 +705,73 @@ bool test_import_rollback_and_null_image_repo_cas_cleanup(const std::string &tem
     return true;
 }
 
+bool test_dedup_skips_temp_copy_while_new_ingest_requires_temp(const std::string &temp_dir) {
+    std::cout << "Running test_dedup_skips_temp_copy_while_new_ingest_requires_temp..." << std::endl;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::path(temp_dir) / "lyra_dedup_prehash_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+
+    const std::string db_path = (root / "test.db").string();
+    SqliteDatabaseContext ctx(db_path);
+    SqliteAlbumRepository album_repo(ctx);
+    SqliteArtistRepository artist_repo(ctx);
+    SqliteAssetRepository asset_repo(ctx);
+    SqliteAudioRepository audio_repo(ctx);
+    SqliteTrackRepository track_repo(ctx);
+    SqliteImageRepository image_repo(ctx);
+    SqliteSourceDataRepository source_data_repo(ctx);
+    IngestionService service(ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+
+    const fs::path wav1 = root / "orig.wav";
+    const fs::path wav1_dup = root / "dup_copy.wav";
+    const fs::path wav2 = root / "distinct.wav";
+    write_dummy_wav(wav1.string(), 0.5, 44100, 2);
+    fs::copy_file(wav1, wav1_dup, fs::copy_options::overwrite_existing);
+    write_dummy_wav(wav2.string(), 0.75, 44100, 2);
+
+    auto first = service.ingest_asset(wav1.string(), "local", "first");
+    assert(first.has_value());
+    assert(!first->asset.file_hash.empty());
+
+#ifndef _WIN32
+    if (::geteuid() != 0) {
+        const fs::path tmp_dir = root / "tmp";
+        fs::create_directories(tmp_dir);
+        fs::permissions(tmp_dir, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+        struct RestorePerms {
+            fs::path dir;
+            ~RestorePerms() {
+                std::error_code restore_ec;
+                fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, restore_ec);
+            }
+        } guard{tmp_dir};
+
+        // Re-ingesting byte-identical files hits CAS pre-hash dedup without writing to tmp/.
+        auto dup_same = service.ingest_asset(wav1.string(), "local", "dup1");
+        assert(dup_same.has_value());
+        assert(dup_same->asset.file_hash == first->asset.file_hash);
+
+        auto dup_other = service.ingest_asset(wav1_dup.string(), "local", "dup2");
+        assert(dup_other.has_value());
+        assert(dup_other->asset.file_hash == first->asset.file_hash);
+
+        // New file must still copy to tmp/ first to preserve anti-TOCTOU protection.
+        auto new_blocked = service.ingest_asset(wav2.string(), "local", "new_blocked");
+        assert(!new_blocked.has_value());
+    }
+#endif
+
+    // Once tmp/ is writable again, the distinct file ingests normally.
+    auto second = service.ingest_asset(wav2.string(), "local", "second");
+    assert(second.has_value());
+    assert(second->asset.file_hash != first->asset.file_hash);
+
+    fs::remove_all(root, ec);
+    return true;
+}
+
 int main(int argc, char *argv[]) {
     std::string temp_dir = ".";
     if (argc > 1) {
@@ -716,6 +786,7 @@ int main(int argc, char *argv[]) {
         if (!test_configuration_service_path_normalization()) success = false;
         if (!test_probe_track_metadata_readonly_and_cas_flag(temp_dir)) success = false;
         if (!test_import_rollback_and_null_image_repo_cas_cleanup(temp_dir)) success = false;
+        if (!test_dedup_skips_temp_copy_while_new_ingest_requires_temp(temp_dir)) success = false;
     } catch (const std::exception &e) {
         std::cerr << "Exception in IngestionService tests: " << e.what() << std::endl;
         success = false;
