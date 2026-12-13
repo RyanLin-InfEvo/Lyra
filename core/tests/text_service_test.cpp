@@ -168,6 +168,12 @@ bool test_schema_indexes_and_constraints(const std::filesystem::path &root) {
     track.id = UuidGenerator::generate_v4();
     track.pcm_hash = "4444444444444444444444444444444444444444444444444444444444444444";
     track.title = "Test Track";
+    {
+        SQLite::Statement ins_audio(db, "INSERT OR IGNORE INTO Audio (pcm_hash) VALUES (?)");
+        ins_audio.bind(1, track.pcm_hash);
+        ins_audio.exec();
+        ins_audio.reset();
+    }
     if (!check(track_repo.insert(track).has_value(), "track insert failed")) return false;
 
     // Invalid role must fail CHECK constraint
@@ -196,6 +202,12 @@ bool test_schema_indexes_and_constraints(const std::filesystem::path &root) {
     track2.id = UuidGenerator::generate_v4();
     track2.pcm_hash = "5555555555555555555555555555555555555555555555555555555555555555";
     track2.title = "Test Track 2";
+    {
+        SQLite::Statement ins_audio(db, "INSERT OR IGNORE INTO Audio (pcm_hash) VALUES (?)");
+        ins_audio.bind(1, track2.pcm_hash);
+        ins_audio.exec();
+        ins_audio.reset();
+    }
     if (!check(track_repo.insert(track2).has_value(), "track2 insert failed")) return false;
     if (!check(text_repo.link_entity(track2.id, good_txt.text_hash, "lyrics").has_value(), "link2 failed"))
         return false;
@@ -234,6 +246,12 @@ bool test_normalization_utf8_and_three_layer_dedup(const std::filesystem::path &
     track.id = UuidGenerator::generate_v4();
     track.pcm_hash = "6666666666666666666666666666666666666666666666666666666666666666";
     track.title = "UTF-8 Track";
+    {
+        SQLite::Statement ins_audio(ctx.get_db(), "INSERT OR IGNORE INTO Audio (pcm_hash) VALUES (?)");
+        ins_audio.bind(1, track.pcm_hash);
+        ins_audio.exec();
+        ins_audio.reset();
+    }
     if (!check(track_repo.insert(track).has_value(), "track insert failed")) return false;
 
     const std::string crlf_lyrics = "[00:01.00]繁體中文歌詞 🎵\r\n[00:05.50]第二行\r[00:10.00]日本語テキスト";
@@ -358,6 +376,12 @@ bool test_normalization_utf8_and_three_layer_dedup(const std::filesystem::path &
     track_untagged.id = UuidGenerator::generate_v4();
     track_untagged.pcm_hash = "7777777777777777777777777777777777777777777777777777777777777777";
     track_untagged.title = "Untagged Filter Track";
+    {
+        SQLite::Statement ins_audio(ctx.get_db(), "INSERT OR IGNORE INTO Audio (pcm_hash) VALUES (?)");
+        ins_audio.bind(1, track_untagged.pcm_hash);
+        ins_audio.exec();
+        ins_audio.reset();
+    }
     if (!check(track_repo.insert(track_untagged).has_value(), "track_untagged insert failed")) return false;
     auto u_none = service.save_text(SaveTextRequest{track_untagged.id, "lyrics", "Untagged lyric", std::nullopt, "txt", std::nullopt});
     auto u_en = service.save_text(SaveTextRequest{track_untagged.id, "lyrics", "English lyric", std::nullopt, "txt", "en"});
@@ -393,6 +417,7 @@ bool test_normalization_utf8_and_three_layer_dedup(const std::filesystem::path &
             utils::StorageHelper::resolve_cas_dir(storage_root, u_none->text.file_hash),
             u_none->text.file_hash);
         if (!check(disk_file.has_value(), "expected CAS file on disk for corruption test")) return false;
+        std::filesystem::permissions(*disk_file, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
         {
             std::ofstream corrupt_out(*disk_file, std::ios::binary | std::ios::trunc);
             corrupt_out.write("\xFF\xFE\x80", 3);
@@ -422,6 +447,12 @@ bool test_crit1_self_heal_and_concurrent_cas(const std::filesystem::path &root) 
     heal_track.id = UuidGenerator::generate_v4();
     heal_track.pcm_hash = "8888888888888888888888888888888888888888888888888888888888888888";
     heal_track.title = "Self Heal Track";
+    {
+        SQLite::Statement ins_audio(ctx.get_db(), "INSERT OR IGNORE INTO Audio (pcm_hash) VALUES (?)");
+        ins_audio.bind(1, heal_track.pcm_hash);
+        ins_audio.exec();
+        ins_audio.reset();
+    }
     if (!check(track_repo.insert(heal_track).has_value(), "heal_track insert failed")) return false;
 
     const std::string heal_content = "Self heal lyrics content";
@@ -450,6 +481,12 @@ bool test_crit1_self_heal_and_concurrent_cas(const std::filesystem::path &root) 
         t.id = UuidGenerator::generate_v4();
         t.pcm_hash = "999999999999999999999999999999999999999999999999999999999999999" + std::to_string(i);
         t.title = "Concurrent Track " + std::to_string(i);
+        {
+            SQLite::Statement ins_audio(ctx.get_db(), "INSERT OR IGNORE INTO Audio (pcm_hash) VALUES (?)");
+            ins_audio.bind(1, t.pcm_hash);
+            ins_audio.exec();
+            ins_audio.reset();
+        }
         if (!check(track_repo.insert(t).has_value(), "concurrent track insert failed")) return false;
         tracks.push_back(t);
     }
@@ -915,6 +952,12 @@ bool test_content_control_char_validation(const std::filesystem::path &root) {
     track.id = UuidGenerator::generate_v4();
     track.pcm_hash = "7777777777777777777777777777777777777777777777777777777777777777";
     track.title = "Control Char Validation Track";
+    {
+        SQLite::Statement ins_audio(ctx.get_db(), "INSERT OR IGNORE INTO Audio (pcm_hash) VALUES (?)");
+        ins_audio.bind(1, track.pcm_hash);
+        ins_audio.exec();
+        ins_audio.reset();
+    }
     if (!check(track_repo.insert(track).has_value(), "track insert failed")) return false;
 
     // Valid content: tabs, CRLF/CR/LF, leading UTF-8 BOM, U+00A0, ZWJ emoji

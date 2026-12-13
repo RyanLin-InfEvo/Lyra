@@ -9,8 +9,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 using namespace lyra::utils;
 
@@ -19,7 +23,7 @@ bool test_cas_resolving(const std::string &temp_dir) {
 
     std::string hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     auto cas_dir = StorageHelper::resolve_cas_dir(temp_dir, hash);
-    auto expected_dir = std::filesystem::path(temp_dir) / "objects" / "01" / "23";
+    auto expected_dir = (std::filesystem::path(temp_dir) / "objects" / "01" / "23").lexically_normal();
     if (cas_dir != expected_dir) {
         std::cerr << "CAS dir mismatch. Expected: " << expected_dir << ", Got: " << cas_dir << std::endl;
         return false;
@@ -29,6 +33,98 @@ bool test_cas_resolving(const std::string &temp_dir) {
     auto expected_path = expected_dir / (hash + ".wav");
     if (cas_path != expected_path) {
         std::cerr << "CAS path mismatch. Expected: " << expected_path << ", Got: " << cas_path << std::endl;
+        return false;
+    }
+
+    // [C7] Strict SHA-256 hex & extension validation
+    if (!StorageHelper::is_valid_sha256_hex(hash)) {
+        std::cerr << "Valid lowercase SHA-256 hash was rejected" << std::endl;
+        return false;
+    }
+    const std::vector<std::string> invalid_hashes = {
+        "",
+        "short",
+        "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef", // uppercase
+        "../../etc/passwd",
+        "../../../../../../../../../../../../../../../../../../etc/passwd", // 64 chars with traversal
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde/", // slash
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg", // non-hex
+        hash + "0",                                                         // 65 chars
+    };
+    for (const auto &bad : invalid_hashes) {
+        if (StorageHelper::is_valid_sha256_hex(bad)) {
+            std::cerr << "Invalid hash accepted: " << bad << std::endl;
+            return false;
+        }
+        bool threw = false;
+        try {
+            (void)StorageHelper::resolve_cas_dir(temp_dir, bad);
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
+        if (!threw) {
+            std::cerr << "resolve_cas_dir did not throw on invalid hash: " << bad << std::endl;
+            return false;
+        }
+        threw = false;
+        try {
+            (void)StorageHelper::resolve_cas_path(temp_dir, bad, ".wav");
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
+        if (!threw) {
+            std::cerr << "resolve_cas_path did not throw on invalid hash: " << bad << std::endl;
+            return false;
+        }
+    }
+
+    // Valid extensions
+    if (!StorageHelper::is_valid_extension("") ||
+        !StorageHelper::is_valid_extension(".wav") ||
+        !StorageHelper::is_valid_extension(".FLAC") ||
+        !StorageHelper::is_valid_extension(".a12345678901234")) {
+        std::cerr << "Valid extension rejected" << std::endl;
+        return false;
+    }
+
+    // Invalid extensions
+    const std::vector<std::string> invalid_exts = {
+        ".",
+        "wav",
+        "..",
+        "./wav",
+        ".wav/../../etc/passwd",
+        ".wav..bak",
+        ".a123456789012345", // 16 alphanumerics > 15 max
+        ".wav-1",
+        ".wav_1",
+    };
+    for (const auto &bad_ext : invalid_exts) {
+        if (StorageHelper::is_valid_extension(bad_ext)) {
+            std::cerr << "Invalid extension accepted: " << bad_ext << std::endl;
+            return false;
+        }
+        bool threw = false;
+        try {
+            (void)StorageHelper::resolve_cas_path(temp_dir, hash, bad_ext);
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
+        if (!threw) {
+            std::cerr << "resolve_cas_path did not throw on invalid extension: " << bad_ext << std::endl;
+            return false;
+        }
+    }
+
+    // Empty storage_root must also be rejected
+    bool empty_root_threw = false;
+    try {
+        (void)StorageHelper::resolve_cas_dir("", hash);
+    } catch (const std::invalid_argument &) {
+        empty_root_threw = true;
+    }
+    if (!empty_root_threw) {
+        std::cerr << "resolve_cas_dir did not throw on empty storage_root" << std::endl;
         return false;
     }
 
@@ -135,6 +231,45 @@ bool test_move_to_cas_and_dismiss(const std::string &temp_dir) {
     if (std::filesystem::exists(temp_path)) {
         std::cerr << "Temp file still exists after move" << std::endl;
         return false;
+    }
+
+#ifndef _WIN32
+    // [H6] Verify published CAS object is sealed read-only (0444)
+    {
+        struct stat st{};
+        if (::stat(cas_path.c_str(), &st) != 0) {
+            std::cerr << "stat failed on published CAS file" << std::endl;
+            return false;
+        }
+        if ((st.st_mode & 0777) != 0444) {
+            std::cerr << "Expected CAS file mode 0444, got octal: " << std::oct << (st.st_mode & 0777) << std::dec << std::endl;
+            return false;
+        }
+    }
+#endif
+
+    // [H6] Verify move_to_cas treats existing CAS blob as idempotent dedup (never overwrites)
+    {
+        auto temp_dup = StorageHelper::generate_temp_path(temp_dir, ".wav");
+        {
+            std::ofstream f(temp_dup, std::ios::binary);
+            f << "malicious overwrite attempt";
+        }
+        auto dup_move = StorageHelper::move_to_cas(temp_dup, cas_path);
+        if (!dup_move.has_value()) {
+            std::cerr << "Idempotent move_to_cas failed: " << dup_move.error() << std::endl;
+            return false;
+        }
+        if (std::filesystem::exists(temp_dup)) {
+            std::cerr << "Duplicate temp file was not removed by move_to_cas" << std::endl;
+            return false;
+        }
+        std::ifstream verify(cas_path, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(verify)), std::istreambuf_iterator<char>());
+        if (content != "some more dummy content") {
+            std::cerr << "move_to_cas overwrote existing CAS file! Got: " << content << std::endl;
+            return false;
+        }
     }
 
     // Test directory scanning
@@ -249,6 +384,7 @@ int main(int argc, char *argv[]) {
         return 2;
     }
     std::string temp_dir = argv[1];
+    std::filesystem::create_directories(temp_dir);
 
     if (!test_cas_resolving(temp_dir))
         return 1;

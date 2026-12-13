@@ -224,6 +224,46 @@ bool test_ingest_set_unlink_list_and_tiles(const std::filesystem::path &temp_dir
     assert(!bad_res.has_value());
     assert(bad_res.error().type == ErrorType::InvalidValue);
 
+    // [H4] Decompression bomb & 0x0 guard checks
+    assert(!ImageService::is_valid_dimensions(0, 0));
+    assert(!ImageService::is_valid_dimensions(0, 100));
+    assert(!ImageService::is_valid_dimensions(100, 0));
+    assert(!ImageService::is_valid_dimensions(-10, 100));
+    assert(!ImageService::is_valid_dimensions(16385, 1));
+    assert(!ImageService::is_valid_dimensions(1, 16385));
+    assert(!ImageService::is_valid_dimensions(65535, 65535));
+    assert(!ImageService::is_valid_dimensions(10001, 10000)); // > 100 MP
+    assert(ImageService::is_valid_dimensions(10000, 10000));  // == 100 MP
+    assert(ImageService::is_valid_dimensions(16384, 1));
+
+    auto zero_png = temp_dir / "zero.png";
+    write_bytes(zero_png, make_png_header(0, 0, 10));
+    auto zero_res = img_service.ingest_image({zero_png.string(), "local_import", std::nullopt});
+    assert(!zero_res.has_value());
+    assert(zero_res.error().type == ErrorType::InvalidValue);
+
+    auto bomb_png = temp_dir / "bomb_65535.png";
+    write_bytes(bomb_png, make_png_header(65535, 65535, 11));
+    auto bomb_res = img_service.ingest_image({bomb_png.string(), "local_import", std::nullopt});
+    assert(!bomb_res.has_value());
+    assert(bomb_res.error().type == ErrorType::InvalidValue);
+
+    auto bomb_jpg = temp_dir / "bomb_65535.jpg";
+    write_bytes(bomb_jpg, make_jpeg_header(65535, 65535));
+    auto bomb_jpg_res = img_service.ingest_image({bomb_jpg.string(), "local_import", std::nullopt});
+    assert(!bomb_jpg_res.has_value());
+    assert(bomb_jpg_res.error().type == ErrorType::InvalidValue);
+
+    auto mp_bomb_png = temp_dir / "bomb_100mp.png";
+    write_bytes(mp_bomb_png, make_png_header(10001, 10000, 12));
+    auto mp_bomb_res = img_service.ingest_image({mp_bomb_png.string(), "local_import", std::nullopt});
+    assert(!mp_bomb_res.has_value());
+    assert(mp_bomb_res.error().type == ErrorType::InvalidValue);
+
+    // Ensure none of the rejected bomb/0x0 images were persisted into CAS or DB
+    auto list_before = img_service.list_images(0, 50);
+    assert(list_before.has_value() && list_before->total == 0);
+
     // Ingest 3 distinct PNG images
     auto p1 = temp_dir / "img1.png";
     auto p2 = temp_dir / "img2.png";
@@ -257,6 +297,8 @@ bool test_ingest_set_unlink_list_and_tiles(const std::filesystem::path &temp_dir
     artist.id = "22222222-2222-4222-8222-222222222222";
     artist.name = "Test Artist";
     assert(artist_repo.insert(artist).has_value());
+
+    ctx.get_db().exec("INSERT INTO Audio (pcm_hash) VALUES ('pcm-1'), ('pcm-2');");
 
     Track t1;
     t1.id = "33333333-3333-4333-8333-333333333331";

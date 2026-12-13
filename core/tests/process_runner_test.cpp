@@ -7,6 +7,7 @@
 #include "../src/utils/process_runner.h"
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <signal.h>
 #include <string>
@@ -225,6 +226,93 @@ bool test_signal_termination() {
     return true;
 }
 
+bool test_env_allowlist_stripping() {
+    std::cout << "Running test_env_allowlist_stripping..." << std::endl;
+
+    ::setenv("LYRA_LLM_API_KEY", "sk-secret-lyra-test-key-9999", 1);
+    ::setenv("OPENAI_API_KEY", "sk-openai-secret-test", 1);
+    ::setenv("AWS_SECRET_ACCESS_KEY", "aws-secret-test", 1);
+    ::setenv("TZ", "UTC", 1);
+
+    std::string output;
+    auto callback = [&output](const uint8_t *data, size_t size) {
+        output.append(reinterpret_cast<const char *>(data), size);
+    };
+
+    auto result = ProcessRunner::run({"/bin/sh", "-c", "env"}, callback);
+    if (!result || result.value() != 0) {
+        std::cerr << "Test failed: env command failed: " << (result ? std::to_string(result.value()) : result.error()) << std::endl;
+        return false;
+    }
+
+    if (output.find("LYRA_LLM_API_KEY") != std::string::npos ||
+        output.find("sk-secret-lyra-test-key-9999") != std::string::npos ||
+        output.find("OPENAI_API_KEY") != std::string::npos ||
+        output.find("AWS_SECRET_ACCESS_KEY") != std::string::npos) {
+        std::cerr << "Test failed: secret environment variables leaked to child process!\nOutput:\n"
+                  << output << std::endl;
+        return false;
+    }
+
+    if (output.find("TZ=UTC") == std::string::npos) {
+        std::cerr << "Test failed: allowlisted TZ env var was not preserved!\nOutput:\n"
+                  << output << std::endl;
+        return false;
+    }
+
+    return true;
+}
+
+bool test_execution_timeout() {
+    std::cout << "Running test_execution_timeout..." << std::endl;
+
+    auto start = std::chrono::steady_clock::now();
+    auto result = ProcessRunner::run(
+        {"/bin/sh", "-c", "sleep 10"},
+        nullptr,
+        0,
+        std::chrono::milliseconds(300));
+    auto end = std::chrono::steady_clock::now();
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+
+    if (result) {
+        std::cerr << "Test failed: expected timeout error, got exit code " << result.value() << std::endl;
+        return false;
+    }
+    if (result.error().find("timed out") == std::string::npos) {
+        std::cerr << "Test failed: unexpected timeout error message: " << result.error() << std::endl;
+        return false;
+    }
+    if (elapsed > 2000) {
+        std::cerr << "Test failed: timeout took too long (" << elapsed << "ms)" << std::endl;
+        return false;
+    }
+
+    // Also test timeout when child closes stdout immediately and then hangs
+    auto start2 = std::chrono::steady_clock::now();
+    auto result2 = ProcessRunner::run(
+        {"/bin/sh", "-c", "exec >/dev/null; sleep 10"},
+        nullptr,
+        0,
+        std::chrono::milliseconds(300));
+    auto end2 = std::chrono::steady_clock::now();
+    auto elapsed2 = std::chrono::duration_cast<std::chrono::milliseconds>(end2 - start2).count();
+
+    if (result2 || result2.error().find("timed out") == std::string::npos || elapsed2 > 2000) {
+        std::cerr << "Test failed: stdout-closed hang did not time out cleanly (" << elapsed2 << "ms)" << std::endl;
+        return false;
+    }
+
+    // Non-positive timeout must be rejected
+    auto bad_timeout = ProcessRunner::run({"/bin/sh", "-c", "echo hi"}, nullptr, 0, std::chrono::milliseconds(0));
+    if (bad_timeout) {
+        std::cerr << "Test failed: 0ms timeout should be rejected" << std::endl;
+        return false;
+    }
+
+    return true;
+}
+
 int main() {
     // clang-format off
     if (!test_normal_execution()) return 1;
@@ -235,6 +323,8 @@ int main() {
     if (!test_callback_exception_safety()) return 1;
     if (!test_invalid_command()) return 1;
     if (!test_signal_termination()) return 1;
+    if (!test_env_allowlist_stripping()) return 1;
+    if (!test_execution_timeout()) return 1;
     // clang-format on
 
     std::cout << "ALL_TESTS_PASSED" << std::endl;

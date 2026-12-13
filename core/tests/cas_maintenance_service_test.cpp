@@ -1198,7 +1198,7 @@ void test_prune_stage_rename_failure_rolls_back_group_savepoint_and_reports() {
     const auto [pair_bytes, pair_lower] = find_payload_with_alpha_shard("cross-case-savepoint-pair");
     const std::string pair_upper = to_upper_ascii(pair_lower);
     const fs::path lower_path = utils::StorageHelper::resolve_cas_path(dir.string(), pair_lower, ".txt");
-    const fs::path upper_path = utils::StorageHelper::resolve_cas_path(dir.string(), pair_upper, ".txt");
+    const fs::path upper_path = dir / "objects" / pair_upper.substr(0, 2) / pair_upper.substr(2, 2) / (pair_upper + ".txt");
     assert(lower_path.parent_path() != upper_path.parent_path());
     write_bytes_file(lower_path, pair_bytes);
     write_bytes_file(upper_path, pair_bytes);
@@ -1416,7 +1416,7 @@ void test_prune_reconciles_abandoned_staging_safely() {
     const auto [bytes_c, hash_c_lower] = find_payload_with_alpha_shard("referenced-asset-c-case-strict");
     const std::string hash_c_upper = to_upper_ascii(hash_c_lower);
     const fs::path canon_c_lower = utils::StorageHelper::resolve_cas_path(dir.string(), hash_c_lower, ".flac");
-    const fs::path canon_c_upper = utils::StorageHelper::resolve_cas_path(dir.string(), hash_c_upper, ".flac");
+    const fs::path canon_c_upper = dir / "objects" / hash_c_upper.substr(0, 2) / hash_c_upper.substr(2, 2) / (hash_c_upper + ".flac");
     const fs::path staged_c_upper = canon_c_upper.parent_path() / (".tmp_prune_11111111-2222-4333-8444-555555555554_" + hash_c_upper + ".flac");
     write_bytes_file(canon_c_lower, bytes_c);
     write_bytes_file(staged_c_upper, bytes_c);
@@ -1532,7 +1532,9 @@ void test_prune_long_filename_and_unmapped_bare_staging_guard() {
     // 193-byte canonical filename -> staged name is 241 bytes and retains full original filename suffix.
     const std::string long_ext = "." + std::string(128, 'a');
     const std::string long_bytes = "long-extension-orphan-content";
-    const auto [long_hash, long_path] = put_cas_file(dir, long_bytes, long_ext);
+    const std::string long_hash = utils::Sha256::hash_string(long_bytes);
+    const fs::path long_path = utils::StorageHelper::resolve_cas_dir(dir.string(), long_hash) / (long_hash + long_ext);
+    write_bytes_file(long_path, long_bytes);
     assert(long_path.filename().string().size() == 193);
     insert_asset(db, long_hash, "application/octet-stream", "other", static_cast<int64_t>(long_bytes.size()));
 

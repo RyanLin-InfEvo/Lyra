@@ -69,13 +69,13 @@ bool bytes_eq(const uint8_t *p, const char *lit, size_t n) noexcept {
     return std::memcmp(p, lit, n) == 0;
 }
 
-std::pair<int, int> parse_jpeg_dimensions(const std::filesystem::path &file_path) {
+std::optional<std::pair<int, int>> parse_jpeg_dimensions(const std::filesystem::path &file_path) {
     std::ifstream in(file_path, std::ios::binary);
-    if (!in.is_open()) return {0, 0};
+    if (!in.is_open()) return std::nullopt;
 
     uint8_t soi[2] = {};
     if (!in.read(reinterpret_cast<char *>(soi), 2) || soi[0] != 0xFF || soi[1] != 0xD8) {
-        return {0, 0};
+        return std::nullopt;
     }
 
     while (in.good()) {
@@ -112,15 +112,12 @@ std::pair<int, int> parse_jpeg_dimensions(const std::filesystem::path &file_path
             if (!in.read(reinterpret_cast<char *>(sof), 5)) break;
             int height = static_cast<int>(read_be16(sof + 1));
             int width = static_cast<int>(read_be16(sof + 3));
-            if (width > 0 && height > 0) {
-                return {width, height};
-            }
-            break;
+            return std::make_pair(width, height);
         }
 
         in.seekg(static_cast<std::streamoff>(seg_len - 2), std::ios::cur);
     }
-    return {0, 0};
+    return std::nullopt;
 }
 
 std::pair<int, int> probe_dimensions_with_ffprobe(const std::filesystem::path &file_path) {
@@ -152,11 +149,14 @@ std::pair<int, int> probe_dimensions_with_ffprobe(const std::filesystem::path &f
     }
 
     try {
-        int w = std::stoi(output.substr(0, x_pos));
-        int h = std::stoi(output.substr(x_pos + 1));
-        if (w > 0 && h > 0) {
-            return {w, h};
+        long long w = std::stoll(output.substr(0, x_pos));
+        long long h = std::stoll(output.substr(x_pos + 1));
+        if (w <= 0 || h <= 0) {
+            return {0, 0};
         }
+        int clamped_w = (w > INT32_MAX) ? INT32_MAX : static_cast<int>(w);
+        int clamped_h = (h > INT32_MAX) ? INT32_MAX : static_cast<int>(h);
+        return {clamped_w, clamped_h};
     } catch (...) {
     }
     return {0, 0};
@@ -211,6 +211,17 @@ bool ImageService::is_single_slot_role(std::string_view role) {
         if (role == r) return true;
     }
     return false;
+}
+
+bool ImageService::is_valid_dimensions(int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
+        return false;
+    }
+    const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    return pixels <= MAX_IMAGE_PIXELS;
 }
 
 std::string ImageService::extension_for_mime(std::string_view mime_type) {
@@ -301,8 +312,8 @@ std::optional<ImageFormatInfo> ImageService::detect_format_from_bytes(const std:
 std::pair<int, int> ImageService::parse_dimensions(
     const std::filesystem::path &file_path, const std::string &mime_type) {
     if (mime_type == "image/jpeg") {
-        if (auto dims = parse_jpeg_dimensions(file_path); dims.first > 0 && dims.second > 0) {
-            return dims;
+        if (auto dims = parse_jpeg_dimensions(file_path); dims.has_value()) {
+            return *dims;
         }
         return probe_dimensions_with_ffprobe(file_path);
     }
@@ -314,40 +325,47 @@ std::pair<int, int> ImageService::parse_dimensions(
         const size_t n = static_cast<size_t>(in.gcount());
 
         if (mime_type == "image/png" && n >= 24 && bytes_eq(buf.data() + 12, "IHDR", 4)) {
-            int w = static_cast<int>(read_be32(buf.data() + 16));
-            int h = static_cast<int>(read_be32(buf.data() + 20));
-            if (w > 0 && h > 0) return {w, h};
+            uint32_t raw_w = read_be32(buf.data() + 16);
+            uint32_t raw_h = read_be32(buf.data() + 20);
+            if (raw_w == 0 || raw_h == 0) return {0, 0};
+            if (raw_w > static_cast<uint32_t>(INT32_MAX) || raw_h > static_cast<uint32_t>(INT32_MAX)) {
+                return {INT32_MAX, INT32_MAX};
+            }
+            return {static_cast<int>(raw_w), static_cast<int>(raw_h)};
         } else if (mime_type == "image/gif" && n >= 10) {
             int w = static_cast<int>(read_le16(buf.data() + 6));
             int h = static_cast<int>(read_le16(buf.data() + 8));
-            if (w > 0 && h > 0) return {w, h};
+            if (w == 0 || h == 0) return {0, 0};
+            return {w, h};
         } else if (mime_type == "image/bmp" && n >= 26) {
             uint32_t dib_size = read_le32(buf.data() + 14);
             if (dib_size == 12) {
                 int w = static_cast<int>(read_le16(buf.data() + 18));
                 int h = static_cast<int>(read_le16(buf.data() + 20));
-                if (w > 0 && h > 0) return {w, h};
+                if (w == 0 || h == 0) return {0, 0};
+                return {w, h};
             } else if (dib_size >= 40) {
                 int32_t w = read_le_i32(buf.data() + 18);
                 int32_t h = read_le_i32(buf.data() + 22);
-                int abs_h = (h == INT32_MIN) ? 0 : std::abs(h);
-                if (w > 0 && abs_h > 0) return {w, abs_h};
+                if (w <= 0 || h == 0 || h == INT32_MIN) return {0, 0};
+                return {static_cast<int>(w), static_cast<int>(std::abs(h))};
             }
         } else if (mime_type == "image/webp" && n >= 30) {
             if (bytes_eq(buf.data() + 12, "VP8 ", 4) &&
                 buf[23] == 0x9D && buf[24] == 0x01 && buf[25] == 0x2A) {
                 int w = static_cast<int>(read_le16(buf.data() + 26) & 0x3FFF);
                 int h = static_cast<int>(read_le16(buf.data() + 28) & 0x3FFF);
-                if (w > 0 && h > 0) return {w, h};
+                if (w == 0 || h == 0) return {0, 0};
+                return {w, h};
             } else if (bytes_eq(buf.data() + 12, "VP8L", 4) && buf[20] == 0x2F) {
                 uint32_t bits = read_le32(buf.data() + 21);
                 int w = static_cast<int>((bits & 0x3FFF) + 1);
                 int h = static_cast<int>(((bits >> 14) & 0x3FFF) + 1);
-                if (w > 0 && h > 0) return {w, h};
+                return {w, h};
             } else if (bytes_eq(buf.data() + 12, "VP8X", 4)) {
                 int w = static_cast<int>(read_le24(buf.data() + 24) + 1);
                 int h = static_cast<int>(read_le24(buf.data() + 27) + 1);
-                if (w > 0 && h > 0) return {w, h};
+                return {w, h};
             }
         }
     }
@@ -369,20 +387,30 @@ ImageService::ImageService(
 
 std::string ImageService::resolve_cas_file_path(
     const std::string &file_hash, const std::string &mime_type) const {
+    if (!utils::StorageHelper::is_valid_sha256_hex(file_hash)) {
+        return "";
+    }
     const std::string ext = extension_for_mime(mime_type);
-    if (!ext.empty()) {
+    if (!ext.empty() && utils::StorageHelper::is_valid_extension(ext)) {
         std::error_code ec;
         auto cas_path = utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, ext);
         if (std::filesystem::exists(cas_path, ec) && !ec) {
             return cas_path.string();
         }
     }
+    std::error_code dir_ec;
     if (auto cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, file_hash);
-        std::filesystem::exists(cas_dir)) {
+        std::filesystem::exists(cas_dir, dir_ec) && !dir_ec) {
         if (auto found = utils::StorageHelper::find_file_by_prefix(cas_dir, file_hash);
-            found.has_value() && std::filesystem::exists(found.value())) {
-            return found.value();
+            found.has_value()) {
+            std::error_code found_ec;
+            if (std::filesystem::exists(found.value(), found_ec) && !found_ec) {
+                return found.value();
+            }
         }
+    }
+    if (!utils::StorageHelper::is_valid_extension(ext)) {
+        return "";
     }
     return utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, ext).string();
 }
@@ -453,8 +481,18 @@ tl::expected<IngestImageResult, Error> ImageService::ingest_image(const IngestIm
     }
     const ImageFormatInfo &fmt = *format_opt;
 
-    // 4. Parse dimensions & compute SHA-256 on staged temp file
+    // 4. Parse & validate dimensions (anti-decompression-bomb & 0x0 guard) BEFORE hashing/CAS/DB writes
     auto [width, height] = parse_dimensions(temp_path, fmt.mime_type);
+    if (width <= 0 || height <= 0) {
+        return tl::unexpected(Error{ErrorType::InvalidValue, "Image has invalid or unreadable dimensions (must be greater than 0x0)."});
+    }
+    if (!is_valid_dimensions(width, height)) {
+        return tl::unexpected(Error{
+            ErrorType::InvalidValue,
+            "Image dimensions (" + std::to_string(width) + "x" + std::to_string(height) +
+                ") exceed maximum allowed limits (16384x16384, 100 MP)."});
+    }
+
     const std::string file_hash = utils::Sha256::hash_file(temp_path.string());
     if (file_hash.empty()) {
         return tl::unexpected(Error{ErrorType::OperationFailed, "Failed to compute SHA-256 hash of image file."});

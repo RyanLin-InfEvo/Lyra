@@ -839,7 +839,10 @@ tl::expected<DiskScanResult, Error> scan_objects_directory(const std::string &st
                 if (file_info.exact_hash.has_value()) {
                     file_info.lower_hash = to_ascii_lower(*file_info.exact_hash);
                     const fs::path expected_dir =
-                        utils::StorageHelper::resolve_cas_dir(storage_root, *file_info.exact_hash).lexically_normal();
+                        utils::StorageHelper::is_valid_sha256_hex(*file_info.exact_hash)
+                            ? utils::StorageHelper::resolve_cas_dir(storage_root, *file_info.exact_hash).lexically_normal()
+                            : (fs::path(storage_root) / "objects" / file_info.exact_hash->substr(0, 2) / file_info.exact_hash->substr(2, 2))
+                                  .lexically_normal();
                     file_info.in_canonical_shard =
                         (entry_path.parent_path().lexically_normal() == expected_dir);
                 }
@@ -1189,7 +1192,10 @@ CandidateStagingFile parse_candidate_staging_file(const fs::path &staged_path, c
         if (cand.exact_hash.has_value()) {
             cand.lower_hash = to_ascii_lower(*cand.exact_hash);
             const fs::path expected_dir =
-                utils::StorageHelper::resolve_cas_dir(storage_root, *cand.exact_hash).lexically_normal();
+                utils::StorageHelper::is_valid_sha256_hex(*cand.exact_hash)
+                    ? utils::StorageHelper::resolve_cas_dir(storage_root, *cand.exact_hash).lexically_normal()
+                    : (fs::path(storage_root) / "objects" / cand.exact_hash->substr(0, 2) / cand.exact_hash->substr(2, 2))
+                          .lexically_normal();
             cand.in_canonical_shard =
                 (staged_path.parent_path().lexically_normal() == expected_dir);
         }
@@ -1223,7 +1229,10 @@ UnmappedStagingCheck inspect_unmapped_staging_file(
         return {UnmappedStagingSafety::kSafeToDelete, ""};
     }
     for (const auto &tracked_exact : it->second) {
-        const fs::path shard_dir = utils::StorageHelper::resolve_cas_dir(storage_root, tracked_exact);
+        const fs::path shard_dir =
+            utils::StorageHelper::is_valid_sha256_hex(tracked_exact)
+                ? utils::StorageHelper::resolve_cas_dir(storage_root, tracked_exact)
+                : (fs::path(storage_root) / "objects" / tracked_exact.substr(0, 2) / tracked_exact.substr(2, 2));
         const CanonicalPrefixResult pchk = inspect_canonical_prefix(shard_dir, tracked_exact);
         if (pchk.status == CanonicalPrefixStatus::kError) {
             return {UnmappedStagingSafety::kBlockedError, pchk.error};

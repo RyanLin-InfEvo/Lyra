@@ -99,9 +99,12 @@ struct ListImagesResult {
 class ImageService {
   public:
     static constexpr uintmax_t MAX_IMAGE_FILE_BYTES = 25ULL * 1024ULL * 1024ULL; // 25 MiB
+    static constexpr int MAX_IMAGE_DIMENSION = 16384;
+    static constexpr uint64_t MAX_IMAGE_PIXELS = 100000000ULL; // 100 MP
 
     static bool is_valid_role(std::string_view role);
     static bool is_single_slot_role(std::string_view role);
+    static bool is_valid_dimensions(int width, int height);
     static std::string extension_for_mime(std::string_view mime_type);
     static std::optional<ImageFormatInfo> detect_format_from_bytes(const std::vector<uint8_t> &header);
     static std::pair<int, int> parse_dimensions(const std::filesystem::path &file_path, const std::string &mime_type);
