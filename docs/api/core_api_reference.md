@@ -8,7 +8,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 版本：`v1.0.0`  
 適用核心：`Lyra Core Engine`  
-最後更新時間：2026-11-30
+最後更新時間：2026-12-13
 
 ---
 
@@ -27,12 +27,15 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   - [3.4 Playlist & Playlist-Track 播放清單領域](#34-playlist--playlist-track-播放清單領域)
   - [3.5 Asset & CAS 檔案資產領域](#35-asset--cas-檔案資產領域)
   - [3.6 Audio 聲學實體領域](#36-audio-聲學實體領域)
-  - [3.7 Track-Artist 演出關聯領域](#37-track-artist-演出關聯領域)
+  - [3.7 Track-Artist & Track-Album 曲目關聯領域](#37-track-artist--track-album-曲目關聯領域)
   - [3.8 Cover Art 封面圖像領域](#38-cover-art-封面圖像領域)
   - [3.9 Text & Entity_Text 文本與歌詞領域](#39-text--entity_text-文本與歌詞領域)
   - [3.10 System Config 系統設定領域](#310-system-config-系統設定領域)
   - [3.11 Tag 標籤領域](#311-tag-標籤領域)
   - [3.12 Source Data 來源追蹤領域](#312-source-data-來源追蹤領域)
+  - [3.13 Library 曲庫聚合查詢領域](#313-library-曲庫聚合查詢領域)
+  - [3.14 CAS 儲存維護領域](#314-cas-儲存維護領域)
+  - [3.15 Database 資料庫維護領域](#315-database-資料庫維護領域)
 - [4. 音訊播放引擎指令 (Audio Engine Controls)](#4-音訊播放引擎指令-audio-engine-controls)
 - [5. 事件推送規格 (Event Callbacks)](#5-事件推送規格-event-callbacks)
 
@@ -42,7 +45,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ### 1.1 C-ABI 進入點與記憶體契約
 
-Lyra 核心以 C 語言符號界面（C-ABI）對外暴露進入點，標頭檔定義於 [core/include/lyra_c_api.h](file:///home/ryan/Documents/Lyra/core/include/lyra_c_api.h)。
+Lyra 核心以 C 語言符號界面（C-ABI）對外暴露進入點，標頭檔定義於 [core/include/lyra_c_api.h](../../core/include/lyra_c_api.h)。
 
 ```c
 #ifdef __cplusplus
@@ -187,7 +190,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 
 ## 2. 指令索引 (Command Index)
 
-本索引列出目前主要領域與播放引擎指令（共 81 個核心指令；另已於 `Router` 註冊 `AddTrackAlbum` / `RemoveTrackAlbum` / `UpdateTrackAlbum` 及 `cas.*` / `db.*` 維護指令）：
+本索引完整列出目前於 `CommandRegistry` 註冊之全部 **106 個核心指令**（包含 67 個既有向下相容的 PascalCase 指令，以及 39 個 `domain.snake_case` 指令；所有新增指令均遵循 [ADR 0003](../adr/0003-core-rpc-naming-convention.md) 統一採用 `domain.snake_case`）：
 
 | # | 領域分類 | 指令名稱 (Command) | 說明 |
 | :---: | :--- | :--- | :--- |
@@ -205,80 +208,98 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 12 | Artist | `GetArtistsByName` | 依名稱搜尋演出者 |
 | 13 | Artist | `GetArtistTracks` | 依演出者 UUID 查詢關聯曲目清單 |
 | 14 | Artist | `GetArtistAlbums` | 依演出者 UUID 查詢關聯專輯清單 |
-| 15 | Album | `CreateAlbum` | 建立專輯實體 |
-| 16 | Album | `UpdateAlbum` | 更新專輯發行資料 |
-| 17 | Album | `GetAlbum` | 依 UUID 取得專輯詳情 |
-| 18 | Album | `ListAlbums` | 分頁查詢專輯列表 |
-| 19 | Album | `GetAlbumsByTitle` | 依標題搜尋專輯 |
-| 20 | Album | `GetAlbumTracks` | 依專輯 UUID 查詢收錄曲目清單 |
-| 21 | Work | `CreateWork` | 建立音樂作品實體 |
-| 22 | Work | `UpdateWork` | 更新音樂作品中繼資料 |
-| 23 | Work | `GetWork` | 依 UUID 取得作品詳情 |
-| 24 | Work | `ListWorks` | 分頁查詢音樂作品列表 |
-| 25 | Work | `GetWorksByTitle` | 依標題搜尋音樂作品 |
-| 26 | Playlist | `CreatePlaylist` | 建立播放清單實體 |
-| 27 | Playlist | `UpdatePlaylist` | 更新播放清單名稱與描述 |
-| 28 | Playlist | `GetPlaylist` | 依 UUID 取得播放清單詳情 |
-| 29 | Playlist | `ListPlaylists` | 分頁查詢播放清單列表 |
-| 30 | Playlist | `GetPlaylistsByTitle` | 依標題搜尋播放清單 |
-| 31 | Playlist | `DeletePlaylist` | 刪除播放清單實體 |
-| 32 | Playlist-Track | `AddPlaylistTrack` | 新增曲目至播放清單 |
-| 33 | Playlist-Track | `RemovePlaylistTrack` | 從播放清單中移除曲目 |
-| 34 | Playlist-Track | `GetPlaylistTracks` | 取得播放清單內曲目 UUID 清單 |
-| 35 | Playlist-Track | `ReorderPlaylistTracks` | 原子化重新排序播放清單曲目 |
-| 36 | Asset | `CreateAsset` | 註冊實體檔案資產 |
-| 37 | Asset | `UpdateAsset` | 更新檔案資產中繼資料 |
-| 38 | Asset | `GetAsset` | 依檔案 SHA-256 取得資產詳情 |
-| 39 | Asset | `ListAssets` | 分頁查詢實體資產列表 |
-| 40 | Asset | `IngestAsset` | 匯入本機檔案至 CAS 儲存區 |
-| 41 | Asset | `GetResourcePath` | 解析音訊資產本機絕對檔案路徑 |
-| 42 | Audio | `CreateAudio` | 登記聲學特徵實體 |
-| 43 | Audio | `UpdateAudio` | 更新聲學實體中繼資料 |
-| 44 | Audio | `GetAudio` | 取得聲學實體詳情（含關聯檔案陣列） |
-| 45 | Audio | `ListAudio` | 分頁查詢聲學實體列表 |
-| 46 | Audio | `GetAudioVersions` | 取得星狀拓撲音訊版本家族（含關聯檔案陣列） |
-| 47 | Track-Artist | `AddTrackArtist` | 建立曲目與演出者之多對多關聯 |
-| 48 | Track-Artist | `UpdateTrackArtist` | 更新演出者在曲目中的角色與順位 |
-| 49 | Track-Artist | `RemoveTrackArtist` | 解除曲目與演出者的關聯 |
-| 50 | Cover Art | `GetAlbumCover` | 解析專輯封面路徑（含曲目回退機制） |
-| 51 | Cover Art | `GetTrackCover` | 解析曲目封面路徑（含專輯回退機制） |
-| 52 | Cover Art | `GetArtistCover` | 解析演出者頭像路徑（含專輯／曲目回退機制） |
-| 53 | Cover Art | `GetPlaylistCover` | 解析播放清單封面路徑（含曲目回退機制） |
-| 54 | Cover Art | `GetTagCover` | 解析標籤封面路徑（含標記項目回退機制） |
-| 55 | Cover Art | `GetWorkCover` | 解析作品封面路徑（含關聯曲目／專輯回退機制） |
-| 56 | Cover Art | `GetCollectionCoverTiles` | 取得集合實體之自訂封面或馬賽克拼貼圖磚（支援 `playlist`/`tag`/`album`/`artist`/`work`） |
-| 57 | Cover Art | `GetEntityImages` | 取得實體關聯之所有圖像資產清單（依語意角色排序） |
-| 58 | Cover Art | `IngestImage` | 驗證並匯入本機圖片至 CAS 與圖像資料庫 |
-| 59 | Cover Art | `SetEntityImage` | 綁定或替換實體與圖像的關聯角色 |
-| 60 | Cover Art | `UnlinkEntityImage` | 解除實體與圖像之關聯 |
-| 61 | Cover Art | `ListImages` | 分頁列舉與搜尋圖庫或實體候選圖像清單 |
-| 62 | Text / Lyrics | `text.save` | 儲存 UTF-8 文本至 CAS 或掛載既有 `text_hash` 至實體 |
-| 63 | Text / Lyrics | `text.get` | 取得單筆文本內容（支援 `text_hash` 精準查詢或實體條件查詢，多筆歧義回 `409 Conflict`） |
-| 64 | Text / Lyrics | `text.get_entity_texts` | 列舉實體關聯之所有文本中繼資料（不含檔案內容） |
-| 65 | Text / Lyrics | `text.unlink` | 解除實體與特定文本之關聯（用於刪除舊版本或撤銷自動匯入） |
-| 66 | System Config | `system.get_config` | 取得系統設定完整快照 |
-| 67 | System Config | `system.set_config` | 部分更新並持久化系統設定（含 pre-flight 與回滾） |
-| 68 | Tag | `tag.list` | 分頁查詢標籤列表（支援 `category` 過濾） |
-| 69 | Tag | `tag.create` | 建立標籤實體 |
-| 70 | Tag | `tag.delete` | 刪除標籤實體 |
-| 71 | Tag | `tag.assign` | 將標籤掛載至指定實體 |
-| 72 | Tag | `tag.remove` | 解除實體與標籤之關聯 |
-| 73 | Tag | `tag.get_entity_tags` | 取得實體關聯之所有標籤 |
-| 74 | Source Data | `source_data.get_by_asset` | 依檔案雜湊取得來源追蹤記錄 |
-| 75 | Source Data | `source_data.create` | 為既有檔案資產建立來源追蹤記錄 |
-| 76 | Audio Engine | `audio.play` | 起播指定音訊來源 |
-| 77 | Audio Engine | `audio.pause` | 暫停當前播放 |
-| 78 | Audio Engine | `audio.resume` | 恢復播放 |
-| 79 | Audio Engine | `audio.seek` | 跳轉播放進度 |
-| 80 | Audio Engine | `audio.stop` | 停止播放並重置進度 |
-| 81 | Audio Engine | `audio.set_volume` | 設定軟體輸出音量 |
-| 82 | Audio Engine | `audio.get_state` | 取得播放引擎即時狀態快照 |
-| 83 | Audio Engine | `audio.preload_next` | 預載下一首曲目（無縫切換） |
-| 84 | Audio Engine | `audio.queue_next` | 預載下一首曲目（`preload_next` 同義別名） |
-| 85 | Audio Engine | `audio.list_devices` | 列舉本機可用音訊輸出設備清單 |
-| 86 | Audio Engine | `audio.set_output_device` | 切換實體音訊輸出設備 |
-| 87 | Audio Engine | `audio.compare_versions` | 比對音訊版本規格並推薦母帶版本 |
-| 88 | Audio Engine | `audio.get_waveform` | 取得時域波形峰值與 RMS 數據 |
+| 15 | Artist | `DeleteArtist` | 刪除演出者實體 |
+| 16 | Album | `CreateAlbum` | 建立專輯實體 |
+| 17 | Album | `UpdateAlbum` | 更新專輯發行資料 |
+| 18 | Album | `GetAlbum` | 依 UUID 取得專輯詳情 |
+| 19 | Album | `ListAlbums` | 分頁查詢專輯列表 |
+| 20 | Album | `GetAlbumsByTitle` | 依標題搜尋專輯 |
+| 21 | Album | `GetAlbumTracks` | 依專輯 UUID 查詢收錄曲目清單 |
+| 22 | Album | `DeleteAlbum` | 刪除專輯實體 |
+| 23 | Work | `CreateWork` | 建立音樂作品實體 |
+| 24 | Work | `UpdateWork` | 更新音樂作品中繼資料 |
+| 25 | Work | `GetWork` | 依 UUID 取得作品詳情 |
+| 26 | Work | `ListWorks` | 分頁查詢音樂作品列表 |
+| 27 | Work | `GetWorksByTitle` | 依標題搜尋音樂作品 |
+| 28 | Work | `DeleteWork` | 刪除音樂作品實體 |
+| 29 | Playlist | `CreatePlaylist` | 建立播放清單實體 |
+| 30 | Playlist | `UpdatePlaylist` | 更新播放清單名稱與描述 |
+| 31 | Playlist | `GetPlaylist` | 依 UUID 取得播放清單詳情 |
+| 32 | Playlist | `ListPlaylists` | 分頁查詢播放清單列表 |
+| 33 | Playlist | `GetPlaylistsByTitle` | 依標題搜尋播放清單 |
+| 34 | Playlist | `DeletePlaylist` | 刪除播放清單實體 |
+| 35 | Playlist-Track | `AddPlaylistTrack` | 新增曲目至播放清單 |
+| 36 | Playlist-Track | `RemovePlaylistTrack` | 從播放清單中移除曲目 |
+| 37 | Playlist-Track | `GetPlaylistTracks` | 取得播放清單內曲目 UUID 清單 |
+| 38 | Playlist-Track | `ReorderPlaylistTracks` | 原子化重新排序播放清單曲目 |
+| 39 | Asset | `CreateAsset` | 註冊實體檔案資產 |
+| 40 | Asset | `UpdateAsset` | 更新檔案資產中繼資料 |
+| 41 | Asset | `GetAsset` | 依檔案 SHA-256 取得資產詳情 |
+| 42 | Asset | `ListAssets` | 分頁查詢實體資產列表 |
+| 43 | Asset | `IngestAsset` | 匯入本機檔案至 CAS 儲存區 |
+| 44 | Asset | `GetResourcePath` | 解析音訊資產本機絕對檔案路徑 |
+| 45 | Audio | `CreateAudio` | 登記聲學特徵實體 |
+| 46 | Audio | `UpdateAudio` | 更新聲學實體中繼資料 |
+| 47 | Audio | `GetAudio` | 取得聲學實體詳情（含關聯檔案陣列） |
+| 48 | Audio | `ListAudio` | 分頁查詢聲學實體列表 |
+| 49 | Audio | `GetAudioVersions` | 取得星狀拓撲音訊版本家族（含關聯檔案陣列） |
+| 50 | Track-Artist | `AddTrackArtist` | 建立曲目與演出者之多對多關聯 |
+| 51 | Track-Artist | `UpdateTrackArtist` | 更新演出者在曲目中的角色與順位 |
+| 52 | Track-Artist | `RemoveTrackArtist` | 解除曲目與演出者的關聯 |
+| 53 | Track-Album | `AddTrackAlbum` | 建立曲目與專輯之收錄關聯與曲序 |
+| 54 | Track-Album | `UpdateTrackAlbum` | 更新曲目於專輯中之曲序（`position`） |
+| 55 | Track-Album | `RemoveTrackAlbum` | 解除曲目與指定專輯（或全部專輯）之關聯 |
+| 56 | Cover Art | `GetAlbumCover` | 解析專輯封面路徑（含曲目回退機制） |
+| 57 | Cover Art | `GetTrackCover` | 解析曲目封面路徑（含專輯回退機制） |
+| 58 | Cover Art | `GetArtistCover` | 解析演出者頭像路徑（含專輯／曲目回退機制） |
+| 59 | Cover Art | `GetPlaylistCover` | 解析播放清單封面路徑（含曲目回退機制） |
+| 60 | Cover Art | `GetTagCover` | 解析標籤封面路徑（含標記項目回退機制） |
+| 61 | Cover Art | `GetWorkCover` | 解析作品封面路徑（含關聯曲目／專輯回退機制） |
+| 62 | Cover Art | `GetCollectionCoverTiles` | 取得集合實體之自訂封面或馬賽克拼貼圖磚（支援 `playlist`/`tag`/`album`/`artist`/`work`） |
+| 63 | Cover Art | `GetEntityImages` | 取得實體關聯之所有圖像資產清單（依語意角色排序） |
+| 64 | Cover Art | `IngestImage` | 驗證並匯入本機圖片至 CAS 與圖像資料庫 |
+| 65 | Cover Art | `SetEntityImage` | 綁定或替換實體與圖像的關聯角色 |
+| 66 | Cover Art | `UnlinkEntityImage` | 解除實體與圖像之關聯 |
+| 67 | Cover Art | `ListImages` | 分頁列舉與搜尋圖庫或實體候選圖像清單 |
+| 68 | Text / Lyrics | `text.save` | 儲存 UTF-8 文本至 CAS 或掛載既有 `text_hash` 至實體 |
+| 69 | Text / Lyrics | `text.get` | 取得單筆文本內容（支援 `text_hash` 精準查詢或實體條件查詢，多筆歧義回 `409 Conflict`） |
+| 70 | Text / Lyrics | `text.get_entity_texts` | 列舉實體關聯之所有文本中繼資料（不含檔案內容） |
+| 71 | Text / Lyrics | `text.unlink` | 解除實體與特定文本之關聯（用於刪除舊版本或撤銷自動匯入） |
+| 72 | System Config | `system.get_config` | 取得系統設定完整快照 |
+| 73 | System Config | `system.set_config` | 部分更新並持久化系統設定（含 pre-flight 與回滾） |
+| 74 | Tag | `tag.list` | 分頁查詢標籤列表（支援 `category` 過濾） |
+| 75 | Tag | `tag.create` | 建立標籤實體 |
+| 76 | Tag | `tag.update` | 更新標籤名稱、分類與色彩 |
+| 77 | Tag | `tag.delete` | 刪除標籤實體 |
+| 78 | Tag | `tag.assign` | 將標籤掛載至指定實體 |
+| 79 | Tag | `tag.remove` | 解除實體與標籤之關聯 |
+| 80 | Tag | `tag.get_entity_tags` | 取得實體關聯之所有標籤 |
+| 81 | Tag | `tag.get_entities` | 依標籤查詢已標記之實體清單 |
+| 82 | Source Data | `source_data.get_by_asset` | 依檔案雜湊取得來源追蹤記錄 |
+| 83 | Source Data | `source_data.create` | 為既有檔案資產建立來源追蹤記錄 |
+| 84 | Library | `library.query_tracks` | 單次 CTE + FTS5 全文搜尋、多維過濾、排序與批次投影查詢曲目列表 |
+| 85 | CAS Maintenance | `cas.stats` | 取得 CAS 物件數、各類型容量、磁碟比對與孤兒統計 |
+| 86 | CAS Maintenance | `cas.verify_all` | 掃描並以 SHA-256 驗證全部 CAS 檔案完整性 |
+| 87 | CAS Maintenance | `cas.prune_orphans` | 乾跑列舉或清理未被引用的孤兒 CAS 資產（支援指定 `file_hashes`） |
+| 88 | CAS Maintenance | `cas.clear_waveforms` | 清除本機波形快取目錄中之 `.bin` 快取檔 |
+| 89 | Database | `db.stats` | 取得 SQLite 檔案容量、WAL、Schema 版本與全部 20 張資料表筆數統計 |
+| 90 | Database | `db.browse_table` | 透過編譯期白名單安全分頁瀏覽與搜尋指定資料表列資料 |
+| 91 | Database | `db.checkpoint` | 執行 `PRAGMA wal_checkpoint(TRUNCATE)` 刷回 WAL 頁框 |
+| 92 | Database | `db.vacuum` | 執行 `VACUUM` 壓縮重整資料庫檔案並回收閒置空間 |
+| 93 | Database | `db.integrity_check` | 執行 `PRAGMA integrity_check` 驗證 SQLite B-Tree 與索引完整性 |
+| 94 | Audio Engine | `audio.play` | 起播指定音訊來源 |
+| 95 | Audio Engine | `audio.pause` | 暫停當前播放 |
+| 96 | Audio Engine | `audio.resume` | 恢復播放 |
+| 97 | Audio Engine | `audio.seek` | 跳轉播放進度 |
+| 98 | Audio Engine | `audio.stop` | 停止播放並重置進度 |
+| 99 | Audio Engine | `audio.set_volume` | 設定軟體輸出音量 |
+| 100 | Audio Engine | `audio.get_state` | 取得播放引擎即時狀態快照 |
+| 101 | Audio Engine | `audio.preload_next` | 預載下一首曲目（無縫切換） |
+| 102 | Audio Engine | `audio.queue_next` | 預載下一首曲目（`audio.preload_next` 同義別名） |
+| 103 | Audio Engine | `audio.list_devices` | 列舉本機可用音訊輸出設備清單 |
+| 104 | Audio Engine | `audio.set_output_device` | 切換實體音訊輸出設備 |
+| 105 | Audio Engine | `audio.compare_versions` | 比對音訊版本規格並推薦母帶版本 |
+| 106 | Audio Engine | `audio.get_waveform` | 取得時域波形峰值與 RMS 數據 |
 
 ---
 
@@ -1717,9 +1738,9 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 
 ---
 
-### 3.7 Track-Artist 演出關聯領域
+### 3.7 Track-Artist & Track-Album 曲目關聯領域
 
-管理曲目與演出者之間的多對多關聯關係。
+管理曲目與演出者（`Track_Artist`）以及曲目與專輯（`Track_Album`）之間的多對多關聯關係。
 
 #### `AddTrackArtist`
 建立曲目與演出者之關聯。
@@ -1800,6 +1821,84 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ```
 
 **常見 Error Types**：`RelationNotFound`, `DatabaseError`
+
+---
+
+#### `AddTrackAlbum`
+建立曲目與專輯之收錄關聯並可指定曲序。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `track_id` | `string` | 是 | 曲目 UUID。 |
+| `album_id` | `string` | 是 | 專輯 UUID。 |
+| `position` | `integer` | 否 | 曲目在專輯中的曲序編號（`int32` 範圍）。 |
+
+**Response 範例 (`code: 201`)**
+```json
+{
+  "code": 201,
+  "data": {
+    "track_id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
+    "album_id": "9f8e7d6c-5b4a-3210-fedc-ba9876543210",
+    "position": 1
+  },
+  "message": "Add Track_Album success."
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `TrackNotFound`, `AlbumNotFound`, `DatabaseError`
+
+---
+
+#### `UpdateTrackAlbum`
+更新曲目在指定專輯中的曲序編號（`position`）。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `track_id` | `string` | 是 | 曲目 UUID。 |
+| `album_id` | `string` | 是 | 專輯 UUID。 |
+| `position` | `integer` | 是 | 新曲序編號（`int32` 範圍）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "track_id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
+    "album_id": "9f8e7d6c-5b4a-3210-fedc-ba9876543210",
+    "position": 3
+  },
+  "message": "Update Track_Album success."
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `RelationNotFound`, `DatabaseError`
+
+---
+
+#### `RemoveTrackAlbum`
+解除曲目與指定專輯之關聯；若省略 `album_id`，則一次解除該曲目與所有專輯之關聯。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `track_id` | `string` | 是 | 曲目 UUID。 |
+| `album_id` | `string` | 否 | 專輯 UUID（不得傳入顯式 `null`；省略時移除該曲目全部專輯關聯）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "message": "Remove Track_Album success."
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `TrackNotFound`, `RelationNotFound`, `DatabaseError`
 
 ---
 
@@ -2655,6 +2754,352 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 
 ---
 
+### 3.13 Library 曲庫聚合查詢領域
+
+提供單次 CTE + FTS5 全文搜尋與批次投影查詢，避免列表渲染產生 `N + 1` RPC 往返。
+
+#### `library.query_tracks`
+以單次資料庫查詢完成全文檢索、多維實體過濾、確定性排序（`NULL` 排序鍵一律置底）與完整投影補水（包含有序多藝人陣列 `artists`、標籤集合 `tag_ids`、主要或錨定專輯資訊與音訊版本數 `version_count`）。
+
+**Request 參數**
+
+所有參數皆為選填；未知參數鍵名或顯式 `null` 皆採 fail-fast 回傳 `400 InvalidValue`。
+
+| 欄位 | 型別 | 必填 | 預設值 | 邊界與說明 |
+| :--- | :--- | :---: | :---: | :--- |
+| `search` | `string` | 否 | — | 單行搜尋字串（純空白忽略）。使用 FTS5 前綴跨實體搜尋（`Track_FTS` / `Work_FTS` / `Artist_FTS` / `Album_FTS`），純標點查詢自動回退跳脫 `LIKE`。 |
+| `sort_by` | `string` | 否 | `"title"` | 排序欄位列舉：`title` \| `artist` \| `album` \| `duration` \| `year` \| `created_at` \| `updated_at` \| `position` \| `sample_rate` \| `bit_depth`。 |
+| `sort_dir` | `string` | 否 | `"asc"` | 排序方向：`asc` \| `desc`。`NULL` 排序鍵一律排在最後。 |
+| `artist_id` | `string` | 否 | — | 依演出者 UUID 過濾。 |
+| `album_id` | `string` | 否 | — | 依專輯 UUID 過濾（同時作為 `album_id`/`album_title`/`track_number` 錨定專輯）。 |
+| `work_id` | `string` | 否 | — | 依音樂作品 UUID 過濾。 |
+| `tag_id` | `string` | 否 | — | 依標籤 UUID 過濾。 |
+| `playlist_id` | `string` | 否 | — | 依播放清單 UUID 過濾。 |
+| `limit` | `integer` | 否 | `200` | 單頁筆數，範圍 `1..2000`（超界回 `400 OutOfRange`）。 |
+| `offset` | `integer` | 否 | `0` | 分頁起始偏移量，需 `>= 0`（超界回 `400 OutOfRange`）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "items": [
+      {
+        "id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
+        "pcm_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "work_id": "11111111-2222-4333-8444-555555555555",
+        "work_title": "Etude Op. 25, No. 11",
+        "title": "Winter Wind",
+        "recording_year": 2024,
+        "recording_month": 5,
+        "recording_day": 12,
+        "recording_location": "Tokyo",
+        "duration": 180000,
+        "isrc": "USRC17607839",
+        "musicbrainz_id": null,
+        "ytm_id": null,
+        "spotify_id": null,
+        "created_at": "2026-12-13 12:00:00",
+        "updated_at": "2026-12-13 12:00:00",
+        "artist_name": "Frédéric Chopin",
+        "album_id": "9f8e7d6c-5b4a-3210-fedc-ba9876543210",
+        "album_title": "Complete Etudes",
+        "track_number": 1,
+        "format": "FLAC",
+        "sample_rate": 96000,
+        "bit_depth": 24,
+        "version_count": 3,
+        "artists": [
+          {
+            "artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
+            "name": "Frédéric Chopin",
+            "role": "main",
+            "position": 1
+          }
+        ],
+        "tag_ids": ["aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"]
+      }
+    ],
+    "total_count": 42,
+    "offset": 0,
+    "limit": 200
+  }
+}
+```
+
+**常見 Error Types**：`InvalidCommandFormat`, `InvalidValue`, `OutOfRange`, `DatabaseError`
+
+---
+
+### 3.14 CAS 儲存維護領域
+
+提供內容定址儲存（CAS）容量統計、完整性校驗、孤兒清理與波形快取維護能力。
+
+#### `cas.stats`
+取得 CAS 物件數、按類型分類之儲存空間、磁碟實體比對狀態、波形快取大小、資料庫大小與孤兒資產統計。
+
+**Request 參數**：無參數 (`{}`)。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "total_objects": 128,
+    "total_bytes": 482344960,
+    "audio_bytes": 461373440,
+    "image_bytes": 20901888,
+    "text_bytes": 69632,
+    "other_bytes": 0,
+    "disk_objects": 128,
+    "disk_bytes": 482344960,
+    "has_disk_mismatch": false,
+    "waveform_cache_bytes": 524288,
+    "database_bytes": 4194304,
+    "orphaned_count": 0,
+    "orphaned_bytes": 0
+  }
+}
+```
+
+**常見 Error Types**：`InvalidValue`, `OperationFailed`, `DatabaseError`
+
+---
+
+#### `cas.verify_all`
+掃描並以 SHA-256 驗證全部 CAS 追蹤物件與磁碟檔案完整性，回報遺失、損毀與未追蹤檔案清單。
+
+**Request 參數**：無參數 (`{}`)。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "checked": 128,
+    "valid": 128,
+    "missing": 0,
+    "corrupted": 0,
+    "untracked": 0,
+    "mismatches": []
+  }
+}
+```
+*註：`mismatches` 陣列每筆元素包含 `{ file_hash, reason, expected_hash, actual_hash, path }`。*
+
+**常見 Error Types**：`InvalidValue`, `OperationFailed`, `DatabaseError`
+
+---
+
+#### `cas.prune_orphans`
+列舉或刪除未受任何實體參照之孤兒 CAS 資產與未追蹤檔案，支援乾跑預覽（`dry_run`）與指定雜湊白名單清理（`file_hashes`）。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 預設值 | 邊界與說明 |
+| :--- | :--- | :---: | :---: | :--- |
+| `dry_run` | `boolean` | 否 | `false` | 為 `true` 時僅盤點回傳孤兒清單與可釋放容量，不實際刪除檔案或記錄（不得為 `null`）。 |
+| `file_hashes` | `string[]` | 否 | — | 選填之目標 SHA-256 雜湊白名單，每個元素皆須為非空單行有效 UTF-8 字串（不得為 `null`）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "dry_run": true,
+    "deleted_count": 0,
+    "freed_bytes": 0,
+    "orphans": [
+      {
+        "file_hash": "a1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0",
+        "source": "database",
+        "path": "/home/ryan/Music/Storage/objects/a1/b2/a1b2c3...flac",
+        "file_exists": true,
+        "file_size": 31457280,
+        "mime_type": "audio/flac",
+        "asset_type": "audio",
+        "created_at": "2026-12-01 10:00:00",
+        "source_data": [],
+        "inspection": {}
+      }
+    ],
+    "failed_files": []
+  }
+}
+```
+
+**常見 Error Types**：`InvalidValue`, `OperationFailed`, `DatabaseError`
+
+---
+
+#### `cas.clear_waveforms`
+清除本機波形快取目錄下所有 `.bin` 波形快取檔（不影響音訊原檔與資料庫）。
+
+**Request 參數**：無參數 (`{}`)。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "cleared_files": 24,
+    "freed_bytes": 524288
+  }
+}
+```
+
+**常見 Error Types**：`InvalidValue`, `OperationFailed`
+
+---
+
+### 3.15 Database 資料庫維護領域
+
+提供 SQLite 資料庫狀態診斷、編譯期白名單安全資料表瀏覽、WAL Checkpoint、VACUUM 與完整性檢查。
+
+#### `db.stats`
+取得 SQLite 檔案容量、WAL 狀態、可回收空間、頁面統計、`schema_version`、`sqlite_version` 與全部 20 張白名單資料表的記錄筆數統計。
+
+**Request 參數**：無參數 (`{}`)。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "database_path": "/home/ryan/Music/Storage/lyra.db",
+    "database_size_bytes": 4194304,
+    "wal_size_bytes": 65536,
+    "wal_uncommitted_pages": 16,
+    "reclaimable_size_bytes": 0,
+    "integrity_status": "OK",
+    "page_size_bytes": 4096,
+    "page_count": 1024,
+    "schema_version": 1,
+    "sqlite_version": "3.46.1",
+    "journal_mode": "wal",
+    "table_stats": [
+      {
+        "table_name": "Track",
+        "record_count": 42,
+        "role": "Playback Track Records",
+        "is_junction": false,
+        "details": null
+      }
+    ]
+  }
+}
+```
+
+**常見 Error Types**：`InvalidValue`, `DatabaseError`
+
+---
+
+#### `db.browse_table`
+透過編譯期靜態白名單（`DatabaseMaintenanceService::kAllowedTables`，共 20 張表）安全分頁瀏覽指定資料表列資料，並支援全欄位轉文字跳脫 `LIKE` 搜尋。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 預設值 | 邊界與說明 |
+| :--- | :--- | :---: | :---: | :--- |
+| `table` | `string` | 是 | — | 目標資料表名稱，必須命中編譯期白名單（否則回 `400 InvalidValue`）。 |
+| `offset` | `integer` | 否 | `0` | 起始偏移量，`>= 0`（不得為 `null`）。 |
+| `limit` | `integer` | 否 | `50` | 單頁筆數，範圍 `1..1000`（不得為 `null`）。 |
+| `search` | `string` | 否 | — | 選填全欄位模糊搜尋關鍵字（前後空白自動修剪）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "table": "Track",
+    "columns": ["id", "pcm_hash", "work_id", "title", "duration"],
+    "rows": [
+      {
+        "id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
+        "pcm_hash": "0123456789abcdef...",
+        "work_id": null,
+        "title": "Winter Wind",
+        "duration": 180000
+      }
+    ],
+    "total": 42,
+    "table_total": 42,
+    "offset": 0,
+    "limit": 50
+  }
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `DatabaseError`
+
+---
+
+#### `db.checkpoint`
+對資料庫執行 `PRAGMA wal_checkpoint(TRUNCATE)`，將 WAL 日誌頁框刷回主資料庫檔。若目前處於活動交易中則回傳 `409 Conflict`。
+
+**Request 參數**：無參數 (`{}`)。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "busy": false,
+    "log_frames": 16,
+    "checkpointed_frames": 16,
+    "remaining_frames": 0,
+    "wal_size_bytes": 0
+  }
+}
+```
+
+**常見 Error Types**：`InvalidValue`, `Conflict`, `DatabaseError`
+
+---
+
+#### `db.vacuum`
+執行 `VACUUM` 重建主資料庫檔案以回收已刪除資料留下之閒置頁面。若目前處於活動交易中則回傳 `409 Conflict`。
+
+**Request 參數**：無參數 (`{}`)。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "size_before_bytes": 4194304,
+    "size_after_bytes": 3145728,
+    "reclaimed_bytes": 1048576,
+    "checkpoint_busy": false
+  }
+}
+```
+
+**常見 Error Types**：`InvalidValue`, `Conflict`, `DatabaseError`
+
+---
+
+#### `db.integrity_check`
+執行 `PRAGMA integrity_check(100)` 驗證 SQLite 檔案結構、索引與約束完整性，並更新快取之 `integrity_status`。
+
+**Request 參數**：無參數 (`{}`)。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "ok": true,
+    "status": "OK",
+    "errors": []
+  }
+}
+```
+
+**常見 Error Types**：`InvalidValue`, `DatabaseError`
+
+---
+
 ## 4. 音訊播放引擎指令 (Audio Engine Controls)
 
 音訊控制指令提供本機音訊解碼、輸出播放、無縫預載與設備切換能力。
@@ -2877,6 +3322,11 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ```
 
 **常見 Error Types**：`NotFound`, `InvalidValue`
+
+---
+
+### `audio.queue_next`
+`audio.preload_next` 之同義別名（共用同一處理器 `handle_audio_queue_next`），請求參數、清除預載語意、回應格式與錯誤代碼完全與 [`audio.preload_next`](#audiopreload_next) 相同。
 
 ---
 
