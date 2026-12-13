@@ -18,6 +18,7 @@ extern "C" {
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace lyra {
@@ -37,6 +38,8 @@ struct AudioDecoder::Impl {
     uint64_t current_frame{0};
 
     bool eof_reached{false};
+    bool has_read_error{false};
+    std::string last_error;
     std::vector<float> fifo_buffer;
     size_t fifo_read_offset{0};
 
@@ -72,6 +75,8 @@ struct AudioDecoder::Impl {
         duration = 0.0;
         current_frame = 0;
         eof_reached = false;
+        has_read_error = false;
+        last_error.clear();
         fifo_buffer.clear();
         fifo_read_offset = 0;
     }
@@ -109,6 +114,15 @@ double AudioDecoder::get_duration() const {
 
 uint64_t AudioDecoder::get_current_frame() const {
     return m_impl ? m_impl->current_frame : 0;
+}
+
+bool AudioDecoder::has_read_error() const {
+    return m_impl && m_impl->has_read_error;
+}
+
+const std::string &AudioDecoder::get_last_error() const {
+    static const std::string kEmpty;
+    return m_impl ? m_impl->last_error : kEmpty;
 }
 
 bool AudioDecoder::open(const std::string &filepath, uint32_t target_sample_rate, uint8_t target_channels) {
@@ -163,6 +177,10 @@ bool AudioDecoder::open(const std::string &filepath, uint32_t target_sample_rate
 
     int src_channels = m_impl->codec_ctx->ch_layout.nb_channels;
     if (src_channels <= 0) src_channels = 2;
+    if (target_channels == 0 && src_channels > 255) {
+        close();
+        return false;
+    }
 
     m_impl->channels = (target_channels > 0) ? target_channels : static_cast<uint8_t>(src_channels);
     m_impl->sample_rate = (target_sample_rate > 0) ? target_sample_rate : static_cast<uint32_t>(m_impl->codec_ctx->sample_rate);
@@ -176,7 +194,16 @@ bool AudioDecoder::open(const std::string &filepath, uint32_t target_sample_rate
     } else {
         m_impl->duration = 0.0;
     }
-    m_impl->total_frames = static_cast<uint64_t>(std::round(m_impl->duration * m_impl->sample_rate));
+    const double raw_total_frames = m_impl->duration * static_cast<double>(m_impl->sample_rate);
+    if (std::isfinite(raw_total_frames) && raw_total_frames > 0.0) {
+        const double rounded = std::round(raw_total_frames);
+        constexpr double kMaxU64Exclusive = 18446744073709551616.0;
+        m_impl->total_frames = (rounded >= kMaxU64Exclusive)
+                                   ? std::numeric_limits<uint64_t>::max()
+                                   : static_cast<uint64_t>(rounded);
+    } else {
+        m_impl->total_frames = 0;
+    }
 
     AVChannelLayout in_ch_layout{};
     av_channel_layout_copy(&in_ch_layout, &m_impl->codec_ctx->ch_layout);
@@ -208,6 +235,8 @@ bool AudioDecoder::open(const std::string &filepath, uint32_t target_sample_rate
 
     m_impl->current_frame = 0;
     m_impl->eof_reached = false;
+    m_impl->has_read_error = false;
+    m_impl->last_error.clear();
     m_impl->fifo_buffer.clear();
     m_impl->fifo_read_offset = 0;
 
@@ -229,7 +258,15 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
 
         if (int ret = av_read_frame(m_impl->fmt_ctx, m_impl->packet);
             ret < 0) {
-            // End of stream or error - flush decoder
+            if (ret != AVERROR_EOF) {
+                char errbuf[AV_ERROR_MAX_STRING_SIZE] = {};
+                av_strerror(ret, errbuf, sizeof(errbuf));
+                m_impl->has_read_error = true;
+                m_impl->last_error = (errbuf[0] != '\0') ? std::string(errbuf) : ("FFmpeg read error " + std::to_string(ret));
+                m_impl->eof_reached = true;
+                break;
+            }
+            // End of stream - flush decoder
             avcodec_send_packet(m_impl->codec_ctx, nullptr);
             while (true) {
                 if (int r = avcodec_receive_frame(m_impl->codec_ctx, m_impl->frame);
@@ -242,7 +279,7 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                     m_impl->codec_ctx->sample_rate,
                     AV_ROUND_UP));
                 if (max_out_samples < 128) max_out_samples = 128;
-                std::vector<float> converted(max_out_samples * channels);
+                std::vector<float> converted(static_cast<size_t>(max_out_samples) * channels);
                 uint8_t *out_data[1] = {reinterpret_cast<uint8_t *>(converted.data())};
 
                 int out_samples = swr_convert(
@@ -256,7 +293,7 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                     m_impl->fifo_buffer.insert(
                         m_impl->fifo_buffer.end(),
                         converted.begin(),
-                        converted.begin() + (out_samples * channels));
+                        converted.begin() + (static_cast<size_t>(out_samples) * channels));
                 }
                 av_frame_unref(m_impl->frame);
             }
@@ -269,7 +306,7 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                     m_impl->codec_ctx->sample_rate,
                     AV_ROUND_UP));
                 max_flush_samples > 0) {
-                std::vector<float> converted(max_flush_samples * channels);
+                std::vector<float> converted(static_cast<size_t>(max_flush_samples) * channels);
                 uint8_t *out_data[1] = {reinterpret_cast<uint8_t *>(converted.data())};
                 if (int out_samples = swr_convert(
                         m_impl->swr_ctx,
@@ -281,7 +318,7 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                     m_impl->fifo_buffer.insert(
                         m_impl->fifo_buffer.end(),
                         converted.begin(),
-                        converted.begin() + (out_samples * channels));
+                        converted.begin() + (static_cast<size_t>(out_samples) * channels));
                 }
             }
 
@@ -308,7 +345,7 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                         m_impl->codec_ctx->sample_rate,
                         AV_ROUND_UP));
                     if (max_out_samples < 128) max_out_samples = 128;
-                    std::vector<float> converted(max_out_samples * channels);
+                    std::vector<float> converted(static_cast<size_t>(max_out_samples) * channels);
                     uint8_t *out_data[1] = {reinterpret_cast<uint8_t *>(converted.data())};
 
                     int out_samples = swr_convert(
@@ -322,7 +359,7 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                         m_impl->fifo_buffer.insert(
                             m_impl->fifo_buffer.end(),
                             converted.begin(),
-                            converted.begin() + (out_samples * channels));
+                            converted.begin() + (static_cast<size_t>(out_samples) * channels));
                     }
                     av_frame_unref(m_impl->frame);
                 }
@@ -390,6 +427,8 @@ bool AudioDecoder::seek_seconds(double seconds) {
     m_impl->fifo_buffer.clear();
     m_impl->fifo_read_offset = 0;
     m_impl->eof_reached = false;
+    m_impl->has_read_error = false;
+    m_impl->last_error.clear();
     m_impl->current_frame = static_cast<uint64_t>(seconds * m_impl->sample_rate);
 
     return true;

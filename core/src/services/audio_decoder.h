@@ -45,6 +45,8 @@ class AudioDecoder {
     uint64_t get_total_frames() const;
     double get_duration() const;
     uint64_t get_current_frame() const;
+    bool has_read_error() const;
+    const std::string &get_last_error() const;
 
   private:
     struct Impl;
