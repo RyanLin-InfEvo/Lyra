@@ -59,9 +59,25 @@ class MockLyraState {
   String _audioOutputDeviceId = 'default';
   double _audioVolume = 1.0;
   String _configUpdatedAt = '2026-01-01T00:00:00.000Z';
+  Map<String, Map<String, String>> _orphanPruneFailures = {};
   EngineConfig _engineConfig = EngineConfig.defaults(
     storageRoot: MockLyraSeed.mockStorageRoot,
   );
+
+  /// Registers a simulated disk/DB removal failure for [fileHash] during
+  /// non-dry-run `cas.prune_orphans` calls.
+  void setOrphanPruneFailure(
+    String fileHash, {
+    required String reason,
+    String stage = 'remove',
+    String? path,
+  }) {
+    _orphanPruneFailures[fileHash.toLowerCase()] = {
+      'reason': reason,
+      'stage': stage,
+      'path': ?path,
+    };
+  }
 
   MockLyraState() {
     reset();
@@ -108,6 +124,7 @@ class MockLyraState {
     _diskUntracked = _cloneListOfMaps(
       MockLyraSeed.createInitialDiskUntrackedFiles(),
     );
+    _orphanPruneFailures = {};
     _audioDevices = _cloneListOfMaps(MockLyraSeed.createInitialAudioDevices());
 
     _texts = [];
@@ -5193,36 +5210,64 @@ class MockLyraState {
               .where((o) => filterHashes!.contains(o['file_hash']))
               .toList();
 
+    if (dryRun) {
+      int dryRunBytes = 0;
+      for (final o in matched) {
+        dryRunBytes += (o['file_size'] as int?) ?? 0;
+      }
+      return ok({
+        'dry_run': true,
+        'deleted_count': matched.length,
+        'freed_bytes': dryRunBytes,
+        'orphans': matched,
+        'failed_files': <Map<String, dynamic>>[],
+      });
+    }
+
+    final deleted = <Map<String, dynamic>>[];
+    final failedFiles = <Map<String, dynamic>>[];
     int freedBytes = 0;
     for (final o in matched) {
-      freedBytes += (o['file_size'] as int?) ?? 0;
-    }
-
-    if (!dryRun) {
-      final dbHashesToDelete = matched
-          .where((o) => o['source'] == 'db_orphan')
-          .map((o) => o['file_hash'] as String)
-          .toSet();
-      final diskHashesToDelete = matched
-          .where((o) => o['source'] == 'disk_untracked')
-          .map((o) => o['file_hash'] as String)
-          .toSet();
-
-      _assets.removeWhere((a) => dbHashesToDelete.contains(a['file_hash']));
-      _sourceData.removeWhere((s) => dbHashesToDelete.contains(s['file_hash']));
-      for (final h in dbHashesToDelete) {
-        _orphanInspections.remove(h);
+      final hash = o['file_hash'] as String;
+      final failure = _orphanPruneFailures[hash.toLowerCase()];
+      if (failure != null) {
+        failedFiles.add({
+          'file_hash': hash,
+          'source': o['source']?.toString() ?? 'db_orphan',
+          'path': failure['path'] ?? o['path']?.toString() ?? '',
+          'stage': failure['stage'] ?? 'remove',
+          'reason': failure['reason'] ?? 'Failed to remove file',
+        });
+      } else {
+        deleted.add(o);
+        freedBytes += (o['file_size'] as int?) ?? 0;
       }
-      _diskUntracked.removeWhere(
-        (u) => diskHashesToDelete.contains(u['file_hash']),
-      );
     }
+
+    final dbHashesToDelete = deleted
+        .where((o) => o['source'] == 'db_orphan')
+        .map((o) => o['file_hash'] as String)
+        .toSet();
+    final diskHashesToDelete = deleted
+        .where((o) => o['source'] == 'disk_untracked')
+        .map((o) => o['file_hash'] as String)
+        .toSet();
+
+    _assets.removeWhere((a) => dbHashesToDelete.contains(a['file_hash']));
+    _sourceData.removeWhere((s) => dbHashesToDelete.contains(s['file_hash']));
+    for (final h in dbHashesToDelete) {
+      _orphanInspections.remove(h);
+    }
+    _diskUntracked.removeWhere(
+      (u) => diskHashesToDelete.contains(u['file_hash']),
+    );
 
     return ok({
-      'dry_run': dryRun,
-      'deleted_count': matched.length,
+      'dry_run': false,
+      'deleted_count': deleted.length,
       'freed_bytes': freedBytes,
-      'orphans': matched,
+      'orphans': deleted,
+      'failed_files': failedFiles,
     });
   }
 

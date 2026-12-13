@@ -95,7 +95,9 @@ void main() {
 
       bridge.removeMockHandler('custom.ping');
       final fallbackRes = await bridge.executeCommand('custom.ping');
-      expect(fallbackRes['status'], equals('success'));
+      expect(fallbackRes['code'], equals(404));
+      expect(fallbackRes['status'], equals('error'));
+      expect((fallbackRes['error'] as Map)['type'], equals('UnknownCommand'));
       expect(fallbackRes['echo'], isNull);
 
       bridge.registerMockHandler(

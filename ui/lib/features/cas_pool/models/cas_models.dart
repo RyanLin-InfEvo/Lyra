@@ -375,6 +375,55 @@ class CasOrphanItem {
   }
 }
 
+/// Per-file failure entry reported in `cas.prune_orphans` `failed_files`.
+@immutable
+class CasPruneFailedFile {
+  final String fileHash;
+  final String source;
+  final String path;
+  final String stage;
+  final String reason;
+
+  const CasPruneFailedFile({
+    required this.fileHash,
+    this.source = 'db_orphan',
+    this.path = '',
+    this.stage = 'remove',
+    required this.reason,
+  });
+
+  bool get isDiskUntracked => source == 'disk_untracked';
+  bool get isDbOrphan => source == 'db_orphan';
+  bool get isPruneStaging => source == 'prune_staging';
+  String get sourceLabel => switch (source) {
+    'disk_untracked' => 'Disk Untracked',
+    'db_orphan' => 'DB Orphan',
+    'prune_staging' => 'Prune Staging',
+    _ => source,
+  };
+
+  String get shortHash =>
+      fileHash.length > 12 ? fileHash.substring(0, 12) : fileHash;
+
+  factory CasPruneFailedFile.fromJson(Map<String, dynamic> json) {
+    return CasPruneFailedFile(
+      fileHash: json['file_hash']?.toString() ?? '',
+      source: json['source']?.toString() ?? 'db_orphan',
+      path: json['path']?.toString() ?? '',
+      stage: json['stage']?.toString() ?? 'remove',
+      reason: json['reason']?.toString() ?? 'Unknown error',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'file_hash': fileHash,
+    'source': source,
+    'path': path,
+    'stage': stage,
+    'reason': reason,
+  };
+}
+
 /// Result payload returned by `cas.prune_orphans`.
 @immutable
 class CasPruneResult {
@@ -382,13 +431,17 @@ class CasPruneResult {
   final int deletedCount;
   final int freedBytes;
   final List<CasOrphanItem> orphans;
+  final List<CasPruneFailedFile> failedFiles;
 
   const CasPruneResult({
     required this.dryRun,
     this.deletedCount = 0,
     this.freedBytes = 0,
     this.orphans = const [],
+    this.failedFiles = const [],
   });
+
+  bool get hasFailures => failedFiles.isNotEmpty;
 
   factory CasPruneResult.fromJson(Map<String, dynamic> json) {
     final rawOrphans = json['orphans'];
@@ -399,11 +452,23 @@ class CasPruneResult {
               .toList()
         : const <CasOrphanItem>[];
 
+    final rawFailed = json['failed_files'];
+    final failedFiles = rawFailed is List
+        ? rawFailed
+              .whereType<Map>()
+              .map(
+                (f) =>
+                    CasPruneFailedFile.fromJson(Map<String, dynamic>.from(f)),
+              )
+              .toList()
+        : const <CasPruneFailedFile>[];
+
     return CasPruneResult(
       dryRun: _parseBool(json['dry_run']),
       deletedCount: _parseInt(json['deleted_count']),
       freedBytes: _parseInt(json['freed_bytes']),
       orphans: orphans,
+      failedFiles: failedFiles,
     );
   }
 }

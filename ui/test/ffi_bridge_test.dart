@@ -261,7 +261,12 @@ void main() {
 
       bridge.removeMockHandler('CustomAction');
       final fallbackRes = await bridge.executeCommand('CustomAction');
-      expect(fallbackRes['code'], equals(200));
+      expect(fallbackRes['code'], equals(404));
+      expect(fallbackRes['status'], equals('error'));
+      expect(
+        (fallbackRes['error'] as Map<String, dynamic>)['type'],
+        equals('UnknownCommand'),
+      );
       expect(fallbackRes['custom'], isNull);
 
       bridge.registerMockHandler('ListTracks', (params) async {

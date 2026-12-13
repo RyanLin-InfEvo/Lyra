@@ -45,6 +45,8 @@ class OrphanInspectionDialog extends StatefulWidget {
 class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
   late final ScrollController _scrollController;
   List<CasOrphanItem> _orphans = const [];
+  List<CasPruneFailedFile> _failedFiles = const [];
+  int _lastDeletedCount = 0;
   final Set<String> _selectedHashes = {};
   final Set<String> _expandedHashes = {};
   bool _isLoading = true;
@@ -78,6 +80,8 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
+      _failedFiles = const [];
+      _lastDeletedCount = 0;
     });
     try {
       final result = await widget.controller.inspectOrphans();
@@ -149,6 +153,8 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
     setState(() {
       _isDeleting = true;
       _errorMessage = null;
+      _failedFiles = const [];
+      _lastDeletedCount = 0;
     });
     final selected = _selectedHashes.toList();
     final result = await widget.controller.pruneOrphans(
@@ -156,11 +162,58 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
       fileHashes: selected,
     );
     if (!mounted) return;
-    final err = widget.controller.lastErrorMessage;
+    if (result['skipped'] == true) {
+      setState(() {
+        _isDeleting = false;
+      });
+      return;
+    }
+    final err = result['error']?.toString();
     if (err != null && err.isNotEmpty) {
       setState(() {
         _isDeleting = false;
         _errorMessage = err;
+      });
+      return;
+    }
+    final failedFiles = CasPruneResult.fromJson(result).failedFiles;
+    final deletedCount = (result['deleted_count'] as int?) ?? 0;
+    final hasPostCommitDbUnlinkFailure = failedFiles.any(
+      (f) => f.isDbOrphan && f.stage == 'remove',
+    );
+    if (failedFiles.isNotEmpty) {
+      if ((deletedCount > 0 || hasPostCommitDbUnlinkFailure) &&
+          widget.onPruned != null) {
+        await widget.onPruned!(result);
+        if (!mounted) return;
+      }
+      final failedHashesLower = failedFiles
+          .map((f) => f.fileHash.toLowerCase())
+          .toSet();
+      final selectedSetLower = selected.map((h) => h.toLowerCase()).toSet();
+      final remaining = _orphans
+          .where(
+            (o) =>
+                !selectedSetLower.contains(o.fileHash.toLowerCase()) ||
+                failedHashesLower.contains(o.fileHash.toLowerCase()),
+          )
+          .toList();
+      final remainingHashes = remaining.map((o) => o.fileHash).toSet();
+      setState(() {
+        _isDeleting = false;
+        _failedFiles = failedFiles;
+        _lastDeletedCount = deletedCount;
+        _orphans = remaining;
+        _expandedHashes.removeWhere((h) => !remainingHashes.contains(h));
+        _selectedHashes
+          ..clear()
+          ..addAll(
+            remaining
+                .where(
+                  (o) => failedHashesLower.contains(o.fileHash.toLowerCase()),
+                )
+                .map((o) => o.fileHash),
+          );
       });
       return;
     }
@@ -210,7 +263,11 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
                     key: const Key('orphan_dialog_cancel_button'),
                     size: LyraButtonSize.sm,
                     onPressed: _isDeleting ? null : widget.onClose,
-                    child: const Text('Cancel'),
+                    child: Text(
+                      _orphans.isEmpty && _failedFiles.isNotEmpty
+                          ? 'Close'
+                          : 'Cancel',
+                    ),
                   ),
                   LyraButton.destructive(
                     key: const Key('orphan_dialog_confirm_button'),
@@ -269,6 +326,10 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
       );
     }
 
+    if (_orphans.isEmpty && _failedFiles.isNotEmpty) {
+      return _buildFailedFilesBanner(tokens);
+    }
+
     if (_orphans.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: LyraSpacing.xl),
@@ -317,6 +378,10 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
               ).copyWith(color: tokens.destructive),
             ),
           ),
+          const SizedBox(height: LyraSpacing.sm),
+        ],
+        if (_failedFiles.isNotEmpty) ...[
+          _buildFailedFilesBanner(tokens),
           const SizedBox(height: LyraSpacing.sm),
         ],
         // Selection Summary Toolbar
@@ -381,6 +446,65 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildFailedFilesBanner(LyraThemeTokens tokens) {
+    final failCount = _failedFiles.length;
+    final noun = failCount == 1 ? 'file' : 'files';
+    final heading = _lastDeletedCount > 0
+        ? 'Failed to delete $failCount $noun ($_lastDeletedCount deleted).'
+        : 'Failed to delete $failCount $noun.';
+
+    return Container(
+      key: const Key('orphan_prune_failed_files_banner'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: LyraSpacing.md,
+        vertical: LyraSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: tokens.destructive.withValues(alpha: 0.12),
+        borderRadius: LyraRadius.smRadius,
+        border: Border.all(color: tokens.destructive.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            heading,
+            style: LyraTypography.small(
+              tokens,
+            ).copyWith(color: tokens.destructive, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: LyraSpacing.xs),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 120.0),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: _failedFiles.map((f) {
+                  final label = f.shortHash.isNotEmpty
+                      ? f.shortHash
+                      : f.sourceLabel;
+                  final pathSuffix = f.path.isNotEmpty ? ' · ${f.path}' : '';
+                  return Padding(
+                    padding: const EdgeInsets.only(top: LyraSpacing.xs),
+                    child: Text(
+                      '$label [${f.stage}]: ${f.reason}$pathSuffix',
+                      style: LyraTypography.small(
+                        tokens,
+                      ).copyWith(color: tokens.destructive),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 

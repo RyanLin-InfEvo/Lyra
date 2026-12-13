@@ -1011,5 +1011,392 @@ void main() {
         expect(find.byType(ShadContextMenuRegion), findsWidgets);
       },
     );
+
+    testWidgets(
+      'OrphanInspectionDialog stays open and displays failed_files banner on partial prune failure',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const okHash =
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        const failHash =
+            'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+
+        bridge.registerMockHandler('cas.prune_orphans', (_) {
+          return {
+            'code': 200,
+            'data': {
+              'dry_run': false,
+              'deleted_count': 1,
+              'freed_bytes': 1024,
+              'orphans': const [
+                {'file_hash': okHash, 'source': 'db_orphan', 'file_size': 1024},
+              ],
+              'failed_files': const [
+                {
+                  'file_hash': failHash,
+                  'source': 'db_orphan',
+                  'path': '/cas/objects/bb/$failHash.flac',
+                  'stage': 'remove',
+                  'reason': 'Permission denied',
+                },
+              ],
+            },
+          };
+        });
+
+        final controller = CasController(bridge: bridge, autoLoad: false);
+        addTearDown(controller.dispose);
+        var closed = false;
+        var prunedCalls = 0;
+
+        await tester.pumpWidget(
+          ShadApp(
+            home: ShadTheme(
+              data: ShadThemeData(
+                brightness: Brightness.dark,
+                colorScheme: const ShadZincColorScheme.dark(),
+              ),
+              child: LyraDesignSystemScope(
+                factory: const ShadcnFactory(),
+                tokens: LyraThemeTokens.dark(),
+                themeModeNotifier: ValueNotifier(ThemeMode.dark),
+                child: Scaffold(
+                  body: OrphanInspectionDialog(
+                    controller: controller,
+                    initialOrphans: const [
+                      CasOrphanItem(
+                        fileHash: okHash,
+                        source: 'db_orphan',
+                        fileSize: 1024,
+                        mimeType: 'audio/flac',
+                        assetType: 'audio',
+                      ),
+                      CasOrphanItem(
+                        fileHash: failHash,
+                        source: 'db_orphan',
+                        fileSize: 2048,
+                        mimeType: 'audio/flac',
+                        assetType: 'audio',
+                      ),
+                    ],
+                    onPruned: (_) async => prunedCalls++,
+                    onClose: () => closed = true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('orphan_prune_failed_files_banner')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('orphan_dialog_confirm_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(closed, isFalse);
+        expect(prunedCalls, equals(1));
+        expect(
+          find.byKey(const Key('orphan_prune_failed_files_banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Permission denied'), findsOneWidget);
+        expect(find.textContaining('remove'), findsOneWidget);
+        expect(find.text('Delete (1)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'OrphanInspectionDialog skips onPruned when deleted_count is 0 and switches Cancel to Close when no rows remain',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const selectedHash =
+            'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+        const stagingHash =
+            'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+
+        bridge.registerMockHandler('cas.prune_orphans', (_) {
+          return {
+            'code': 200,
+            'data': {
+              'dry_run': false,
+              'deleted_count': 0,
+              'freed_bytes': 0,
+              'orphans': const [],
+              'failed_files': const [
+                {
+                  'file_hash': stagingHash,
+                  'source': 'disk_untracked',
+                  'path': '/cas/tmp/$stagingHash.tmp',
+                  'stage': 'cleanup_staging',
+                  'reason': 'Read-only file system',
+                },
+              ],
+            },
+          };
+        });
+
+        final controller = CasController(bridge: bridge, autoLoad: false);
+        addTearDown(controller.dispose);
+        var closed = false;
+        var prunedCalls = 0;
+
+        await tester.pumpWidget(
+          ShadApp(
+            home: ShadTheme(
+              data: ShadThemeData(
+                brightness: Brightness.dark,
+                colorScheme: const ShadZincColorScheme.dark(),
+              ),
+              child: LyraDesignSystemScope(
+                factory: const ShadcnFactory(),
+                tokens: LyraThemeTokens.dark(),
+                themeModeNotifier: ValueNotifier(ThemeMode.dark),
+                child: Scaffold(
+                  body: OrphanInspectionDialog(
+                    controller: controller,
+                    initialOrphans: const [
+                      CasOrphanItem(
+                        fileHash: selectedHash,
+                        source: 'db_orphan',
+                        fileSize: 512,
+                        mimeType: 'audio/flac',
+                        assetType: 'audio',
+                      ),
+                    ],
+                    onPruned: (_) async => prunedCalls++,
+                    onClose: () => closed = true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('orphan_dialog_confirm_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(closed, isFalse);
+        expect(prunedCalls, equals(0));
+        expect(
+          find.byKey(const Key('orphan_prune_failed_files_banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Read-only file system'), findsOneWidget);
+        expect(find.text('Close'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'OrphanInspectionDialog shows failed_files with mixed-case hash even when trailing cas.stats fails',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const okUpper =
+            'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        const failUpper =
+            'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+
+        bridge.registerMockHandler('cas.prune_orphans', (_) {
+          return {
+            'code': 200,
+            'data': {
+              'dry_run': false,
+              'deleted_count': 1,
+              'freed_bytes': 1024,
+              'orphans': const [
+                {
+                  'file_hash': okUpper,
+                  'source': 'db_orphan',
+                  'file_size': 1024,
+                },
+              ],
+              'failed_files': [
+                {
+                  'file_hash': failUpper.toLowerCase(),
+                  'source': 'db_orphan',
+                  'stage': 'remove',
+                  'reason': 'Permission denied',
+                },
+              ],
+            },
+          };
+        });
+        bridge.registerMockHandler('cas.stats', (_) {
+          return {
+            'code': 500,
+            'status': 'error',
+            'error': {'type': 'InternalError', 'message': 'stats failed'},
+          };
+        });
+
+        final controller = CasController(bridge: bridge, autoLoad: false);
+        addTearDown(controller.dispose);
+        var closed = false;
+        var prunedCalls = 0;
+
+        await tester.pumpWidget(
+          ShadApp(
+            home: ShadTheme(
+              data: ShadThemeData(
+                brightness: Brightness.dark,
+                colorScheme: const ShadZincColorScheme.dark(),
+              ),
+              child: LyraDesignSystemScope(
+                factory: const ShadcnFactory(),
+                tokens: LyraThemeTokens.dark(),
+                themeModeNotifier: ValueNotifier(ThemeMode.dark),
+                child: Scaffold(
+                  body: OrphanInspectionDialog(
+                    controller: controller,
+                    initialOrphans: const [
+                      CasOrphanItem(
+                        fileHash: okUpper,
+                        source: 'db_orphan',
+                        fileSize: 1024,
+                        mimeType: 'audio/flac',
+                        assetType: 'audio',
+                      ),
+                      CasOrphanItem(
+                        fileHash: failUpper,
+                        source: 'db_orphan',
+                        fileSize: 2048,
+                        mimeType: 'audio/flac',
+                        assetType: 'audio',
+                      ),
+                    ],
+                    onPruned: (_) async => prunedCalls++,
+                    onClose: () => closed = true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('orphan_dialog_confirm_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(closed, isFalse);
+        expect(prunedCalls, equals(1));
+        expect(
+          find.byKey(const Key('orphan_prune_failed_files_banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Permission denied'), findsOneWidget);
+        expect(find.text('Delete (1)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'OrphanInspectionDialog triggers onPruned when deleted_count is 0 for post-commit db_orphan remove failure',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const failHash =
+            'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+
+        bridge.registerMockHandler('cas.prune_orphans', (_) {
+          return {
+            'code': 200,
+            'data': {
+              'dry_run': false,
+              'deleted_count': 0,
+              'freed_bytes': 0,
+              'orphans': const [],
+              'failed_files': const [
+                {
+                  'file_hash': failHash,
+                  'source': 'db_orphan',
+                  'stage': 'remove',
+                  'reason': 'Text file busy',
+                },
+              ],
+            },
+          };
+        });
+
+        final controller = CasController(bridge: bridge, autoLoad: false);
+        addTearDown(controller.dispose);
+        var closed = false;
+        var prunedCalls = 0;
+
+        await tester.pumpWidget(
+          ShadApp(
+            home: ShadTheme(
+              data: ShadThemeData(
+                brightness: Brightness.dark,
+                colorScheme: const ShadZincColorScheme.dark(),
+              ),
+              child: LyraDesignSystemScope(
+                factory: const ShadcnFactory(),
+                tokens: LyraThemeTokens.dark(),
+                themeModeNotifier: ValueNotifier(ThemeMode.dark),
+                child: Scaffold(
+                  body: OrphanInspectionDialog(
+                    controller: controller,
+                    initialOrphans: const [
+                      CasOrphanItem(
+                        fileHash: failHash,
+                        source: 'db_orphan',
+                        fileSize: 512,
+                        mimeType: 'audio/flac',
+                        assetType: 'audio',
+                      ),
+                    ],
+                    onPruned: (_) async => prunedCalls++,
+                    onClose: () => closed = true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('orphan_dialog_confirm_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(closed, isFalse);
+        expect(prunedCalls, equals(1));
+        expect(find.textContaining('Text file busy'), findsOneWidget);
+        expect(find.text('Delete (1)'), findsOneWidget);
+      },
+    );
   });
 }

@@ -151,6 +151,22 @@ class MockLyraBridge implements LyraBridge {
     registerDefaultMockHandlers();
   }
 
+  /// Test helper that configures a simulated per-file failure returned in
+  /// `cas.prune_orphans` `failed_files` when `dry_run` is false.
+  void setOrphanPruneFailure(
+    String fileHash, {
+    required String reason,
+    String stage = 'remove',
+    String? path,
+  }) {
+    _state.setOrphanPruneFailure(
+      fileHash,
+      reason: reason,
+      stage: stage,
+      path: path,
+    );
+  }
+
   /// Executes a command against registered mock handlers or built-in defaults.
   Future<Map<String, dynamic>> dispatchMockCommand(
     String action,
@@ -175,17 +191,11 @@ class MockLyraBridge implements LyraBridge {
       return await handler(params);
     }
 
-    // Default mock response generator for unregistered custom actions
-    return {
-      'code': 200,
-      'status': 'success',
-      'action': action,
-      'data': <String, dynamic>{},
-      'message': 'Mock response for $action',
-    };
+    // Mirror Core router rejection for unregistered commands (404 UnknownCommand).
+    return MockLyraState.err(404, 'UnknownCommand', 'Unknown command: $action');
   }
 
-  /// Registers stateful mock handlers for all 89 Core RPC commands.
+  /// Registers stateful mock handlers for all 106 Core RPC commands (plus legacy aliases).
   void registerDefaultMockHandlers() {
     _state.reset();
     _audioPlayer.reset();

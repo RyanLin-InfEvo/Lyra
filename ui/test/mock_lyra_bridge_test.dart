@@ -1650,5 +1650,83 @@ void main() {
         expect(missingTrack['error']['type'], equals('TrackNotFound'));
       },
     );
+
+    test(
+      'returns 404 UnknownCommand for unregistered RPC actions',
+      () async {
+        final res = await bridge.executeCommand('TotallyUnknownRpc', {
+          'foo': 'bar',
+        });
+        expect(res['code'], equals(404));
+        expect(res['status'], equals('error'));
+        final err = res['error'] as Map<String, dynamic>;
+        expect(err['type'], equals('UnknownCommand'));
+        expect(err['message'], contains('Unknown command: TotallyUnknownRpc'));
+      },
+    );
+
+    test(
+      'cas.prune_orphans reports configured failed_files only on non-dry-run and keeps failed blobs',
+      () async {
+        final inspectRes = await bridge.executeCommand('cas.prune_orphans', {
+          'dry_run': true,
+        });
+        expect(inspectRes['code'], equals(200));
+        final inspectData = inspectRes['data'] as Map<String, dynamic>;
+        final orphans = (inspectData['orphans'] as List)
+            .cast<Map<String, dynamic>>();
+        expect(orphans, isNotEmpty);
+
+        final failTarget = orphans.first;
+        final failHash = failTarget['file_hash'] as String;
+        final expectedSucceeded = orphans.length - 1;
+        final expectedFreed = orphans
+            .skip(1)
+            .fold<int>(0, (sum, o) => sum + (o['file_size'] as int));
+
+        bridge.setOrphanPruneFailure(
+          failHash,
+          reason: 'Permission denied',
+          stage: 'remove',
+          path: '/cas/objects/${failHash.substring(0, 2)}/$failHash.flac',
+        );
+
+        // dry_run must still return empty failed_files
+        final dryRes = await bridge.executeCommand('cas.prune_orphans', {
+          'dry_run': true,
+        });
+        expect(dryRes['code'], equals(200));
+        expect(dryRes['data']['failed_files'], isEmpty);
+
+        final pruneRes = await bridge.executeCommand('cas.prune_orphans', {
+          'dry_run': false,
+        });
+        expect(pruneRes['code'], equals(200));
+        final pruneData = pruneRes['data'] as Map<String, dynamic>;
+        expect(pruneData['deleted_count'], equals(expectedSucceeded));
+        expect(pruneData['freed_bytes'], equals(expectedFreed));
+
+        final deletedOrphans = (pruneData['orphans'] as List)
+            .cast<Map<String, dynamic>>();
+        expect(deletedOrphans.any((o) => o['file_hash'] == failHash), isFalse);
+
+        final failedFiles = (pruneData['failed_files'] as List)
+            .cast<Map<String, dynamic>>();
+        expect(failedFiles, hasLength(1));
+        expect(failedFiles.first['file_hash'], equals(failHash));
+        expect(failedFiles.first['source'], equals(failTarget['source']));
+        expect(failedFiles.first['stage'], equals('remove'));
+        expect(failedFiles.first['reason'], equals('Permission denied'));
+        expect(failedFiles.first['path'], contains(failHash));
+
+        // Failed orphan remains on follow-up inspection
+        final afterRes = await bridge.executeCommand('cas.prune_orphans', {
+          'dry_run': true,
+        });
+        final remaining = (afterRes['data']['orphans'] as List)
+            .cast<Map<String, dynamic>>();
+        expect(remaining.any((o) => o['file_hash'] == failHash), isTrue);
+      },
+    );
   });
 }

@@ -33,6 +33,7 @@ class CasController extends ChangeNotifier {
   CasStats? _stats;
   CasVerifyResult? _lastVerifyResult;
   List<CasOrphanItem> _lastInspectedOrphans = const [];
+  List<CasPruneFailedFile> _lastPruneFailedFiles = const [];
   String? _lastErrorMessage;
 
   // Fallback metrics when running without a bridge (e.g. isolated widget/unit tests)
@@ -94,6 +95,10 @@ class CasController extends ChangeNotifier {
   /// Most recent dry-run orphan inspection items.
   List<CasOrphanItem> get lastInspectedOrphans =>
       List.unmodifiable(_lastInspectedOrphans);
+
+  /// Per-file failures reported by the most recent non-dry-run `cas.prune_orphans`.
+  List<CasPruneFailedFile> get lastPruneFailedFiles =>
+      List.unmodifiable(_lastPruneFailedFiles);
 
   /// Error message from the most recent failed CAS RPC, if any.
   String? get lastErrorMessage => _lastErrorMessage;
@@ -458,6 +463,7 @@ class CasController extends ChangeNotifier {
 
     _isInspectingOrphans = true;
     _lastErrorMessage = null;
+    _lastPruneFailedFiles = const [];
     notifyListeners();
 
     try {
@@ -500,6 +506,8 @@ class CasController extends ChangeNotifier {
         'deleted_count': 0,
         'freed_bytes': 0,
         'dry_run': dryRun,
+        'skipped': true,
+        'failed_files': const <Map<String, dynamic>>[],
       };
     }
 
@@ -512,12 +520,14 @@ class CasController extends ChangeNotifier {
           'deleted_count': orphanedCount,
           'freed_bytes': orphanedBytes,
           'dry_run': true,
+          'failed_files': const <Map<String, dynamic>>[],
         };
       }
       final freedCount = orphanedCount;
       final freedBytes = orphanedBytes;
       _orphanedCount = 0;
       _orphanedBytes = 0;
+      _lastPruneFailedFiles = const [];
       if (_stats != null) {
         _stats = _stats!.copyWith(orphanedCount: 0, orphanedBytes: 0);
       }
@@ -528,6 +538,7 @@ class CasController extends ChangeNotifier {
         'deleted_count': freedCount,
         'freed_bytes': freedBytes,
         'dry_run': false,
+        'failed_files': const <Map<String, dynamic>>[],
       };
     }
 
@@ -540,15 +551,19 @@ class CasController extends ChangeNotifier {
         'freed_bytes': result.freedBytes,
         'dry_run': true,
         'orphans': result.orphans,
+        'failed_files': result.failedFiles.map((f) => f.toJson()).toList(),
       };
     }
 
     _isPruning = true;
     _lastErrorMessage = null;
+    _lastPruneFailedFiles = const [];
     notifyListeners();
 
     int deletedCount = 0;
     int freedBytes = 0;
+    List<CasPruneFailedFile> failedFiles = const [];
+    String? pruneError;
     try {
       final params = <String, dynamic>{
         'dry_run': false,
@@ -562,6 +577,7 @@ class CasController extends ChangeNotifier {
           'deleted_count': 0,
           'freed_bytes': 0,
           'dry_run': false,
+          'failed_files': const <Map<String, dynamic>>[],
         };
       }
       final data = _extractDataMap(response);
@@ -569,19 +585,34 @@ class CasController extends ChangeNotifier {
         final result = CasPruneResult.fromJson(data);
         deletedCount = result.deletedCount;
         freedBytes = result.freedBytes;
-        final removedHashes = result.orphans.map((o) => o.fileHash).toSet();
-        if (removedHashes.isNotEmpty) {
+        failedFiles = result.failedFiles;
+        _lastPruneFailedFiles = failedFiles;
+        final failedHashesLower = failedFiles
+            .map((f) => f.fileHash.toLowerCase())
+            .toSet();
+        final removedHashesLower = result.orphans
+            .map((o) => o.fileHash.toLowerCase())
+            .where((h) => !failedHashesLower.contains(h))
+            .toSet();
+        if (removedHashesLower.isNotEmpty) {
           _casObjects = _casObjects
-              .where((obj) => !removedHashes.contains(obj.hash))
+              .where(
+                (obj) => !removedHashesLower.contains(obj.hash.toLowerCase()),
+              )
               .toList();
           _lastInspectedOrphans = _lastInspectedOrphans
-              .where((o) => !removedHashes.contains(o.fileHash))
+              .where(
+                (o) => !removedHashesLower.contains(o.fileHash.toLowerCase()),
+              )
               .toList();
         }
+      } else {
+        pruneError = _lastErrorMessage ?? 'Failed to prune orphaned objects';
       }
     } catch (e) {
+      pruneError = e.toString();
       if (!_disposed) {
-        _lastErrorMessage = e.toString();
+        _lastErrorMessage = pruneError;
       }
     } finally {
       _isPruning = false;
@@ -600,6 +631,8 @@ class CasController extends ChangeNotifier {
       'deleted_count': deletedCount,
       'freed_bytes': freedBytes,
       'dry_run': false,
+      'failed_files': failedFiles.map((f) => f.toJson()).toList(),
+      'error': ?pruneError,
     };
   }
 

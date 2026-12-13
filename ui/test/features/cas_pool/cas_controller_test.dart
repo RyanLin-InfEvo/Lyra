@@ -440,5 +440,248 @@ void main() {
         expect(controller.lastErrorMessage, contains('Disk I/O failure'));
       },
     );
+
+    test('CasPruneResult.fromJson parses failed_files entries accurately', () {
+      final result = CasPruneResult.fromJson({
+        'dry_run': false,
+        'deleted_count': 1,
+        'freed_bytes': 2048,
+        'orphans': const [],
+        'failed_files': const [
+          {
+            'file_hash':
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            'source': 'disk_untracked',
+            'path': '/cas/objects/aa/aaa.flac',
+            'stage': 'remove',
+            'reason': 'Permission denied',
+          },
+        ],
+      });
+      expect(result.hasFailures, isTrue);
+      expect(result.failedFiles, hasLength(1));
+      expect(result.failedFiles.first.source, equals('disk_untracked'));
+      expect(result.failedFiles.first.stage, equals('remove'));
+      expect(result.failedFiles.first.reason, equals('Permission denied'));
+      expect(result.failedFiles.first.path, equals('/cas/objects/aa/aaa.flac'));
+    });
+
+    test(
+      'pruneOrphans surfaces failed_files, preserves failed hashes, and inspectOrphans clears stale failures',
+      () async {
+        const okHash =
+            '1111111111111111111111111111111111111111111111111111111111111111';
+        const failHash =
+            '2222222222222222222222222222222222222222222222222222222222222222';
+
+        bridge.registerMockHandler('cas.prune_orphans', (params) {
+          if (params['dry_run'] == true) {
+            return {
+              'code': 200,
+              'data': {
+                'dry_run': true,
+                'deleted_count': 2,
+                'freed_bytes': 3000,
+                'orphans': [
+                  {
+                    'file_hash': okHash,
+                    'source': 'db_orphan',
+                    'file_size': 1000,
+                    'mime_type': 'audio/flac',
+                    'asset_type': 'audio',
+                  },
+                  {
+                    'file_hash': failHash,
+                    'source': 'db_orphan',
+                    'file_size': 2000,
+                    'mime_type': 'audio/flac',
+                    'asset_type': 'audio',
+                  },
+                ],
+                'failed_files': const [],
+              },
+            };
+          }
+          return {
+            'code': 200,
+            'data': {
+              'dry_run': false,
+              'deleted_count': 1,
+              'freed_bytes': 1000,
+              'orphans': [
+                {'file_hash': okHash, 'source': 'db_orphan', 'file_size': 1000},
+              ],
+              'failed_files': [
+                {
+                  'file_hash': failHash,
+                  'source': 'db_orphan',
+                  'path': '/cas/objects/22/$failHash.flac',
+                  'stage': 'remove',
+                  'reason': 'Resource busy',
+                },
+              ],
+            },
+          };
+        });
+
+        final controller = CasController(bridge: bridge, autoLoad: false);
+        addTearDown(controller.dispose);
+        controller.setCasObjects([
+          CasObject(
+            hash: okHash,
+            sizeBytes: 1000,
+            mimeType: 'audio/flac',
+            createdAt: DateTime.parse('2026-01-01T00:00:00Z'),
+            assetType: 'audio',
+            references: 0,
+          ),
+          CasObject(
+            hash: failHash,
+            sizeBytes: 2000,
+            mimeType: 'audio/flac',
+            createdAt: DateTime.parse('2026-01-01T00:00:00Z'),
+            assetType: 'audio',
+            references: 0,
+          ),
+        ]);
+
+        await controller.inspectOrphans();
+        final res = await controller.pruneOrphans(
+          dryRun: false,
+          fileHashes: const [okHash, failHash],
+        );
+
+        expect(res['deleted_count'], equals(1));
+        expect((res['failed_files'] as List), hasLength(1));
+        expect(controller.lastPruneFailedFiles, hasLength(1));
+        expect(
+          controller.lastPruneFailedFiles.first.fileHash,
+          equals(failHash),
+        );
+        expect(controller.casObjects.map((o) => o.hash), equals([failHash]));
+        expect(
+          controller.lastInspectedOrphans.map((o) => o.fileHash),
+          equals([failHash]),
+        );
+
+        await controller.inspectOrphans();
+        expect(controller.lastPruneFailedFiles, isEmpty);
+      },
+    );
+
+    test(
+      'CasPruneFailedFile maps prune_staging and preserves unknown source labels',
+      () {
+        const disk = CasPruneFailedFile(
+          fileHash: '',
+          source: 'disk_untracked',
+          reason: 'err',
+        );
+        const db = CasPruneFailedFile(
+          fileHash: '',
+          source: 'db_orphan',
+          reason: 'err',
+        );
+        const staging = CasPruneFailedFile(
+          fileHash: '',
+          source: 'prune_staging',
+          reason: 'err',
+        );
+        const other = CasPruneFailedFile(
+          fileHash: '',
+          source: 'future_source',
+          reason: 'err',
+        );
+        expect(disk.sourceLabel, equals('Disk Untracked'));
+        expect(db.sourceLabel, equals('DB Orphan'));
+        expect(staging.isPruneStaging, isTrue);
+        expect(staging.sourceLabel, equals('Prune Staging'));
+        expect(other.sourceLabel, equals('future_source'));
+      },
+    );
+
+    test(
+      'pruneOrphans matches failed hashes case-insensitively and ignores trailing cas.stats error',
+      () async {
+        const okUpper =
+            'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        const failUpper =
+            'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+        final failLower = failUpper.toLowerCase();
+
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+
+        bridge.registerMockHandler('cas.prune_orphans', (_) {
+          return {
+            'code': 200,
+            'data': {
+              'dry_run': false,
+              'deleted_count': 1,
+              'freed_bytes': 1000,
+              'orphans': const [
+                {
+                  'file_hash': okUpper,
+                  'source': 'db_orphan',
+                  'file_size': 1000,
+                },
+                {
+                  'file_hash': failUpper,
+                  'source': 'db_orphan',
+                  'file_size': 2000,
+                },
+              ],
+              'failed_files': [
+                {
+                  'file_hash': failLower,
+                  'source': 'db_orphan',
+                  'stage': 'remove',
+                  'reason': 'Device busy',
+                },
+              ],
+            },
+          };
+        });
+        bridge.registerMockHandler('cas.stats', (_) {
+          return {
+            'code': 500,
+            'status': 'error',
+            'error': {'type': 'InternalError', 'message': 'stats I/O failure'},
+          };
+        });
+
+        final controller = CasController(bridge: bridge, autoLoad: false);
+        addTearDown(controller.dispose);
+        controller.setCasObjects([
+          CasObject(
+            hash: okUpper,
+            sizeBytes: 1000,
+            mimeType: 'audio/flac',
+            createdAt: DateTime.parse('2026-01-01T00:00:00Z'),
+            assetType: 'audio',
+            references: 0,
+          ),
+          CasObject(
+            hash: failUpper,
+            sizeBytes: 2000,
+            mimeType: 'audio/flac',
+            createdAt: DateTime.parse('2026-01-01T00:00:00Z'),
+            assetType: 'audio',
+            references: 0,
+          ),
+        ]);
+
+        final res = await controller.pruneOrphans(
+          dryRun: false,
+          fileHashes: const [okUpper, failUpper],
+        );
+
+        expect(res['error'], isNull);
+        expect(res['deleted_count'], equals(1));
+        expect((res['failed_files'] as List), hasLength(1));
+        expect(controller.casObjects.map((o) => o.hash), equals([failUpper]));
+      },
+    );
   });
 }
