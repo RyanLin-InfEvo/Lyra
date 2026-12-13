@@ -23,6 +23,17 @@ extern "C" {
 
 namespace lyra {
 
+namespace {
+std::string format_ffmpeg_error(const char *context, int errnum) {
+    char errbuf[AV_ERROR_MAX_STRING_SIZE] = {};
+    av_strerror(errnum, errbuf, sizeof(errbuf));
+    std::string detail = (errbuf[0] != '\0')
+                             ? std::string(errbuf)
+                             : ("FFmpeg error " + std::to_string(errnum));
+    return std::string(context) + ": " + detail;
+}
+} // namespace
+
 struct AudioDecoder::Impl {
     AVFormatContext *fmt_ctx{nullptr};
     AVCodecContext *codec_ctx{nullptr};
@@ -259,18 +270,29 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
         if (int ret = av_read_frame(m_impl->fmt_ctx, m_impl->packet);
             ret < 0) {
             if (ret != AVERROR_EOF) {
-                char errbuf[AV_ERROR_MAX_STRING_SIZE] = {};
-                av_strerror(ret, errbuf, sizeof(errbuf));
                 m_impl->has_read_error = true;
-                m_impl->last_error = (errbuf[0] != '\0') ? std::string(errbuf) : ("FFmpeg read error " + std::to_string(ret));
+                m_impl->last_error = format_ffmpeg_error("av_read_frame", ret);
                 m_impl->eof_reached = true;
                 break;
             }
             // End of stream - flush decoder
-            avcodec_send_packet(m_impl->codec_ctx, nullptr);
+            int flush_send_ret = avcodec_send_packet(m_impl->codec_ctx, nullptr);
+            if (flush_send_ret < 0 && flush_send_ret != AVERROR_EOF && flush_send_ret != AVERROR(EAGAIN)) {
+                m_impl->has_read_error = true;
+                m_impl->last_error = format_ffmpeg_error("avcodec_send_packet", flush_send_ret);
+                m_impl->eof_reached = true;
+                break;
+            }
             while (true) {
-                if (int r = avcodec_receive_frame(m_impl->codec_ctx, m_impl->frame);
-                    r < 0) break;
+                int r = avcodec_receive_frame(m_impl->codec_ctx, m_impl->frame);
+                if (r == AVERROR_EOF || r == AVERROR(EAGAIN)) {
+                    break;
+                }
+                if (r < 0) {
+                    m_impl->has_read_error = true;
+                    m_impl->last_error = format_ffmpeg_error("avcodec_receive_frame", r);
+                    break;
+                }
 
                 int64_t delay = swr_get_delay(m_impl->swr_ctx, m_impl->codec_ctx->sample_rate);
                 int max_out_samples = static_cast<int>(av_rescale_rnd(
@@ -289,6 +311,12 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                     const_cast<const uint8_t **>(m_impl->frame->data),
                     m_impl->frame->nb_samples);
 
+                if (out_samples < 0) {
+                    m_impl->has_read_error = true;
+                    m_impl->last_error = format_ffmpeg_error("swr_convert", out_samples);
+                    av_frame_unref(m_impl->frame);
+                    break;
+                }
                 if (out_samples > 0) {
                     m_impl->fifo_buffer.insert(
                         m_impl->fifo_buffer.end(),
@@ -298,27 +326,32 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                 av_frame_unref(m_impl->frame);
             }
 
-            // Flush resampler
-            int64_t remaining_delay = swr_get_delay(m_impl->swr_ctx, m_impl->codec_ctx->sample_rate);
-            if (int max_flush_samples = static_cast<int>(av_rescale_rnd(
-                    remaining_delay,
-                    m_impl->sample_rate,
-                    m_impl->codec_ctx->sample_rate,
-                    AV_ROUND_UP));
-                max_flush_samples > 0) {
-                std::vector<float> converted(static_cast<size_t>(max_flush_samples) * channels);
-                uint8_t *out_data[1] = {reinterpret_cast<uint8_t *>(converted.data())};
-                if (int out_samples = swr_convert(
-                        m_impl->swr_ctx,
-                        out_data,
-                        max_flush_samples,
-                        nullptr,
-                        0);
-                    out_samples > 0) {
-                    m_impl->fifo_buffer.insert(
-                        m_impl->fifo_buffer.end(),
-                        converted.begin(),
-                        converted.begin() + (static_cast<size_t>(out_samples) * channels));
+            // Flush resampler (only if no fatal decode error occurred)
+            if (!m_impl->has_read_error) {
+                int64_t remaining_delay = swr_get_delay(m_impl->swr_ctx, m_impl->codec_ctx->sample_rate);
+                if (int max_flush_samples = static_cast<int>(av_rescale_rnd(
+                        remaining_delay,
+                        m_impl->sample_rate,
+                        m_impl->codec_ctx->sample_rate,
+                        AV_ROUND_UP));
+                    max_flush_samples > 0) {
+                    std::vector<float> converted(static_cast<size_t>(max_flush_samples) * channels);
+                    uint8_t *out_data[1] = {reinterpret_cast<uint8_t *>(converted.data())};
+                    if (int out_samples = swr_convert(
+                            m_impl->swr_ctx,
+                            out_data,
+                            max_flush_samples,
+                            nullptr,
+                            0);
+                        out_samples > 0) {
+                        m_impl->fifo_buffer.insert(
+                            m_impl->fifo_buffer.end(),
+                            converted.begin(),
+                            converted.begin() + (static_cast<size_t>(out_samples) * channels));
+                    } else if (out_samples < 0) {
+                        m_impl->has_read_error = true;
+                        m_impl->last_error = format_ffmpeg_error("swr_convert", out_samples);
+                    }
                 }
             }
 
@@ -327,14 +360,26 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
         }
 
         if (m_impl->packet->stream_index == m_impl->audio_stream_idx) {
-            if (int send_ret = avcodec_send_packet(m_impl->codec_ctx, m_impl->packet);
-                send_ret >= 0) {
+            int send_ret = avcodec_send_packet(m_impl->codec_ctx, m_impl->packet);
+            if (send_ret < 0 && send_ret != AVERROR(EAGAIN) && send_ret != AVERROR_EOF) {
+                m_impl->has_read_error = true;
+                m_impl->last_error = format_ffmpeg_error("avcodec_send_packet", send_ret);
+                m_impl->eof_reached = true;
+                av_packet_unref(m_impl->packet);
+                break;
+            }
+            if (send_ret >= 0 || send_ret == AVERROR(EAGAIN)) {
+                bool fatal_error = false;
                 while (true) {
                     int recv_ret = avcodec_receive_frame(m_impl->codec_ctx, m_impl->frame);
                     if (recv_ret == AVERROR(EAGAIN) || recv_ret == AVERROR_EOF) {
                         break;
                     }
                     if (recv_ret < 0) {
+                        m_impl->has_read_error = true;
+                        m_impl->last_error = format_ffmpeg_error("avcodec_receive_frame", recv_ret);
+                        m_impl->eof_reached = true;
+                        fatal_error = true;
                         break;
                     }
 
@@ -355,6 +400,14 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                         const_cast<const uint8_t **>(m_impl->frame->data),
                         m_impl->frame->nb_samples);
 
+                    if (out_samples < 0) {
+                        m_impl->has_read_error = true;
+                        m_impl->last_error = format_ffmpeg_error("swr_convert", out_samples);
+                        m_impl->eof_reached = true;
+                        av_frame_unref(m_impl->frame);
+                        fatal_error = true;
+                        break;
+                    }
                     if (out_samples > 0) {
                         m_impl->fifo_buffer.insert(
                             m_impl->fifo_buffer.end(),
@@ -362,6 +415,10 @@ uint32_t AudioDecoder::read_pcm_frames(float *out_buffer, uint32_t max_frames) {
                             converted.begin() + (static_cast<size_t>(out_samples) * channels));
                     }
                     av_frame_unref(m_impl->frame);
+                }
+                if (fatal_error) {
+                    av_packet_unref(m_impl->packet);
+                    break;
                 }
             }
         }
@@ -416,6 +473,10 @@ bool AudioDecoder::seek_seconds(double seconds) {
     }
     if (ret < 0) {
         ret = av_seek_frame(m_impl->fmt_ctx, -1, static_cast<int64_t>(seconds * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
+    }
+    if (ret < 0) {
+        m_impl->last_error = format_ffmpeg_error("av_seek_frame", ret);
+        return false;
     }
 
     avcodec_flush_buffers(m_impl->codec_ctx);

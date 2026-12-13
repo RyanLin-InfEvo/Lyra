@@ -25,6 +25,11 @@
 #include <random>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using namespace lyra;
 
@@ -2858,6 +2863,114 @@ int main(int argc, char *argv[]) {
         }
 
         std::cout << "  ✓ Test 37 (ConfigurationService raw invalid UTF-8 and uint64_t wraparound bounds) passed.\n";
+    }
+
+    // 40. Test 38: seek() rejected while STOPPED and preload_next() guards epoch/stop transitions during unlocked open
+    {
+        AudioEngine engine;
+        engine.set_sink(create_null_audio_sink(), destroy_null_audio_sink);
+
+        assert(engine.get_state_enum() == AudioEngineState::STOPPED);
+        assert(engine.seek(0.1, false) == false);
+        assert(engine.seek(0.1, true) == false);
+
+        assert(engine.play(test_wav) == true);
+        assert(engine.seek(0.2, false) == true);
+        assert(engine.stop() == true);
+        assert(engine.get_state_enum() == AudioEngineState::STOPPED);
+        assert(engine.seek(0.2, false) == false);
+        assert(engine.seek(-0.1, true) == false);
+
+#ifndef _WIN32
+        const std::string fifo_path = base_dir + "/temp_preload_race.wav";
+        std::filesystem::remove(fifo_path);
+        assert(::mkfifo(fifo_path.c_str(), 0600) == 0);
+
+        std::ifstream src_in(gapless2, std::ios::binary);
+        std::vector<char> wav_bytes((std::istreambuf_iterator<char>(src_in)),
+                                    std::istreambuf_iterator<char>());
+        assert(!wav_bytes.empty());
+
+        auto open_fifo_writer_nonblocking = [&](int timeout_ms) -> int {
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+            while (std::chrono::steady_clock::now() < deadline) {
+                int fd = ::open(fifo_path.c_str(), O_WRONLY | O_NONBLOCK);
+                if (fd >= 0) {
+                    int flags = ::fcntl(fd, F_GETFL, 0);
+                    ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+                    return fd;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return -1;
+        };
+
+        auto feed_and_close = [&](int fd) {
+            size_t written = 0;
+            while (written < wav_bytes.size()) {
+                ssize_t n = ::write(fd, wav_bytes.data() + written, wav_bytes.size() - written);
+                if (n <= 0) break;
+                written += static_cast<size_t>(n);
+            }
+            ::close(fd);
+        };
+
+        // 38a: stop() during unlocked preload_next() open must reject stale write-back
+        {
+            assert(engine.play(test_wav) == true);
+            std::atomic<bool> preload_result{true};
+            std::thread preloader([&]() { preload_result.store(engine.preload_next(fifo_path)); });
+            int wfd = open_fifo_writer_nonblocking(3000);
+            assert(wfd >= 0);
+
+            assert(engine.stop() == true);
+            feed_and_close(wfd);
+            preloader.join();
+
+            assert(preload_result.load() == false);
+            assert(engine.get_state_enum() == AudioEngineState::STOPPED);
+            assert(engine.get_next_file_path().empty());
+        }
+
+        // 38b: newer preload_next() during unlocked open must supersede the older call
+        {
+            assert(engine.play(test_wav) == true);
+            std::atomic<bool> stale_result{true};
+            std::thread preloader([&]() { stale_result.store(engine.preload_next(fifo_path)); });
+            int wfd = open_fifo_writer_nonblocking(3000);
+            assert(wfd >= 0);
+
+            assert(engine.preload_next(gapless1) == true);
+            feed_and_close(wfd);
+            preloader.join();
+
+            assert(stale_result.load() == false);
+            assert(engine.get_next_file_path() == gapless1);
+            assert(engine.stop() == true);
+        }
+
+        // 38c: play() switching tracks during unlocked preload_next() open must reject stale write-back
+        {
+            assert(engine.play(test_wav) == true);
+            std::atomic<bool> stale_result{true};
+            std::thread preloader([&]() { stale_result.store(engine.preload_next(fifo_path)); });
+            int wfd = open_fifo_writer_nonblocking(3000);
+            assert(wfd >= 0);
+
+            assert(engine.play(gapless1) == true);
+            feed_and_close(wfd);
+            preloader.join();
+
+            assert(stale_result.load() == false);
+            assert(engine.get_current_file_path() == gapless1);
+            assert(engine.get_next_file_path().empty());
+            assert(engine.stop() == true);
+        }
+
+        std::filesystem::remove(fifo_path);
+#endif
+
+        std::cout << "  ✓ Test 38 (seek rejected when STOPPED and preload_next epoch/stop race guard) passed.\n";
     }
 
     // Clean up temporary test files

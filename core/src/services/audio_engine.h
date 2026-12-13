@@ -10,10 +10,12 @@
 #include "services/audio_decoder.h"
 #include "services/audio_device_info.h"
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -110,12 +112,30 @@ class AudioEngine {
         nlohmann::json value;
     };
 
+    struct PendingGaplessTransition {
+        uint64_t boundary_stream_frame{0};
+        std::string incoming_file_path;
+        uint64_t incoming_total_frames{0};
+    };
+
     void pump_loop();
-    void emit_state_event(const std::string &event_name = "audio_state_changed");
+    void stop_locked();
+    void emit_state_event(const std::string &event_name = "audio_state_changed",
+                          const std::string &error_detail = "");
+    void emit_event_with_data(const std::string &event_name,
+                              const nlohmann::json &state_data,
+                              const std::string &error_detail = "");
     void close_decoder_unlocked();
     void cleanup_retired_sinks_unlocked();
     void apply_sink_config_unlocked();
     void apply_sink_config_unlocked(std::vector<DowngradeItem> &downgrades);
+    void reset_stream_tracking_unlocked(uint64_t base_frame = 0);
+    void advance_pending_transitions_unlocked(
+        std::vector<nlohmann::json> &track_changed_snapshots,
+        std::optional<uint32_t> buffered_override = std::nullopt);
+    double compute_position_unlocked(uint32_t buffered) const;
+    nlohmann::json get_state_json_unlocked(
+        std::optional<uint32_t> buffered_override = std::nullopt) const;
 
     LyraAudioSink *m_sink{nullptr};
     void (*m_sink_deleter)(LyraAudioSink *){nullptr};
@@ -126,7 +146,11 @@ class AudioEngine {
     uint32_t m_buffer_size_frames{DEFAULT_BUFFER_SIZE_FRAMES};
     bool m_exclusive_mode{false};
 
+    // Strict Lock DAG: m_lifecycle_mutex -> m_mutex -> m_sink_io_mutex
+    // pump_loop() NEVER acquires m_lifecycle_mutex; callbacks are NEVER invoked under any lock.
+    mutable std::mutex m_lifecycle_mutex;
     mutable std::recursive_mutex m_mutex;
+    mutable std::mutex m_sink_io_mutex;
     AudioEngineState m_state{AudioEngineState::STOPPED};
     AudioEngineError m_last_error{AudioEngineError::None};
     float m_volume{1.0f};
@@ -140,8 +164,13 @@ class AudioEngine {
     uint8_t m_channels{2};
     uint64_t m_total_frames{0};
     std::atomic<uint64_t> m_current_frame{0};
-    uint64_t m_seek_epoch{0};
+    uint64_t m_stream_written_frames{0};
+    uint64_t m_reported_track_start_stream_frame{0};
+    uint64_t m_reported_track_base_frame{0};
+    std::deque<PendingGaplessTransition> m_pending_transitions;
+    std::atomic<uint64_t> m_seek_epoch{0};
     std::atomic<uint64_t> m_track_epoch{0};
+    std::atomic<uint64_t> m_preload_epoch{0};
 
     // Worker pump thread
     std::thread m_pump_thread;

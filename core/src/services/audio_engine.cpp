@@ -89,7 +89,8 @@ std::unique_ptr<AudioEngine> AudioEngine::create_null_engine() {
 }
 
 AudioEngine::~AudioEngine() {
-    stop();
+    std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+    stop_locked();
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     cleanup_retired_sinks_unlocked();
     if (LYRA_SINK_HAS_CAP(m_sink, close)) {
@@ -102,13 +103,20 @@ AudioEngine::~AudioEngine() {
 }
 
 void AudioEngine::set_sink(LyraAudioSink *sink, SinkDeleter deleter) {
-    // Stop playback and join the background pump thread outside the mutex lock
-    // to prevent deadlock and ensure no concurrent write_pcm access during sink teardown.
-    stop();
-
     std::vector<DowngradeItem> pending_downgrades;
     ConfigDowngradeCallback cb;
+    bool was_active = false;
     {
+        std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            was_active = (m_state != AudioEngineState::STOPPED);
+        }
+        // Stop playback and join the background pump thread outside m_mutex
+        // (while serialized by m_lifecycle_mutex) so concurrent play()/stop()/set_sink()
+        // cannot race on m_pump_thread or m_sink.
+        stop_locked();
+
         std::lock_guard<std::recursive_mutex> lock(m_mutex);
         cleanup_retired_sinks_unlocked();
         // Close the existing audio device/backend if the C-ABI close callback is provided.
@@ -129,6 +137,10 @@ void AudioEngine::set_sink(LyraAudioSink *sink, SinkDeleter deleter) {
         m_sink_is_fallback = false;
         apply_sink_config_unlocked(pending_downgrades);
         cb = m_config_downgrade_callback;
+    }
+
+    if (was_active) {
+        emit_state_event("audio_state_changed");
     }
 
     if (cb) {
@@ -166,156 +178,206 @@ void AudioEngine::close_decoder_unlocked() {
     }
 }
 
-bool AudioEngine::play(const std::string &file_path, double start_position_seconds) {
-    stop(); // Ensure clean state before starting new playback
+void AudioEngine::reset_stream_tracking_unlocked(uint64_t base_frame) {
+    m_stream_written_frames = 0;
+    m_reported_track_start_stream_frame = 0;
+    m_reported_track_base_frame = base_frame;
+    m_current_frame = base_frame;
+    m_pending_transitions.clear();
+}
 
+void AudioEngine::stop_locked() {
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        m_state = AudioEngineState::STOPPED;
+        m_pump_running = false;
+        m_track_epoch.fetch_add(1, std::memory_order_release);
+        m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    if (m_pump_thread.joinable()) {
+        if (m_pump_thread.get_id() != std::this_thread::get_id()) {
+            m_pump_thread.join();
+        }
+    }
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        cleanup_retired_sinks_unlocked();
+        if (m_sink) {
+            {
+                std::lock_guard<std::mutex> io_lock(m_sink_io_mutex);
+                if (LYRA_SINK_HAS_CAP(m_sink, flush)) m_sink->flush(m_sink);
+            }
+            if (LYRA_SINK_HAS_CAP(m_sink, stop)) m_sink->stop(m_sink);
+        }
+        close_decoder_unlocked();
+        m_next_decoder.reset();
+        m_next_file_path.clear();
+        m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+        reset_stream_tracking_unlocked(0);
+        m_current_file_path.clear();
+    }
+}
+
+bool AudioEngine::play(const std::string &file_path, double start_position_seconds) {
     bool device_unavailable = false;
+    bool play_failed = false;
+    bool was_active = false;
     std::vector<DowngradeItem> pending_downgrades;
     ConfigDowngradeCallback cb;
     {
+        std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            was_active = (m_state != AudioEngineState::STOPPED);
+        }
+        stop_locked(); // Ensure clean state before starting new playback
+
         std::lock_guard<std::recursive_mutex> lock(m_mutex);
         m_last_error = AudioEngineError::None;
 
         if (file_path.empty()) {
             m_last_error = AudioEngineError::InvalidArgument;
-            return false;
-        }
-
-        auto decoder = std::make_unique<AudioDecoder>();
-        if (!decoder->open(file_path)) {
-            m_last_error = AudioEngineError::DecoderFailure;
-            return false;
-        }
-
-        m_sample_rate = decoder->get_sample_rate();
-        m_channels = decoder->get_channels();
-        m_total_frames = decoder->get_total_frames();
-        m_current_frame = 0;
-        m_current_file_path = file_path;
-        m_decoder = std::move(decoder);
-        m_track_epoch.fetch_add(1, std::memory_order_release);
-
-        if (start_position_seconds > 0.0) {
-            double target = start_position_seconds;
-            if (target < 0.0) target = 0.0;
-            double dur = get_duration();
-            if (dur > 0.0 && target > dur) {
-                target = dur;
-            }
-            if (m_decoder->seek_seconds(target)) {
-                m_current_frame = m_decoder->get_current_frame();
-            }
-        }
-
-        // If no sink or sink is a fallback NullAudioSink (and not explicitly set by set_sink),
-        // try to create/use LocalAudioSink
-        if (!m_custom_sink_set && (!m_sink || m_sink_is_fallback)) {
-            if (m_sink && m_sink_deleter) {
-                m_sink_deleter(m_sink);
-            }
-            m_sink = create_local_audio_sink();
-            m_sink_deleter = destroy_local_audio_sink;
-            m_sink_is_fallback = false;
-        }
-
-        if (m_sink) {
-            LyraAudioSpec spec{};
-            spec.sample_rate = m_sample_rate;
-            spec.channels = m_channels;
-            spec.format = LYRA_AUDIO_FORMAT_F32;
-
-            bool device_sync_ok = true;
-            if (LYRA_SINK_HAS_CAP(m_sink, set_buffer_size_frames)) {
-                if (m_sink->set_buffer_size_frames(m_sink, m_buffer_size_frames) != 0) {
-                    if (m_buffer_size_frames != DEFAULT_BUFFER_SIZE_FRAMES) {
-                        m_buffer_size_frames = DEFAULT_BUFFER_SIZE_FRAMES;
-                        m_sink->set_buffer_size_frames(m_sink, DEFAULT_BUFFER_SIZE_FRAMES);
-                        pending_downgrades.push_back(
-                            {"audio", "buffer_size_frames", static_cast<int>(DEFAULT_BUFFER_SIZE_FRAMES)});
-                    }
-                }
-            }
-            if (LYRA_SINK_HAS_CAP(m_sink, set_exclusive_mode)) {
-                if (m_sink->set_exclusive_mode(m_sink, m_exclusive_mode ? 1 : 0) != 0) {
-                    if (m_exclusive_mode) {
-                        m_exclusive_mode = false;
-                        m_sink->set_exclusive_mode(m_sink, 0);
-                        pending_downgrades.push_back({"audio", "exclusive_mode", false});
-                    }
-                }
-            }
-            if (LYRA_SINK_HAS_CAP(m_sink, set_output_device)) {
-                if (m_sink->set_output_device(m_sink, m_current_device_id.c_str()) != 0) {
-                    if (!m_custom_sink_set && !is_valid_audio_device_id(m_current_device_id)) {
-                        m_current_device_id = "default";
-                        m_sink->set_output_device(m_sink, "default");
-                        pending_downgrades.push_back({"audio", "output_device_id", "default"});
-                    } else if (m_current_device_id != "default") {
-                        device_sync_ok = false;
-                    }
-                }
-            }
-
-            int open_res = -1;
-            if (device_sync_ok && LYRA_SINK_HAS_CAP(m_sink, open)) {
-                open_res = m_sink->open(m_sink, &spec);
-            }
-            if (open_res != 0) {
-                if (!m_custom_sink_set && m_current_device_id == "default") {
-                    // If opening default sink fails (e.g. LocalAudioSink on headless environment), fallback to NullAudioSink
-                    if (m_sink_deleter) m_sink_deleter(m_sink);
-                    m_sink = create_null_audio_sink();
-                    m_sink_deleter = destroy_null_audio_sink;
-                    m_sink_is_fallback = true;
-                    if (LYRA_SINK_HAS_CAP(m_sink, open)) open_res = m_sink->open(m_sink, &spec);
-                }
-                if (open_res != 0) {
-                    close_decoder_unlocked();
-                    m_current_file_path.clear();
-                    m_total_frames = 0;
-                    m_current_frame = 0;
-                    m_state = AudioEngineState::STOPPED;
-                    m_last_error = AudioEngineError::DeviceUnavailable;
-                    device_unavailable = true;
-                }
-            }
-
-            if (!device_unavailable && open_res == 0) {
-                if (LYRA_SINK_HAS_CAP(m_sink, set_volume)) {
-                    m_sink->set_volume(m_sink, m_volume);
-                }
-                if (LYRA_SINK_HAS_CAP(m_sink, start)) {
-                    int start_res = m_sink->start(m_sink);
-                    if (start_res != 0 && !m_custom_sink_set && !m_sink_is_fallback &&
-                        m_current_device_id == "default") {
-                        // If start fails on default primary sink, attempt fallback to NullAudioSink
-                        if (m_sink_deleter) m_sink_deleter(m_sink);
-                        m_sink = create_null_audio_sink();
-                        m_sink_deleter = destroy_null_audio_sink;
-                        m_sink_is_fallback = true;
-                        if (LYRA_SINK_HAS_CAP(m_sink, open)) m_sink->open(m_sink, &spec);
-                        if (LYRA_SINK_HAS_CAP(m_sink, set_volume)) m_sink->set_volume(m_sink, m_volume);
-                        if (LYRA_SINK_HAS_CAP(m_sink, start)) start_res = m_sink->start(m_sink);
-                    }
-                    if (start_res != 0) {
-                        close_decoder_unlocked();
-                        m_current_file_path.clear();
-                        m_total_frames = 0;
-                        m_current_frame = 0;
-                        m_state = AudioEngineState::STOPPED;
-                        m_last_error = AudioEngineError::DeviceUnavailable;
-                        device_unavailable = true;
-                    }
-                }
-            }
-        }
-
-        if (m_last_error != AudioEngineError::None) {
-            // Release lock before emitting event if device_unavailable
+            play_failed = true;
         } else {
-            m_state = AudioEngineState::PLAYING;
-            m_pump_running = true;
-            m_pump_thread = std::thread(&AudioEngine::pump_loop, this);
+            auto decoder = std::make_unique<AudioDecoder>();
+            if (!decoder->open(file_path)) {
+                m_last_error = AudioEngineError::DecoderFailure;
+                play_failed = true;
+            } else {
+                m_sample_rate = decoder->get_sample_rate();
+                m_channels = decoder->get_channels();
+                m_total_frames = decoder->get_total_frames();
+                reset_stream_tracking_unlocked(0);
+                m_current_file_path = file_path;
+                m_decoder = std::move(decoder);
+                m_track_epoch.fetch_add(1, std::memory_order_release);
+                m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+
+                if (start_position_seconds > 0.0) {
+                    double target = start_position_seconds;
+                    if (target < 0.0) target = 0.0;
+                    double dur = get_duration();
+                    if (dur > 0.0 && target > dur) {
+                        target = dur;
+                    }
+                    if (m_decoder->seek_seconds(target)) {
+                        reset_stream_tracking_unlocked(m_decoder->get_current_frame());
+                    }
+                }
+
+                // If no sink or sink is a fallback NullAudioSink (and not explicitly set by set_sink),
+                // try to create/use LocalAudioSink
+                if (!m_custom_sink_set && (!m_sink || m_sink_is_fallback)) {
+                    if (m_sink && m_sink_deleter) {
+                        m_sink_deleter(m_sink);
+                    }
+                    m_sink = create_local_audio_sink();
+                    m_sink_deleter = destroy_local_audio_sink;
+                    m_sink_is_fallback = false;
+                }
+
+                if (m_sink) {
+                    LyraAudioSpec spec{};
+                    spec.sample_rate = m_sample_rate;
+                    spec.channels = m_channels;
+                    spec.format = LYRA_AUDIO_FORMAT_F32;
+
+                    bool device_sync_ok = true;
+                    if (LYRA_SINK_HAS_CAP(m_sink, set_buffer_size_frames)) {
+                        if (m_sink->set_buffer_size_frames(m_sink, m_buffer_size_frames) != 0) {
+                            if (m_buffer_size_frames != DEFAULT_BUFFER_SIZE_FRAMES) {
+                                m_buffer_size_frames = DEFAULT_BUFFER_SIZE_FRAMES;
+                                m_sink->set_buffer_size_frames(m_sink, DEFAULT_BUFFER_SIZE_FRAMES);
+                                pending_downgrades.push_back(
+                                    {"audio", "buffer_size_frames", static_cast<int>(DEFAULT_BUFFER_SIZE_FRAMES)});
+                            }
+                        }
+                    }
+                    if (LYRA_SINK_HAS_CAP(m_sink, set_exclusive_mode)) {
+                        if (m_sink->set_exclusive_mode(m_sink, m_exclusive_mode ? 1 : 0) != 0) {
+                            if (m_exclusive_mode) {
+                                m_exclusive_mode = false;
+                                m_sink->set_exclusive_mode(m_sink, 0);
+                                pending_downgrades.push_back({"audio", "exclusive_mode", false});
+                            }
+                        }
+                    }
+                    if (LYRA_SINK_HAS_CAP(m_sink, set_output_device)) {
+                        if (m_sink->set_output_device(m_sink, m_current_device_id.c_str()) != 0) {
+                            if (!m_custom_sink_set && !is_valid_audio_device_id(m_current_device_id)) {
+                                m_current_device_id = "default";
+                                m_sink->set_output_device(m_sink, "default");
+                                pending_downgrades.push_back({"audio", "output_device_id", "default"});
+                            } else if (m_current_device_id != "default") {
+                                device_sync_ok = false;
+                            }
+                        }
+                    }
+
+                    int open_res = -1;
+                    if (device_sync_ok && LYRA_SINK_HAS_CAP(m_sink, open)) {
+                        open_res = m_sink->open(m_sink, &spec);
+                    }
+                    if (open_res != 0) {
+                        if (!m_custom_sink_set && m_current_device_id == "default") {
+                            // If opening default sink fails (e.g. LocalAudioSink on headless environment), fallback to NullAudioSink
+                            if (m_sink_deleter) m_sink_deleter(m_sink);
+                            m_sink = create_null_audio_sink();
+                            m_sink_deleter = destroy_null_audio_sink;
+                            m_sink_is_fallback = true;
+                            if (LYRA_SINK_HAS_CAP(m_sink, open)) open_res = m_sink->open(m_sink, &spec);
+                        }
+                        if (open_res != 0) {
+                            close_decoder_unlocked();
+                            m_current_file_path.clear();
+                            m_total_frames = 0;
+                            reset_stream_tracking_unlocked(0);
+                            m_state = AudioEngineState::STOPPED;
+                            m_last_error = AudioEngineError::DeviceUnavailable;
+                            device_unavailable = true;
+                        }
+                    }
+
+                    if (!device_unavailable && open_res == 0) {
+                        if (LYRA_SINK_HAS_CAP(m_sink, set_volume)) {
+                            m_sink->set_volume(m_sink, m_volume);
+                        }
+                        if (LYRA_SINK_HAS_CAP(m_sink, start)) {
+                            int start_res = m_sink->start(m_sink);
+                            if (start_res != 0 && !m_custom_sink_set && !m_sink_is_fallback &&
+                                m_current_device_id == "default") {
+                                // If start fails on default primary sink, attempt fallback to NullAudioSink
+                                if (m_sink_deleter) m_sink_deleter(m_sink);
+                                m_sink = create_null_audio_sink();
+                                m_sink_deleter = destroy_null_audio_sink;
+                                m_sink_is_fallback = true;
+                                if (LYRA_SINK_HAS_CAP(m_sink, open)) m_sink->open(m_sink, &spec);
+                                if (LYRA_SINK_HAS_CAP(m_sink, set_volume)) m_sink->set_volume(m_sink, m_volume);
+                                if (LYRA_SINK_HAS_CAP(m_sink, start)) start_res = m_sink->start(m_sink);
+                            }
+                            if (start_res != 0) {
+                                close_decoder_unlocked();
+                                m_current_file_path.clear();
+                                m_total_frames = 0;
+                                reset_stream_tracking_unlocked(0);
+                                m_state = AudioEngineState::STOPPED;
+                                m_last_error = AudioEngineError::DeviceUnavailable;
+                                device_unavailable = true;
+                            }
+                        }
+                    }
+                }
+
+                if (m_last_error != AudioEngineError::None) {
+                    play_failed = true;
+                } else {
+                    m_state = AudioEngineState::PLAYING;
+                    m_pump_running = true;
+                    m_pump_thread = std::thread(&AudioEngine::pump_loop, this);
+                }
+            }
         }
         cb = m_config_downgrade_callback;
     }
@@ -331,7 +393,10 @@ bool AudioEngine::play(const std::string &file_path, double start_position_secon
         emit_state_event("audio_device_unavailable");
         return false;
     }
-    if (get_last_error() != AudioEngineError::None) {
+    if (play_failed) {
+        if (was_active) {
+            emit_state_event("audio_state_changed");
+        }
         return false;
     }
 
@@ -380,27 +445,8 @@ bool AudioEngine::resume() {
 
 bool AudioEngine::stop() {
     {
-        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        m_state = AudioEngineState::STOPPED;
-        m_pump_running = false;
-    }
-
-    if (m_pump_thread.joinable()) {
-        m_pump_thread.join();
-    }
-
-    {
-        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        cleanup_retired_sinks_unlocked();
-        if (m_sink) {
-            if (LYRA_SINK_HAS_CAP(m_sink, flush)) m_sink->flush(m_sink);
-            if (LYRA_SINK_HAS_CAP(m_sink, stop)) m_sink->stop(m_sink);
-        }
-        close_decoder_unlocked();
-        m_next_decoder.reset();
-        m_next_file_path.clear();
-        m_current_frame = 0;
-        m_current_file_path.clear();
+        std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+        stop_locked();
     }
 
     emit_state_event("audio_state_changed");
@@ -408,26 +454,62 @@ bool AudioEngine::stop() {
 }
 
 bool AudioEngine::preload_next(const std::string &file_path) {
-    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (file_path.empty()) {
-        m_next_decoder.reset();
-        m_next_file_path.clear();
+        std::unique_ptr<AudioDecoder> old_next;
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+            old_next = std::move(m_next_decoder);
+            m_next_file_path.clear();
+        }
         return true;
     }
 
+    // Snapshot active state and preload epoch before unlocked I/O.
+    // Preserves pre-play() staging when invoked while already STOPPED, while
+    // rejecting stale writes if stop(), play(), a decoder gapless swap, an
+    // error/EOF stop, or a newer preload_next() ran concurrently while opening.
+    // Intentionally excludes m_track_epoch because delayed m_pending_transitions
+    // flushes (seek/playout boundary commits) advance only the audible cursor
+    // after m_decoder (and m_preload_epoch) already transitioned earlier.
+    bool started_while_active = false;
+    uint64_t expected_preload_epoch = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        started_while_active = (m_state != AudioEngineState::STOPPED);
+        expected_preload_epoch = m_preload_epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    }
+
+    // Open and probe the next decoder OUTSIDE m_mutex so audio pumping and
+    // transport controls are never blocked by filesystem/FFmpeg I/O.
     auto next_dec = std::make_unique<AudioDecoder>();
     if (!next_dec->open(file_path)) {
         return false;
     }
 
-    m_next_decoder = std::move(next_dec);
-    m_next_file_path = file_path;
+    std::unique_ptr<AudioDecoder> old_next;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        if ((started_while_active && m_state == AudioEngineState::STOPPED) ||
+            m_preload_epoch.load(std::memory_order_acquire) != expected_preload_epoch) {
+            return false;
+        }
+        old_next = std::move(m_next_decoder);
+        m_next_decoder = std::move(next_dec);
+        m_next_file_path = file_path;
+    }
     return true;
 }
 
 std::string AudioEngine::get_next_file_path() const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    return m_next_file_path;
+    if (!m_next_file_path.empty()) {
+        return m_next_file_path;
+    }
+    if (!m_pending_transitions.empty()) {
+        return m_pending_transitions.back().incoming_file_path;
+    }
+    return "";
 }
 
 // TODO(hotplug): Subscribe to sink/backend device hotplug notifications and emit "audio_devices_changed" / "audio_device_disconnected" events so the UI can dynamically update its device list.
@@ -436,40 +518,58 @@ std::vector<AudioDeviceInfo> AudioEngine::list_devices() const {
 }
 
 bool AudioEngine::set_output_device(const std::string &device_id) {
-    {
-        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        if (!m_pump_running) {
-            cleanup_retired_sinks_unlocked();
-        }
-    }
     bool state_changed_to_stopped = false;
     bool should_fail = false;
     {
-        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        if (!m_custom_sink_set && !is_valid_audio_device_id(device_id)) {
-            return false;
-        }
-        if (m_custom_sink_set && device_id.empty()) {
-            return false;
-        }
-        const std::string normalized_id = device_id.empty() ? "default" : device_id;
-        if (!m_custom_sink_set && normalized_id != "default" &&
-            (m_sink_is_fallback || !LYRA_SINK_HAS_CAP(m_sink, set_output_device)) &&
-            !is_audio_device_available(normalized_id)) {
-            return false;
-        }
-        if (m_sink_is_fallback && !m_custom_sink_set &&
-            (m_state == AudioEngineState::PLAYING || m_state == AudioEngineState::PAUSED)) {
-            LyraAudioSink *candidate = create_local_audio_sink();
-            if (!candidate) {
-                if (normalized_id == "default") {
-                    m_current_device_id = "default";
-                    return true;
-                }
+        std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            if (!m_pump_running) {
+                cleanup_retired_sinks_unlocked();
+            }
+            if (!m_custom_sink_set && !is_valid_audio_device_id(device_id)) {
                 return false;
             }
-            if (LYRA_SINK_HAS_CAP(candidate, set_output_device)) {
-                if (candidate->set_output_device(candidate, normalized_id.c_str()) != 0) {
+            if (m_custom_sink_set && device_id.empty()) {
+                return false;
+            }
+            const std::string normalized_id = device_id.empty() ? "default" : device_id;
+            if (!m_custom_sink_set && normalized_id != "default" &&
+                (m_sink_is_fallback || !LYRA_SINK_HAS_CAP(m_sink, set_output_device)) &&
+                !is_audio_device_available(normalized_id)) {
+                return false;
+            }
+            if (m_sink_is_fallback && !m_custom_sink_set &&
+                (m_state == AudioEngineState::PLAYING || m_state == AudioEngineState::PAUSED)) {
+                LyraAudioSink *candidate = create_local_audio_sink();
+                if (!candidate) {
+                    if (normalized_id == "default") {
+                        m_current_device_id = "default";
+                        return true;
+                    }
+                    return false;
+                }
+                if (LYRA_SINK_HAS_CAP(candidate, set_output_device)) {
+                    if (candidate->set_output_device(candidate, normalized_id.c_str()) != 0) {
+                        destroy_local_audio_sink(candidate);
+                        if (normalized_id == "default") {
+                            m_current_device_id = "default";
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+                if (LYRA_SINK_HAS_CAP(candidate, set_buffer_size_frames)) {
+                    candidate->set_buffer_size_frames(candidate, m_buffer_size_frames);
+                }
+                if (LYRA_SINK_HAS_CAP(candidate, set_exclusive_mode)) {
+                    candidate->set_exclusive_mode(candidate, m_exclusive_mode ? 1 : 0);
+                }
+                LyraAudioSpec spec{};
+                spec.sample_rate = m_sample_rate;
+                spec.channels = m_channels;
+                spec.format = LYRA_AUDIO_FORMAT_F32;
+                if (!LYRA_SINK_HAS_CAP(candidate, open) || candidate->open(candidate, &spec) != 0) {
                     destroy_local_audio_sink(candidate);
                     if (normalized_id == "default") {
                         m_current_device_id = "default";
@@ -477,74 +577,60 @@ bool AudioEngine::set_output_device(const std::string &device_id) {
                     }
                     return false;
                 }
-            }
-            if (LYRA_SINK_HAS_CAP(candidate, set_buffer_size_frames)) {
-                candidate->set_buffer_size_frames(candidate, m_buffer_size_frames);
-            }
-            if (LYRA_SINK_HAS_CAP(candidate, set_exclusive_mode)) {
-                candidate->set_exclusive_mode(candidate, m_exclusive_mode ? 1 : 0);
-            }
-            LyraAudioSpec spec{};
-            spec.sample_rate = m_sample_rate;
-            spec.channels = m_channels;
-            spec.format = LYRA_AUDIO_FORMAT_F32;
-            if (!LYRA_SINK_HAS_CAP(candidate, open) || candidate->open(candidate, &spec) != 0) {
-                destroy_local_audio_sink(candidate);
-                if (normalized_id == "default") {
-                    m_current_device_id = "default";
-                    return true;
+                if (LYRA_SINK_HAS_CAP(candidate, set_volume)) {
+                    candidate->set_volume(candidate, m_volume);
                 }
-                return false;
-            }
-            if (LYRA_SINK_HAS_CAP(candidate, set_volume)) {
-                candidate->set_volume(candidate, m_volume);
-            }
-            if (m_state == AudioEngineState::PLAYING) {
-                if (LYRA_SINK_HAS_CAP(candidate, start) && candidate->start(candidate) != 0) {
-                    if (LYRA_SINK_HAS_CAP(candidate, close)) candidate->close(candidate);
-                    destroy_local_audio_sink(candidate);
-                    if (normalized_id == "default") {
-                        m_current_device_id = "default";
-                        return true;
+                if (m_state == AudioEngineState::PLAYING) {
+                    if (LYRA_SINK_HAS_CAP(candidate, start) && candidate->start(candidate) != 0) {
+                        if (LYRA_SINK_HAS_CAP(candidate, close)) candidate->close(candidate);
+                        destroy_local_audio_sink(candidate);
+                        if (normalized_id == "default") {
+                            m_current_device_id = "default";
+                            return true;
+                        }
+                        return false;
                     }
-                    return false;
+                }
+                if (m_sink) {
+                    if (LYRA_SINK_HAS_CAP(m_sink, stop)) m_sink->stop(m_sink);
+                    m_retired_sinks.emplace_back(m_sink, m_sink_deleter);
+                }
+                m_sink = candidate;
+                m_sink_deleter = destroy_local_audio_sink;
+                m_sink_is_fallback = false;
+                m_current_device_id = normalized_id;
+                return true;
+            }
+            if (LYRA_SINK_HAS_CAP(m_sink, set_output_device)) {
+                if (int res = m_sink->set_output_device(m_sink, normalized_id.c_str());
+                    res != 0) {
+                    if (res == -2 && m_state == AudioEngineState::PLAYING) {
+                        m_state = AudioEngineState::STOPPED;
+                        m_pump_running = false;
+                        m_last_error = AudioEngineError::DeviceUnavailable;
+                        close_decoder_unlocked();
+                        m_track_epoch.fetch_add(1, std::memory_order_release);
+                        m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+                        m_next_decoder.reset();
+                        m_next_file_path.clear();
+                        reset_stream_tracking_unlocked(0);
+                        m_current_file_path.clear();
+                        state_changed_to_stopped = true;
+                    }
+                    should_fail = true;
                 }
             }
-            if (m_sink) {
-                if (LYRA_SINK_HAS_CAP(m_sink, stop)) m_sink->stop(m_sink);
-                m_retired_sinks.emplace_back(m_sink, m_sink_deleter);
-            }
-            m_sink = candidate;
-            m_sink_deleter = destroy_local_audio_sink;
-            m_sink_is_fallback = false;
-            m_current_device_id = normalized_id;
-            return true;
-        }
-        if (LYRA_SINK_HAS_CAP(m_sink, set_output_device)) {
-            if (int res = m_sink->set_output_device(m_sink, normalized_id.c_str());
-                res != 0) {
-                if (res == -2 && m_state == AudioEngineState::PLAYING) {
-                    m_state = AudioEngineState::STOPPED;
-                    m_pump_running = false;
-                    m_last_error = AudioEngineError::DeviceUnavailable;
-                    close_decoder_unlocked();
-                    m_next_decoder.reset();
-                    m_next_file_path.clear();
-                    m_current_frame = 0;
-                    m_current_file_path.clear();
-                    state_changed_to_stopped = true;
-                }
-                should_fail = true;
+            if (!should_fail) {
+                m_current_device_id = normalized_id;
             }
         }
-        if (!should_fail) {
-            m_current_device_id = normalized_id;
+        if (state_changed_to_stopped && m_pump_thread.joinable()) {
+            if (m_pump_thread.get_id() != std::this_thread::get_id()) {
+                m_pump_thread.join();
+            }
         }
     }
     if (state_changed_to_stopped) {
-        if (m_pump_thread.joinable()) {
-            m_pump_thread.join();
-        }
         emit_state_event("audio_state_changed");
     }
     if (should_fail) {
@@ -578,32 +664,39 @@ bool AudioEngine::set_buffer_size_frames(uint32_t frames) {
     bool state_changed_to_stopped = false;
     bool should_fail = false;
     {
-        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        if (LYRA_SINK_HAS_CAP(m_sink, set_buffer_size_frames)) {
-            if (int res = m_sink->set_buffer_size_frames(m_sink, frames);
-                res != 0) {
-                if (res == -2 && m_state == AudioEngineState::PLAYING) {
-                    m_state = AudioEngineState::STOPPED;
-                    m_pump_running = false;
-                    m_last_error = AudioEngineError::DeviceUnavailable;
-                    close_decoder_unlocked();
-                    m_next_decoder.reset();
-                    m_next_file_path.clear();
-                    m_current_frame = 0;
-                    m_current_file_path.clear();
-                    state_changed_to_stopped = true;
+        std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            if (LYRA_SINK_HAS_CAP(m_sink, set_buffer_size_frames)) {
+                if (int res = m_sink->set_buffer_size_frames(m_sink, frames);
+                    res != 0) {
+                    if (res == -2 && m_state == AudioEngineState::PLAYING) {
+                        m_state = AudioEngineState::STOPPED;
+                        m_pump_running = false;
+                        m_last_error = AudioEngineError::DeviceUnavailable;
+                        close_decoder_unlocked();
+                        m_track_epoch.fetch_add(1, std::memory_order_release);
+                        m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+                        m_next_decoder.reset();
+                        m_next_file_path.clear();
+                        reset_stream_tracking_unlocked(0);
+                        m_current_file_path.clear();
+                        state_changed_to_stopped = true;
+                    }
+                    should_fail = true;
                 }
-                should_fail = true;
+            }
+            if (!should_fail) {
+                m_buffer_size_frames = frames;
             }
         }
-        if (!should_fail) {
-            m_buffer_size_frames = frames;
+        if (state_changed_to_stopped && m_pump_thread.joinable()) {
+            if (m_pump_thread.get_id() != std::this_thread::get_id()) {
+                m_pump_thread.join();
+            }
         }
     }
     if (state_changed_to_stopped) {
-        if (m_pump_thread.joinable()) {
-            m_pump_thread.join();
-        }
         emit_state_event("audio_state_changed");
     }
     if (should_fail) {
@@ -621,32 +714,39 @@ bool AudioEngine::set_exclusive_mode(bool exclusive) {
     bool state_changed_to_stopped = false;
     bool should_fail = false;
     {
-        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        if (LYRA_SINK_HAS_CAP(m_sink, set_exclusive_mode)) {
-            if (int res = m_sink->set_exclusive_mode(m_sink, exclusive ? 1 : 0);
-                res != 0) {
-                if (res == -2 && m_state == AudioEngineState::PLAYING) {
-                    m_state = AudioEngineState::STOPPED;
-                    m_pump_running = false;
-                    m_last_error = AudioEngineError::DeviceUnavailable;
-                    close_decoder_unlocked();
-                    m_next_decoder.reset();
-                    m_next_file_path.clear();
-                    m_current_frame = 0;
-                    m_current_file_path.clear();
-                    state_changed_to_stopped = true;
+        std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            if (LYRA_SINK_HAS_CAP(m_sink, set_exclusive_mode)) {
+                if (int res = m_sink->set_exclusive_mode(m_sink, exclusive ? 1 : 0);
+                    res != 0) {
+                    if (res == -2 && m_state == AudioEngineState::PLAYING) {
+                        m_state = AudioEngineState::STOPPED;
+                        m_pump_running = false;
+                        m_last_error = AudioEngineError::DeviceUnavailable;
+                        close_decoder_unlocked();
+                        m_track_epoch.fetch_add(1, std::memory_order_release);
+                        m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+                        m_next_decoder.reset();
+                        m_next_file_path.clear();
+                        reset_stream_tracking_unlocked(0);
+                        m_current_file_path.clear();
+                        state_changed_to_stopped = true;
+                    }
+                    should_fail = true;
                 }
-                should_fail = true;
+            }
+            if (!should_fail) {
+                m_exclusive_mode = exclusive;
             }
         }
-        if (!should_fail) {
-            m_exclusive_mode = exclusive;
+        if (state_changed_to_stopped && m_pump_thread.joinable()) {
+            if (m_pump_thread.get_id() != std::this_thread::get_id()) {
+                m_pump_thread.join();
+            }
         }
     }
     if (state_changed_to_stopped) {
-        if (m_pump_thread.joinable()) {
-            m_pump_thread.join();
-        }
         emit_state_event("audio_state_changed");
     }
     if (should_fail) {
@@ -661,13 +761,14 @@ bool AudioEngine::get_exclusive_mode() const {
 }
 
 bool AudioEngine::seek(double position_seconds, bool relative) {
+    std::optional<nlohmann::json> track_changed_snap;
     {
         std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        if (!m_decoder || !m_decoder->is_open()) return false;
+        if (m_state == AudioEngineState::STOPPED || !m_decoder || !m_decoder->is_open()) return false;
 
         double target_pos = relative ? (get_position() + position_seconds) : position_seconds;
         if (target_pos < 0.0) target_pos = 0.0;
-        double dur = get_duration();
+        double dur = m_pending_transitions.empty() ? get_duration() : m_decoder->get_duration();
         if (dur > 0.0 && target_pos > dur) {
             target_pos = dur;
         }
@@ -675,11 +776,33 @@ bool AudioEngine::seek(double position_seconds, bool relative) {
         if (!m_decoder->seek_seconds(target_pos)) {
             return false;
         }
-        m_current_frame = m_decoder->get_current_frame();
-        m_seek_epoch++;
-        if (LYRA_SINK_HAS_CAP(m_sink, flush)) {
-            m_sink->flush(m_sink);
+
+        bool committed_pending = false;
+        if (!m_pending_transitions.empty()) {
+            PendingGaplessTransition latest = std::move(m_pending_transitions.back());
+            m_pending_transitions.clear();
+            m_current_file_path = std::move(latest.incoming_file_path);
+            m_total_frames = latest.incoming_total_frames;
+            m_track_epoch.fetch_add(1, std::memory_order_release);
+            committed_pending = true;
         }
+
+        reset_stream_tracking_unlocked(m_decoder->get_current_frame());
+        {
+            // Serialize epoch bump + sink flush against pump_loop's write_pcm so
+            // pre-seek PCM chunks cannot land in a freshly flushed sink.
+            std::lock_guard<std::mutex> io_lock(m_sink_io_mutex);
+            m_seek_epoch.fetch_add(1, std::memory_order_acq_rel);
+            if (LYRA_SINK_HAS_CAP(m_sink, flush)) {
+                m_sink->flush(m_sink);
+            }
+        }
+        if (committed_pending) {
+            track_changed_snap = get_state_json_unlocked(0);
+        }
+    }
+    if (track_changed_snap.has_value()) {
+        emit_event_with_data("audio_track_changed", *track_changed_snap);
     }
     emit_state_event("audio_seek");
     return true;
@@ -727,13 +850,26 @@ std::string AudioEngine::get_state_string() const {
     }
 }
 
+double AudioEngine::compute_position_unlocked(uint32_t buffered) const {
+    if (m_sample_rate == 0) return 0.0;
+    uint64_t played_stream =
+        (m_stream_written_frames > buffered) ? (m_stream_written_frames - buffered) : 0;
+    uint64_t played_in_track =
+        (played_stream > m_reported_track_start_stream_frame)
+            ? (played_stream - m_reported_track_start_stream_frame)
+            : 0;
+    uint64_t audible_frame = m_reported_track_base_frame + played_in_track;
+    if (!m_pending_transitions.empty() && m_total_frames > 0 && audible_frame > m_total_frames) {
+        audible_frame = m_total_frames;
+    }
+    return static_cast<double>(audible_frame) / static_cast<double>(m_sample_rate);
+}
+
 double AudioEngine::get_position() const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (m_sample_rate == 0) return 0.0;
-    uint64_t current = m_current_frame.load();
     uint32_t buffered = LYRA_SINK_HAS_CAP(m_sink, get_buffered_frames) ? m_sink->get_buffered_frames(m_sink) : 0;
-    uint64_t played = (current > buffered) ? (current - buffered) : 0;
-    return static_cast<double>(played) / static_cast<double>(m_sample_rate);
+    return compute_position_unlocked(buffered);
 }
 
 double AudioEngine::get_duration() const {
@@ -757,8 +893,7 @@ bool AudioEngine::is_decoder_open() const { // basically build for testing
     return m_decoder != nullptr && m_decoder->is_open();
 }
 
-nlohmann::json AudioEngine::get_state_json() const {
-    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+nlohmann::json AudioEngine::get_state_json_unlocked(std::optional<uint32_t> buffered_override) const {
     nlohmann::json j;
     switch (m_state) {
         case AudioEngineState::PLAYING:
@@ -773,9 +908,14 @@ nlohmann::json AudioEngine::get_state_json() const {
             break;
     }
     j["file_path"] = m_current_file_path;
-    j["next_file_path"] = m_next_file_path;
+    j["next_file_path"] = get_next_file_path();
     j["device_id"] = m_current_device_id;
-    j["position"] = get_position();
+    uint32_t buffered = buffered_override.has_value()
+                            ? *buffered_override
+                            : (LYRA_SINK_HAS_CAP(m_sink, get_buffered_frames)
+                                   ? m_sink->get_buffered_frames(m_sink)
+                                   : 0);
+    j["position"] = compute_position_unlocked(buffered);
     j["duration"] = get_duration();
     j["volume"] = m_volume;
     j["buffer_size_frames"] = m_buffer_size_frames;
@@ -788,8 +928,43 @@ nlohmann::json AudioEngine::get_state_json() const {
     return j;
 }
 
-// TODO(hotplug): Subscribe to sink/backend device hotplug notifications and emit "audio_devices_changed" / "audio_device_disconnected" events so the UI can dynamically update its device list.
-void AudioEngine::emit_state_event(const std::string &event_name) {
+nlohmann::json AudioEngine::get_state_json() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return get_state_json_unlocked();
+}
+
+void AudioEngine::advance_pending_transitions_unlocked(
+    std::vector<nlohmann::json> &track_changed_snapshots,
+    std::optional<uint32_t> buffered_override) {
+    if (m_pending_transitions.empty()) {
+        return;
+    }
+    uint32_t buffered = buffered_override.has_value()
+                            ? *buffered_override
+                            : (LYRA_SINK_HAS_CAP(m_sink, get_buffered_frames)
+                                   ? m_sink->get_buffered_frames(m_sink)
+                                   : 0);
+    uint64_t played_stream =
+        (m_stream_written_frames > buffered) ? (m_stream_written_frames - buffered) : 0;
+    while (!m_pending_transitions.empty() &&
+           played_stream >= m_pending_transitions.front().boundary_stream_frame) {
+        PendingGaplessTransition tr = std::move(m_pending_transitions.front());
+        m_pending_transitions.pop_front();
+        m_current_file_path = std::move(tr.incoming_file_path);
+        m_total_frames = tr.incoming_total_frames;
+        m_reported_track_start_stream_frame = tr.boundary_stream_frame;
+        m_reported_track_base_frame = 0;
+        m_current_frame = (played_stream > tr.boundary_stream_frame)
+                              ? (played_stream - tr.boundary_stream_frame)
+                              : 0;
+        m_track_epoch.fetch_add(1, std::memory_order_release);
+        track_changed_snapshots.push_back(get_state_json_unlocked(buffered));
+    }
+}
+
+void AudioEngine::emit_event_with_data(const std::string &event_name,
+                                       const nlohmann::json &state_data,
+                                       const std::string &error_detail) {
     EventCallbackFunc cb;
     {
         std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -799,12 +974,43 @@ void AudioEngine::emit_state_event(const std::string &event_name) {
 
     nlohmann::json event;
     event["event"] = event_name;
-    event["data"] = get_state_json();
+    event["data"] = state_data;
     if (event_name == "audio_device_unavailable") {
         event["data"]["error"] = "DeviceUnavailable";
+    } else if (event_name == "audio_error") {
+        event["data"]["error"] = "DecoderFailure";
+        if (!error_detail.empty()) {
+            event["data"]["message"] = error_detail;
+        }
     }
 
-    cb(event.dump());
+    cb(event.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+}
+
+// TODO(hotplug): Subscribe to sink/backend device hotplug notifications and emit "audio_devices_changed" / "audio_device_disconnected" events so the UI can dynamically update its device list.
+void AudioEngine::emit_state_event(const std::string &event_name, const std::string &error_detail) {
+    EventCallbackFunc cb;
+    nlohmann::json state_data;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        if (!m_event_callback) return;
+        cb = m_event_callback;
+        state_data = get_state_json_unlocked();
+    }
+
+    nlohmann::json event;
+    event["event"] = event_name;
+    event["data"] = std::move(state_data);
+    if (event_name == "audio_device_unavailable") {
+        event["data"]["error"] = "DeviceUnavailable";
+    } else if (event_name == "audio_error") {
+        event["data"]["error"] = "DecoderFailure";
+        if (!error_detail.empty()) {
+            event["data"]["message"] = error_detail;
+        }
+    }
+
+    cb(event.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 void AudioEngine::pump_loop() {
@@ -836,7 +1042,7 @@ void AudioEngine::pump_loop() {
                     buffer.resize(chunk_frames * current_channels);
                 }
                 frames_read = m_decoder->read_pcm_frames(buffer.data(), chunk_frames); // Amount of frames reads in this pump
-                chunk_epoch = m_seek_epoch;                                            // Record the seek epoch when this chunk decoded
+                chunk_epoch = m_seek_epoch.load(std::memory_order_acquire);            // Record the seek epoch when this chunk decoded
             }
         } // LOCK END
 
@@ -849,35 +1055,58 @@ void AudioEngine::pump_loop() {
             // Check if we've reached the end of the track
             // <- OR ->
             // DUE TO some error that caused decoder reads 0 frame in this pump
+            bool decoder_error = false;
+            std::string decoder_error_msg;
             bool has_next = false;
             bool should_fail = false;
             bool spec_changed = false;
             bool seek_interrupted = false;
             uint32_t next_sample_rate = 0;
             uint8_t next_channels = 0;
+            std::vector<nlohmann::json> track_changed_snapshots;
 
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                if (m_seek_epoch != chunk_epoch) {
+                if (m_seek_epoch.load(std::memory_order_acquire) != chunk_epoch) {
                     seek_interrupted = true;
+                } else if (m_decoder && m_decoder->has_read_error()) {
+                    decoder_error = true;
+                    decoder_error_msg = m_decoder->get_last_error();
+                    m_state = AudioEngineState::STOPPED;
+                    m_pump_running = false;
+                    m_last_error = AudioEngineError::DecoderFailure;
+                    if (LYRA_SINK_HAS_CAP(m_sink, stop)) m_sink->stop(m_sink);
+                    m_track_epoch.fetch_add(1, std::memory_order_release);
+                    m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+                    close_decoder_unlocked();
+                    m_next_decoder.reset();
+                    m_next_file_path.clear();
+                    reset_stream_tracking_unlocked(0);
+                    cleanup_retired_sinks_unlocked();
                 } else if (m_next_decoder && m_next_decoder->is_open()) { // If next decoder is ready
                     next_sample_rate = m_next_decoder->get_sample_rate();
                     next_channels = m_next_decoder->get_channels();
                     if (next_sample_rate != m_sample_rate || next_channels != m_channels) {
                         spec_changed = true;
                     } else {
-                        // Same spec: seamless gapless transition without drain or reopen
+                        // Same spec: seamless gapless decoder swap without drain or reopen.
+                        // Defer audio_track_changed and reported metadata swap until the
+                        // outgoing track's frames buffered in the sink have actually played out.
                         m_decoder = std::move(m_next_decoder);
-                        m_track_epoch.fetch_add(1, std::memory_order_release);
-                        m_current_file_path = m_next_file_path;
+                        std::string incoming_path = std::move(m_next_file_path);
                         m_next_file_path.clear();
-                        m_total_frames = m_decoder->get_total_frames();
-                        m_current_frame = 0;
-                        m_seek_epoch++;
+                        m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+                        uint64_t incoming_total_frames = m_decoder->get_total_frames();
+                        m_seek_epoch.fetch_add(1, std::memory_order_acq_rel);
                         has_next = true;
                         if (buffer.size() < chunk_frames * m_channels) {
                             buffer.resize(chunk_frames * m_channels);
                         }
+                        m_pending_transitions.push_back(PendingGaplessTransition{
+                            m_stream_written_frames,
+                            std::move(incoming_path),
+                            incoming_total_frames});
+                        advance_pending_transitions_unlocked(track_changed_snapshots);
                     }
                 }
             }
@@ -886,8 +1115,16 @@ void AudioEngine::pump_loop() {
                 continue;
             }
 
+            if (decoder_error) {
+                emit_state_event("audio_error", decoder_error_msg);
+                emit_state_event("audio_state_changed");
+                break;
+            }
+
             if (has_next) {
-                emit_state_event("audio_track_changed");
+                for (const auto &snap : track_changed_snapshots) {
+                    emit_event_with_data("audio_track_changed", snap);
+                }
                 continue;
             }
 
@@ -897,64 +1134,81 @@ void AudioEngine::pump_loop() {
             int stall_count = 0;
             while (m_pump_running) {
                 bool is_drain_paused = false;
+                bool drain_done = false;
+                std::vector<nlohmann::json> drain_track_events;
                 {
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                    if (m_seek_epoch != chunk_epoch) {
+                    if (m_seek_epoch.load(std::memory_order_acquire) != chunk_epoch) {
                         seek_interrupted = true;
-                        break;
-                    }
-
-                    if (m_state == AudioEngineState::PAUSED) {
+                        drain_done = true;
+                    } else if (m_state == AudioEngineState::PAUSED) {
                         is_drain_paused = true;
                     } else if (m_state != AudioEngineState::PLAYING || !m_pump_running) {
-                        break;
+                        drain_done = true;
                     } else {
                         // If a next track was preloaded during draining, check if spec changed
                         if (!spec_changed && m_next_decoder && m_next_decoder->is_open()) {
                             next_sample_rate = m_next_decoder->get_sample_rate();
                             next_channels = m_next_decoder->get_channels();
                             if (next_sample_rate == m_sample_rate && next_channels == m_channels) {
-                                // Same spec arrived late: can immediately resume writing to remaining buffer
+                                // Same spec arrived late: swap decoder immediately and defer event
+                                // until remaining outgoing frames finish playing out.
                                 m_decoder = std::move(m_next_decoder);
-                                m_track_epoch.fetch_add(1, std::memory_order_release);
-                                m_current_file_path = m_next_file_path;
+                                std::string incoming_path = std::move(m_next_file_path);
                                 m_next_file_path.clear();
-                                m_total_frames = m_decoder->get_total_frames();
-                                m_current_frame = 0;
-                                m_seek_epoch++;
+                                m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
+                                uint64_t incoming_total_frames = m_decoder->get_total_frames();
+                                m_seek_epoch.fetch_add(1, std::memory_order_acq_rel);
                                 has_next = true;
+                                drain_done = true;
                                 if (buffer.size() < chunk_frames * m_channels) {
                                     buffer.resize(chunk_frames * m_channels);
                                 }
-                                break;
+                                m_pending_transitions.push_back(PendingGaplessTransition{
+                                    m_stream_written_frames,
+                                    std::move(incoming_path),
+                                    incoming_total_frames});
+                                advance_pending_transitions_unlocked(drain_track_events);
                             } else {
                                 spec_changed = true;
                             }
                         }
 
-                        if (!LYRA_SINK_HAS_CAP(m_sink, get_buffered_frames)) break;
-                        uint32_t remaining = m_sink->get_buffered_frames(m_sink);
-                        if (remaining == 0) break;
-                        if (remaining == last_remaining) {
-                            stall_count++;
-                            if (stall_count > 100) { // 500ms without progress, hardware stopped consuming
-                                break;
+                        if (!drain_done) {
+                            if (!LYRA_SINK_HAS_CAP(m_sink, get_buffered_frames)) {
+                                advance_pending_transitions_unlocked(drain_track_events, 0);
+                                drain_done = true;
+                            } else {
+                                uint32_t remaining = m_sink->get_buffered_frames(m_sink);
+                                advance_pending_transitions_unlocked(drain_track_events, remaining);
+                                if (remaining == 0) {
+                                    drain_done = true;
+                                } else if (remaining == last_remaining) {
+                                    stall_count++;
+                                    if (stall_count > 100) { // 500ms without progress, hardware stopped consuming
+                                        drain_done = true;
+                                    }
+                                } else {
+                                    stall_count = 0;
+                                    last_remaining = remaining;
+                                }
                             }
-                        } else {
-                            stall_count = 0;
-                            last_remaining = remaining;
                         }
                     }
+                }
+
+                for (const auto &snap : drain_track_events) {
+                    emit_event_with_data("audio_track_changed", snap);
+                }
+
+                if (drain_done || seek_interrupted || has_next) {
+                    break;
                 }
 
                 if (is_drain_paused) {
                     stall_count = 0;
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     continue;
-                }
-
-                if (seek_interrupted || has_next) {
-                    break;
                 }
 
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -965,26 +1219,27 @@ void AudioEngine::pump_loop() {
             }
 
             if (has_next) {
-                emit_state_event("audio_track_changed");
                 continue;
             }
 
             // If we drained for a cross-spec next track (or one arrived during drain):
+            std::optional<nlohmann::json> cross_spec_snap;
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                if (m_seek_epoch != chunk_epoch) {
+                if (m_seek_epoch.load(std::memory_order_acquire) != chunk_epoch) {
                     seek_interrupted = true;
                 } else if (m_pump_running && m_state == AudioEngineState::PLAYING && m_next_decoder &&
                            m_next_decoder->is_open()) {
                     m_decoder = std::move(m_next_decoder);
                     m_track_epoch.fetch_add(1, std::memory_order_release);
+                    m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
                     m_current_file_path = m_next_file_path;
                     m_next_file_path.clear();
                     m_sample_rate = m_decoder->get_sample_rate();
                     m_channels = m_decoder->get_channels();
                     m_total_frames = m_decoder->get_total_frames();
-                    m_current_frame = 0;
-                    m_seek_epoch++;
+                    reset_stream_tracking_unlocked(0);
+                    m_seek_epoch.fetch_add(1, std::memory_order_acq_rel);
                     if (buffer.size() < chunk_frames * m_channels) {
                         buffer.resize(chunk_frames * m_channels);
                     }
@@ -1018,6 +1273,7 @@ void AudioEngine::pump_loop() {
                             should_fail = true;
                         } else {
                             has_next = true;
+                            cross_spec_snap = get_state_json_unlocked(0);
                         }
                     }
                 }
@@ -1034,20 +1290,29 @@ void AudioEngine::pump_loop() {
             }
 
             if (has_next) {
-                emit_state_event("audio_track_changed");
+                if (cross_spec_snap.has_value()) {
+                    emit_event_with_data("audio_track_changed", *cross_spec_snap);
+                } else {
+                    emit_state_event("audio_track_changed");
+                }
                 continue;
             }
 
             bool should_emit_ended = false;
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                if (m_seek_epoch != chunk_epoch) {
+                if (m_seek_epoch.load(std::memory_order_acquire) != chunk_epoch) {
                     seek_interrupted = true;
                 } else if (m_pump_running && m_state == AudioEngineState::PLAYING) {
                     m_state = AudioEngineState::STOPPED;
                     m_pump_running = false;
+                    m_track_epoch.fetch_add(1, std::memory_order_release);
+                    m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
                     if (LYRA_SINK_HAS_CAP(m_sink, stop)) m_sink->stop(m_sink);
                     close_decoder_unlocked();
+                    m_next_decoder.reset();
+                    m_next_file_path.clear();
+                    m_pending_transitions.clear();
                     cleanup_retired_sinks_unlocked();
                     should_emit_ended = true;
                 }
@@ -1069,7 +1334,8 @@ void AudioEngine::pump_loop() {
             LyraAudioSink *sink = nullptr;
             { // LOCK
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                if (m_state != AudioEngineState::PLAYING || m_seek_epoch != chunk_epoch) {
+                if (m_state != AudioEngineState::PLAYING ||
+                    m_seek_epoch.load(std::memory_order_acquire) != chunk_epoch) {
                     // A New seek happened or status changed, abandon this chunk
                     break;
                 }
@@ -1085,8 +1351,13 @@ void AudioEngine::pump_loop() {
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
                     m_pump_running = false;
                     m_state = AudioEngineState::STOPPED;
+                    m_track_epoch.fetch_add(1, std::memory_order_release);
+                    m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
                     m_last_error = AudioEngineError::DeviceUnavailable;
                     close_decoder_unlocked();
+                    m_next_decoder.reset();
+                    m_next_file_path.clear();
+                    reset_stream_tracking_unlocked(0);
                     cleanup_retired_sinks_unlocked();
                     if (LYRA_SINK_HAS_CAP(m_sink, stop)) {
                         m_sink->stop(m_sink);
@@ -1099,14 +1370,39 @@ void AudioEngine::pump_loop() {
                 }
                 break;
             }
-            int written = sink->write_pcm(sink, src, to_write);
+
+            int written = 0;
+            bool abandoned = false;
+            {
+                // Guard write_pcm with m_sink_io_mutex and re-verify seek epoch right before
+                // writing so pre-seek PCM can never be injected into a freshly flushed sink.
+                std::lock_guard<std::mutex> io_lock(m_sink_io_mutex);
+                if (!m_pump_running.load(std::memory_order_acquire) ||
+                    m_seek_epoch.load(std::memory_order_acquire) != chunk_epoch) {
+                    abandoned = true;
+                } else {
+                    written = sink->write_pcm(sink, src, to_write);
+                }
+            }
+            if (abandoned) {
+                break;
+            }
 
             if (written > 0) {
                 frames_written_total += static_cast<uint32_t>(written);
-                // LOCK and update m_current_frame
-                std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                if (m_seek_epoch == chunk_epoch) { // If m_seek_epoch remains unchanged
-                    m_current_frame += written;
+                std::vector<nlohmann::json> track_changed_snapshots;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    if (m_seek_epoch.load(std::memory_order_acquire) == chunk_epoch) {
+                        m_stream_written_frames += static_cast<uint32_t>(written);
+                        m_current_frame += static_cast<uint32_t>(written);
+                        if (!m_pending_transitions.empty()) {
+                            advance_pending_transitions_unlocked(track_changed_snapshots);
+                        }
+                    }
+                }
+                for (const auto &snap : track_changed_snapshots) {
+                    emit_event_with_data("audio_track_changed", snap);
                 }
             } else if (written < 0) {
                 // Sink error, or the device disconnected
@@ -1115,8 +1411,13 @@ void AudioEngine::pump_loop() {
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
                     m_pump_running = false;
                     m_state = AudioEngineState::STOPPED;
+                    m_track_epoch.fetch_add(1, std::memory_order_release);
+                    m_preload_epoch.fetch_add(1, std::memory_order_acq_rel);
                     m_last_error = AudioEngineError::DeviceUnavailable;
                     close_decoder_unlocked();
+                    m_next_decoder.reset();
+                    m_next_file_path.clear();
+                    reset_stream_tracking_unlocked(0);
                     cleanup_retired_sinks_unlocked();
                     if (LYRA_SINK_HAS_CAP(m_sink, stop)) {
                         m_sink->stop(m_sink);
@@ -1129,7 +1430,18 @@ void AudioEngine::pump_loop() {
                 }
                 break;
             } else {
-                // written == 0, Buffer IS Full
+                // written == 0, Buffer IS Full. Still check if outgoing gapless frames drained.
+                std::vector<nlohmann::json> track_changed_snapshots;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    if (!m_pending_transitions.empty() &&
+                        m_seek_epoch.load(std::memory_order_acquire) == chunk_epoch) {
+                        advance_pending_transitions_unlocked(track_changed_snapshots);
+                    }
+                }
+                for (const auto &snap : track_changed_snapshots) {
+                    emit_event_with_data("audio_track_changed", snap);
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
         }
