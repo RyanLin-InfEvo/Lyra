@@ -233,8 +233,12 @@ class TestTagController(BaseLyraTestCase):
         album_id = self.dispatch("CreateAlbum", {"title": "Tagged Album"})["data"]["id"]
         artist_id = self.dispatch("CreateArtist", {"name": "Tagged Artist"})["data"]["id"]
         playlist_id = self.dispatch("CreatePlaylist", {"title": "Tagged Playlist"})["data"]["id"]
-        track_id_1 = self.dispatch("CreateTrack", {"pcm_hash": "pcm-tag-ent-1", "title": "Tagged Track 1"})["data"]["id"]
-        track_id_2 = self.dispatch("CreateTrack", {"pcm_hash": "pcm-tag-ent-2", "title": "Tagged Track 2"})["data"]["id"]
+        pcm_1 = self.valid_pcm_hash("pcm-tag-ent-1")
+        pcm_2 = self.valid_pcm_hash("pcm-tag-ent-2")
+        self.ensure_audio(pcm_1)
+        self.ensure_audio(pcm_2)
+        track_id_1 = self.dispatch("CreateTrack", {"pcm_hash": pcm_1, "title": "Tagged Track 1"})["data"]["id"]
+        track_id_2 = self.dispatch("CreateTrack", {"pcm_hash": pcm_2, "title": "Tagged Track 2"})["data"]["id"]
         work_id = self.dispatch("CreateWork", {"title": "Tagged Work"})["data"]["id"]
 
         for eid, etype in (

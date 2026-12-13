@@ -13,12 +13,22 @@ from base_test_case import BaseLyraTestCase
 
 class TesttrackController(BaseLyraTestCase):
 
+    def _create_track_fixture(self, seed: str, title: str, **extra):
+        pcm_hash = self.valid_pcm_hash(seed)
+        self.ensure_audio(pcm_hash)
+        params = {"pcm_hash": pcm_hash, "title": title}
+        params.update(extra)
+        res = self.dispatch("CreateTrack", params)
+        self.assertResponseCode(res, 201)
+        return res
+
     # -----------
     # Create Test
     # -----------
     def test_track_create_success(self):
         """Test successful Track creation"""
-        pcm_hash = "fake_pcm_hash_123"
+        pcm_hash = self.valid_pcm_hash("fake_pcm_hash_123")
+        self.ensure_audio(pcm_hash)
         title = "Automated Test Track"
         res = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": title, "duration": 180})
         
@@ -33,7 +43,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_track_create_type_mismatch(self):
         """Test Track creation with invalid parameter types (e.g., duration as string): Should return 400"""
-        res = self.dispatch("CreateTrack", {"pcm_hash": "hash_456", "duration": "invalid_type_str"})
+        res = self.dispatch("CreateTrack", {"pcm_hash": self.valid_pcm_hash("hash_456"), "duration": "invalid_type_str"})
         self.assertValidationError(res, expected_type="InvalidValue")
 
     # --------
@@ -42,7 +52,8 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_track_get_success(self):
         """Test successful retrieval of an existing Track"""
-        pcm_hash = "fake_pcm_hash_get"
+        pcm_hash = self.valid_pcm_hash("fake_pcm_hash_get")
+        self.ensure_audio(pcm_hash)
         res_create = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "Get Target Track"})
         self.assertResponseCode(res_create, 201)
 
@@ -68,8 +79,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_track_update_success(self):
         """Test successful update of an existing track"""
-        res_create = self.dispatch("CreateTrack", {"pcm_hash": "PCM Hash Update", "title": "Track Title"})
-        self.assertResponseCode(res_create, 201)
+        res_create = self._create_track_fixture("PCM Hash Update", "Track Title")
 
         updated_title = "Updated Track Name"
         real_id = res_create["data"]["id"]
@@ -90,8 +100,8 @@ class TesttrackController(BaseLyraTestCase):
         updated_title = "Updated Title"
         unexist_id = str(uuid.uuid4())
         res_update = self.dispatch("UpdateTrack", {"id": unexist_id, "title": updated_title})
-        self.assertResponseCode(res_update, 500)
-        self.assertTrue("error" in res_update)
+        self.assertResponseCode(res_update, 404)
+        self.assertEqual(res_update["error"]["type"], "TrackNotFound")
 
     # ------------------
     # Track-Artist Tests
@@ -99,7 +109,7 @@ class TesttrackController(BaseLyraTestCase):
     
     def test_add_track_artist_success(self):
         """Test successful addition of a track-artist relation"""
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash TA 1", "title": "Track TA 1"})
+        res_track = self._create_track_fixture("Hash TA 1", "Track TA 1")
         res_artist = self.dispatch("CreateArtist", {"name": "Artist 1"})
         track_id = res_track["data"]["id"]
         artist_id = res_artist["data"]["id"]
@@ -118,7 +128,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_remove_track_artist_success(self):
         """Test successful removal of a track-artist relation"""
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash TA 2", "title": "Track TA 2"})
+        res_track = self._create_track_fixture("Hash TA 2", "Track TA 2")
         res_artist = self.dispatch("CreateArtist", {"name": "Artist 2"})
         track_id = res_track["data"]["id"]
         artist_id = res_artist["data"]["id"]
@@ -137,7 +147,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_update_track_artist_success(self):
         """Test successful update of a track-artist relation"""
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash TA 3", "title": "Track TA 3"})
+        res_track = self._create_track_fixture("Hash TA 3", "Track TA 3")
         res_artist = self.dispatch("CreateArtist", {"name": "Artist 3"})
         track_id = res_track["data"]["id"]
         artist_id = res_artist["data"]["id"]
@@ -159,7 +169,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_add_track_artist_invalid_role(self):
         """Test adding track artist with invalid role (e.g. vocalist): Should return 400 InvalidValue"""
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash TA 4", "title": "Track TA 4"})
+        res_track = self._create_track_fixture("Hash TA 4", "Track TA 4")
         res_artist = self.dispatch("CreateArtist", {"name": "Artist 4"})
         track_id = res_track["data"]["id"]
         artist_id = res_artist["data"]["id"]
@@ -174,7 +184,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_update_track_artist_invalid_role(self):
         """Test updating track artist with invalid role (e.g. vocalist): Should return 400 InvalidValue"""
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash TA 5", "title": "Track TA 5"})
+        res_track = self._create_track_fixture("Hash TA 5", "Track TA 5")
         res_artist = self.dispatch("CreateArtist", {"name": "Artist 5"})
         track_id = res_track["data"]["id"]
         artist_id = res_artist["data"]["id"]
@@ -209,7 +219,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_add_track_artist_artist_not_found(self):
         """Test AddTrackArtist with non-existent artist ID: Should return 404 (ArtistNotFound)"""
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash TA NF 1", "title": "Track For Artist NF"})
+        res_track = self._create_track_fixture("Hash TA NF 1", "Track For Artist NF")
         track_id = res_track["data"]["id"]
         non_existent_artist_id = str(uuid.uuid4())
         
@@ -223,7 +233,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_update_track_artist_relation_not_found(self):
         """Test UpdateTrackArtist with non-existent relation: Should return 404 (RelationNotFound)"""
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash TA NF 2", "title": "Track For Relation NF"})
+        res_track = self._create_track_fixture("Hash TA NF 2", "Track For Relation NF")
         res_artist = self.dispatch("CreateArtist", {"name": "Artist For Relation NF"})
         track_id = res_track["data"]["id"]
         artist_id = res_artist["data"]["id"]
@@ -239,7 +249,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_remove_track_artist_relation_not_found(self):
         """Test RemoveTrackArtist with non-existent relation: Should return 404 (RelationNotFound)"""
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash TA NF 3", "title": "Track For Relation NF 2"})
+        res_track = self._create_track_fixture("Hash TA NF 3", "Track For Relation NF 2")
         res_artist = self.dispatch("CreateArtist", {"name": "Artist For Relation NF 2"})
         track_id = res_track["data"]["id"]
         artist_id = res_artist["data"]["id"]
@@ -256,7 +266,7 @@ class TesttrackController(BaseLyraTestCase):
         """Test track creation with invalid recording month or day (OutOfRange)"""
         # Invalid month 13
         res = self.dispatch("CreateTrack", {
-            "pcm_hash": "track_invalid_month",
+            "pcm_hash": self.valid_pcm_hash("track_invalid_month"),
             "title": "Invalid Month Track",
             "recording_month": 13
         })
@@ -265,7 +275,7 @@ class TesttrackController(BaseLyraTestCase):
 
         # Invalid day 32
         res2 = self.dispatch("CreateTrack", {
-            "pcm_hash": "track_invalid_day",
+            "pcm_hash": self.valid_pcm_hash("track_invalid_day"),
             "title": "Invalid Day Track",
             "recording_day": 32
         })
@@ -274,7 +284,7 @@ class TesttrackController(BaseLyraTestCase):
 
         # Negative month -1
         res3 = self.dispatch("CreateTrack", {
-            "pcm_hash": "track_negative_month",
+            "pcm_hash": self.valid_pcm_hash("track_negative_month"),
             "title": "Negative Month Track",
             "recording_month": -1
         })
@@ -282,7 +292,7 @@ class TesttrackController(BaseLyraTestCase):
 
         # Invalid type for day (String)
         res4 = self.dispatch("CreateTrack", {
-            "pcm_hash": "track_string_day",
+            "pcm_hash": self.valid_pcm_hash("track_string_day"),
             "title": "String Day Track",
             "recording_day": "15"
         })
@@ -290,8 +300,7 @@ class TesttrackController(BaseLyraTestCase):
 
     def test_track_update_full_validation(self):
         """Test UpdateTrack validates work_id UUID, dates, types, empty strings, and SingleLineText fields."""
-        res_create = self.dispatch("CreateTrack", {"pcm_hash": "pcm_upd_val", "title": "Valid Track"})
-        self.assertResponseCode(res_create, 201)
+        res_create = self._create_track_fixture("pcm_upd_val", "Valid Track")
         track_id = res_create["data"]["id"]
 
         # Invalid work_id UUID
@@ -324,13 +333,18 @@ class TesttrackController(BaseLyraTestCase):
         )
 
         # Control characters in SingleLineText fields -> InvalidValue
-        for field in ("pcm_hash", "title", "recording_location", "isrc", "musicbrainz_id", "ytm_id", "spotify_id"):
+        for field in ("title", "recording_location", "isrc", "musicbrainz_id", "ytm_id", "spotify_id"):
             for bad in ("bad\nval", "bad\tval", "bad\x1bval", "bad\x00val", "bad\u0085val"):
                 self.assertValidationError(
                     self.dispatch("UpdateTrack", {"id": track_id, field: bad}),
                     expected_type="InvalidValue",
                     expected_message_content="must be valid UTF-8 without control characters",
                 )
+        for bad in ("bad\nval", "bad\tval", "bad\x1bval", "bad\x00val", "bad\u0085val"):
+            self.assertValidationError(
+                self.dispatch("UpdateTrack", {"id": track_id, "pcm_hash": bad}),
+                expected_type="InvalidValue",
+            )
 
         # Empty optional strings rejected
         for field in ("title", "work_id", "isrc"):
@@ -363,8 +377,7 @@ class TesttrackController(BaseLyraTestCase):
     def test_track_hydration_full_and_null(self):
         """Test GetTrack returns hydrated derived fields when linked and NULL when unlinked."""
         # 1. Unlinked track: derived fields must be None and backward-compatible fields intact
-        res_plain = self.dispatch("CreateTrack", {"pcm_hash": "pcm-plain-hydration", "title": "Plain Track"})
-        self.assertResponseCode(res_plain, 201)
+        res_plain = self._create_track_fixture("pcm-plain-hydration", "Plain Track")
         plain_id = res_plain["data"]["id"]
 
         res_get_plain = self.dispatch("GetTrack", {"id": plain_id})
@@ -377,8 +390,9 @@ class TesttrackController(BaseLyraTestCase):
             self.assertIsNone(pdata[key])
 
         # 2. Track linked to Audio with sample_rate=0, bit_depth=0 -> coerced to None (not 0)
-        self.dispatch("CreateAudio", {"pcm_hash": "pcm-zero-specs", "sample_rate": 0, "bit_depth": 0})
-        res_zero = self.dispatch("CreateTrack", {"pcm_hash": "pcm-zero-specs", "title": "Zero Specs Track"})
+        pcm_zero = self.valid_pcm_hash("pcm-zero-specs")
+        self.dispatch("CreateAudio", {"pcm_hash": pcm_zero, "sample_rate": 0, "bit_depth": 0})
+        res_zero = self.dispatch("CreateTrack", {"pcm_hash": pcm_zero, "title": "Zero Specs Track"})
         self.assertResponseCode(res_zero, 201)
         res_get_zero = self.dispatch("GetTrack", {"id": res_zero["data"]["id"]})
         self.assertResponseCode(res_get_zero, 200)
@@ -418,8 +432,10 @@ class TesttrackController(BaseLyraTestCase):
         missing_work_id = str(uuid.uuid4())
 
         # CreateTrack with non-existent work_id -> 404 WorkNotFound (not 500 DatabaseError)
+        pcm_work_missing = self.valid_pcm_hash("pcm-work-missing")
+        self.ensure_audio(pcm_work_missing)
         res_create_missing = self.dispatch("CreateTrack", {
-            "pcm_hash": "pcm-work-missing",
+            "pcm_hash": pcm_work_missing,
             "title": "Missing Work Track",
             "work_id": missing_work_id,
         })
@@ -428,8 +444,10 @@ class TesttrackController(BaseLyraTestCase):
 
         # Wrong-entity-type UUID (Artist UUID) as work_id -> 404 WorkNotFound
         artist_id = self.dispatch("CreateArtist", {"name": "Not A Work"})["data"]["id"]
+        pcm_work_wrong = self.valid_pcm_hash("pcm-work-wrong-type")
+        self.ensure_audio(pcm_work_wrong)
         res_create_wrong = self.dispatch("CreateTrack", {
-            "pcm_hash": "pcm-work-wrong-type",
+            "pcm_hash": pcm_work_wrong,
             "title": "Wrong Work Type Track",
             "work_id": artist_id,
         })
@@ -438,12 +456,7 @@ class TesttrackController(BaseLyraTestCase):
 
         # Create valid Work and Track linked to it
         work_id = self.dispatch("CreateWork", {"title": "Goldberg Variations"})["data"]["id"]
-        res_create = self.dispatch("CreateTrack", {
-            "pcm_hash": "pcm-work-linked",
-            "title": "Aria",
-            "work_id": work_id,
-        })
-        self.assertResponseCode(res_create, 201)
+        res_create = self._create_track_fixture("pcm-work-linked", "Aria", work_id=work_id)
         track_id = res_create["data"]["id"]
 
         res_get = self.dispatch("GetTrack", {"id": track_id})
@@ -489,15 +502,13 @@ class TesttrackController(BaseLyraTestCase):
             "id": missing_track_id,
             "work_id": missing_work_id,
         })
-        self.assertResponseCode(res_missing_track_and_work, 500)
-        self.assertEqual(res_missing_track_and_work["error"]["type"], "DatabaseError")
-        self.assertIn("Track ID not found", res_missing_track_and_work["error"]["message"])
+        self.assertResponseCode(res_missing_track_and_work, 404)
+        self.assertEqual(res_missing_track_and_work["error"]["type"], "TrackNotFound")
 
         # Updating a non-existent track with explicit work_id=null must also fail on missing Track
         res_missing_track_null_work = self.dispatch("UpdateTrack", {
             "id": missing_track_id,
             "work_id": None,
         })
-        self.assertResponseCode(res_missing_track_null_work, 500)
-        self.assertEqual(res_missing_track_null_work["error"]["type"], "DatabaseError")
-        self.assertIn("Track ID not found", res_missing_track_null_work["error"]["message"])
+        self.assertResponseCode(res_missing_track_null_work, 404)
+        self.assertEqual(res_missing_track_null_work["error"]["type"], "TrackNotFound")

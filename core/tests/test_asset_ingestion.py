@@ -197,15 +197,15 @@ class TestAssetIngestion(BaseLyraTestCase):
         self.assertResponseCode(res2, 404)
         self.assertEqual(res2["error"]["type"], "TrackNotFound")
 
-        # 3. Track exists but no Asset associated test
-        # Create a track with a dummy pcm_hash (which has no Asset in DB)
-        fake_pcm_hash = "fake_pcm_no_asset_" + str(uuid.uuid4())
-        res_create_track = self.dispatch("CreateTrack", {
-            "title": "Track Without Asset",
-            "pcm_hash": fake_pcm_hash
-        })
-        self.assertResponseCode(res_create_track, 201)
-        track_id = res_create_track["data"]["id"]
+        # 3. Track exists but no Asset/Audio associated test (seeded bypassing fk_Track_Audio)
+        fake_pcm_hash = self.valid_pcm_hash("fake_pcm_no_asset_" + str(uuid.uuid4()))
+        track_id = str(uuid.uuid4())
+        self.execute_raw_sqls([
+            ("PRAGMA foreign_keys = OFF;", ()),
+            ("INSERT INTO Entity (id, entity_type) VALUES (?, 'track');", (track_id,)),
+            ("INSERT INTO Track (id, pcm_hash, title) VALUES (?, ?, ?);", (track_id, fake_pcm_hash, "Track Without Asset")),
+            ("PRAGMA foreign_keys = ON;", ()),
+        ])
 
         # Call GetResourcePath using this track_id -> should fail with AudioNotFound because pcm_hash does not exist
         res3 = self.dispatch("GetResourcePath", {"track_id": track_id})

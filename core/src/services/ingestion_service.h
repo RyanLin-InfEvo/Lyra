@@ -71,6 +71,7 @@ struct TrackProbeResult {
     double duration = 0.0;
     int sample_rate = 0;
     int channels = 0;
+    int bit_depth = 0;
     std::string format;
 
     std::optional<std::string> title = std::nullopt;
@@ -138,20 +139,28 @@ class IngestionService {
     tl::expected<TrackImportResult, std::string> import_track(const TrackImportRequest &request);
 
   private:
-    tl::expected<AssetIngestResult, std::string> ingest_asset_internal(
+    struct StagedCoverArt;
+    struct StagedAudioIngest;
+
+    std::optional<StagedCoverArt> stage_cover_art(
+        const std::filesystem::path &audio_path,
+        const std::string &fallback_source_path,
+        const utils::MediaMetadata &meta);
+
+    std::optional<std::string> commit_staged_cover_art(
+        StagedCoverArt &staged_cover,
+        std::vector<std::filesystem::path> *out_created_cas_files = nullptr);
+
+    tl::expected<StagedAudioIngest, std::string> stage_audio_ingest(
         const std::string &source_path,
         const std::string &source_type,
         const std::string &note,
-        bool precompute_waveform,
-        bool extract_cover_art = true,
-        const utils::MediaMetadata *pre_extracted_meta = nullptr,
-        std::filesystem::path *out_audio_path = nullptr,
-        std::vector<std::filesystem::path> *out_created_cas_files = nullptr);
+        bool extract_cover_art,
+        const utils::MediaMetadata *pre_extracted_meta);
 
-    std::optional<std::string> extract_and_store_cover_art(
-        const std::filesystem::path &audio_path,
-        const std::string &fallback_source_path,
-        const utils::MediaMetadata &meta,
+    tl::expected<AssetIngestResult, std::string> commit_staged_audio_ingest(
+        StagedAudioIngest &staged,
+        std::filesystem::path *out_audio_path = nullptr,
         std::vector<std::filesystem::path> *out_created_cas_files = nullptr);
 
     void precompute_waveform_if_needed(

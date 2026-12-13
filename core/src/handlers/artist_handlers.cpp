@@ -74,6 +74,10 @@ json handle_update_artist(IArtistRepository &artist_repo, const json &params) {
         response["message"] = "Update Artist success.";
         return response;
     }
+    if (res.error().find("Artist not found") != std::string::npos ||
+        res.error().find("Artist ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::ArtistNotFound, res.error()});
+    }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
@@ -86,7 +90,11 @@ json handle_get_artist(IArtistRepository &artist_repo, const json &params) {
     if (res) {
         return ApiResponse::success(res.value());
     }
-    return ApiResponse::error({ErrorType::ArtistNotFound, res.error()});
+    if (res.error().find("Artist not found") != std::string::npos ||
+        res.error().find("Artist ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::ArtistNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
 json handle_list_artists(IArtistRepository &artist_repo, const json &params) {

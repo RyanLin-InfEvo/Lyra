@@ -23,6 +23,20 @@ bool JsonValidator::is_valid_uuid(const std::string &str) {
     return std::regex_match(str, uuid_regex);
 }
 
+bool JsonValidator::is_valid_sha256_hex(const std::string &str) {
+    if (str.size() != 64) {
+        return false;
+    }
+    for (unsigned char c : str) {
+        const bool is_digit = (c >= '0' && c <= '9');
+        const bool is_lower_hex = (c >= 'a' && c <= 'f');
+        if (!is_digit && !is_lower_hex) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Add parent_path to report the exact layer of error, e.g., "move.track_uuid"
 std::optional<json> JsonValidator::validate(const json &params,
                                             const std::vector<ValidationRule> &rules,
@@ -117,6 +131,11 @@ std::optional<json> JsonValidator::validate(const json &params,
                     if (!is_valid_uuid(str_val)) {
                         return ApiResponse::error({ErrorType::InvalidValue,
                                                    "Value of key '" + current_path + "' is not a vaild UUID."});
+                    }
+                } else if (rule.string_format == StringFormat::Sha256Hex) {
+                    if (!is_valid_sha256_hex(str_val)) {
+                        return ApiResponse::error({ErrorType::InvalidValue,
+                                                   "Value of key '" + current_path + "' must be a valid 64-character lowercase hex SHA-256 hash."});
                     }
                 } else if (rule.string_format == StringFormat::SingleLineText) {
                     if (!utils::is_valid_utf8(str_val) || utils::contains_control_chars(str_val, false)) {

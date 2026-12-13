@@ -59,7 +59,11 @@ json handle_get_album(IAlbumRepository &album_repo, const json &params) {
     if (res) {
         return ApiResponse::success(res.value());
     }
-    return ApiResponse::error({ErrorType::AlbumNotFound, res.error()});
+    if (res.error().find("Album not found") != std::string::npos ||
+        res.error().find("Album ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AlbumNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
 json handle_update_album(IAlbumRepository &album_repo, const json &params) {
@@ -82,6 +86,10 @@ json handle_update_album(IAlbumRepository &album_repo, const json &params) {
         json response = ApiResponse::success({{"id", update_data.id}});
         response["message"] = "Update Album success.";
         return response;
+    }
+    if (res.error().find("Album not found") != std::string::npos ||
+        res.error().find("Album ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AlbumNotFound, res.error()});
     }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }

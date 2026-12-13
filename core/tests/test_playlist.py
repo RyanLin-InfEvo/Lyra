@@ -67,13 +67,20 @@ class TestPlaylistController(BaseLyraTestCase):
         res = self.dispatch("UpdatePlaylist", {"id": real_id})
         self.assertValidationError(res, expected_type="InvalidValue")
 
+    def _create_track_fixture(self, seed: str, title: str):
+        pcm_hash = self.valid_pcm_hash(seed)
+        self.ensure_audio(pcm_hash)
+        res = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": title})
+        self.assertResponseCode(res, 201)
+        return res
+
     # ----------------------
     # Playlist-Track Tests
     # ----------------------
     def test_add_playlist_track_success(self):
         """Test successful addition of a track to a playlist"""
         res_playlist = self.dispatch("CreatePlaylist", {"title": "My Playlist"})
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash PT 1", "title": "Track PT 1"})
+        res_track = self._create_track_fixture("Hash PT 1", "Track PT 1")
         
         playlist_id = res_playlist["data"]["id"]
         track_id = res_track["data"]["id"]
@@ -88,8 +95,8 @@ class TestPlaylistController(BaseLyraTestCase):
     def test_get_playlist_tracks_success(self):
         """Test fetching tracks of a playlist"""
         res_playlist = self.dispatch("CreatePlaylist", {"title": "My Playlist 2"})
-        res_track1 = self.dispatch("CreateTrack", {"pcm_hash": "Hash PT 2", "title": "Track PT 2"})
-        res_track2 = self.dispatch("CreateTrack", {"pcm_hash": "Hash PT 3", "title": "Track PT 3"})
+        res_track1 = self._create_track_fixture("Hash PT 2", "Track PT 2")
+        res_track2 = self._create_track_fixture("Hash PT 3", "Track PT 3")
         
         playlist_id = res_playlist["data"]["id"]
         track_id1 = res_track1["data"]["id"]
@@ -107,7 +114,7 @@ class TestPlaylistController(BaseLyraTestCase):
     def test_remove_playlist_track_success(self):
         """Test successful removal of a track from a playlist"""
         res_playlist = self.dispatch("CreatePlaylist", {"title": "My Playlist 3"})
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash PT 4", "title": "Track PT 4"})
+        res_track = self._create_track_fixture("Hash PT 4", "Track PT 4")
         
         playlist_id = res_playlist["data"]["id"]
         track_id = res_track["data"]["id"]
@@ -125,7 +132,7 @@ class TestPlaylistController(BaseLyraTestCase):
 
     def test_add_playlist_track_playlist_not_found(self):
         """Test AddPlaylistTrack with non-existent playlist ID: Should return 404 (PlaylistNotFound)"""
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash PT NF 1", "title": "Track For Playlist NF"})
+        res_track = self._create_track_fixture("Hash PT NF 1", "Track For Playlist NF")
         track_id = res_track["data"]["id"]
         non_existent_playlist_id = str(uuid.uuid4())
         
@@ -152,7 +159,7 @@ class TestPlaylistController(BaseLyraTestCase):
     def test_remove_playlist_track_relation_not_found(self):
         """Test RemovePlaylistTrack with non-existent relation: Should return 404 (RelationNotFound)"""
         res_playlist = self.dispatch("CreatePlaylist", {"title": "Playlist For Relation NF"})
-        res_track = self.dispatch("CreateTrack", {"pcm_hash": "Hash PT NF 2", "title": "Track For Relation NF"})
+        res_track = self._create_track_fixture("Hash PT NF 2", "Track For Relation NF")
         playlist_id = res_playlist["data"]["id"]
         track_id = res_track["data"]["id"]
         
@@ -173,7 +180,7 @@ class TestPlaylistController(BaseLyraTestCase):
         self.assertResponseCode(res_pl, 201)
         pl_id = res_pl["data"]["id"]
 
-        res_t = self.dispatch("CreateTrack", {"pcm_hash": "pcm-del-pl", "title": "Survivor Track"})
+        res_t = self._create_track_fixture("pcm-del-pl", "Survivor Track")
         self.assertResponseCode(res_t, 201)
         track_id = res_t["data"]["id"]
         self.assertResponseCode(self.dispatch("AddPlaylistTrack", {"playlist_id": pl_id, "track_id": track_id, "position": 0}), 201)
@@ -247,9 +254,9 @@ class TestPlaylistController(BaseLyraTestCase):
         res_empty = self.dispatch("ReorderPlaylistTracks", {"playlist_id": pl_id, "old_index": 0, "new_index": 0})
         self.assertValidationError(res_empty, expected_type="OutOfRange")
 
-        t1 = self.dispatch("CreateTrack", {"pcm_hash": "pcm-ro-1", "title": "Track 1"})["data"]["id"]
-        t2 = self.dispatch("CreateTrack", {"pcm_hash": "pcm-ro-2", "title": "Track 2"})["data"]["id"]
-        t3 = self.dispatch("CreateTrack", {"pcm_hash": "pcm-ro-3", "title": "Track 3"})["data"]["id"]
+        t1 = self._create_track_fixture("pcm-ro-1", "Track 1")["data"]["id"]
+        t2 = self._create_track_fixture("pcm-ro-2", "Track 2")["data"]["id"]
+        t3 = self._create_track_fixture("pcm-ro-3", "Track 3")["data"]["id"]
         self.assertResponseCode(self.dispatch("AddPlaylistTrack", {"playlist_id": pl_id, "track_id": t1, "position": 0}), 201)
         self.assertResponseCode(self.dispatch("AddPlaylistTrack", {"playlist_id": pl_id, "track_id": t2, "position": 1}), 201)
         self.assertResponseCode(self.dispatch("AddPlaylistTrack", {"playlist_id": pl_id, "track_id": t3, "position": 2}), 201)

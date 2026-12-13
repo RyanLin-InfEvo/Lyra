@@ -707,8 +707,11 @@ void test_get_waveform(const std::string &base_dir) {
     };
 
     const Track track = insert_track("track-wf-01", "Waveform Track", secondary_pcm);
+    // Intentionally seed corrupt/dangling Track rows (empty or missing pcm_hash) bypassing fk_Track_Audio.
+    ctx.db_context->get_db().exec("PRAGMA foreign_keys = OFF;");
     const Track empty_audio_track = insert_track("track-wf-empty", "No Audio Track");
     const Track dangling_track = insert_track("track-wf-dangling", "Dangling Track", "missing-pcm-hash");
+    ctx.db_context->get_db().exec("PRAGMA foreign_keys = ON;");
 
     // Sanity check: regular Track resolve promotes to master_pcm via Star Topology.
     auto resolved = ctx.service->resolve(PlaybackTarget::from_track(track.id));

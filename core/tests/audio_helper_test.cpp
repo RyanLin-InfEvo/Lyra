@@ -583,9 +583,15 @@ bool test_format_from_mime_type_and_lossless() {
     assert(AudioHelper::format_from_mime_type("application/ogg") == "OGG");
     assert(AudioHelper::format_from_mime_type("audio/ogg; codecs=opus") == "OGG");
     assert(AudioHelper::format_from_mime_type("audio/mpeg4-generic") == "MPEG4-GENERIC");
-    assert(AudioHelper::format_from_mime_type("audio/wavpack") == "WAVPACK");
-    assert(AudioHelper::format_from_mime_type("audio/x-wavpack") == "WAVPACK");
+    assert(AudioHelper::format_from_mime_type("audio/wavpack") == "WV");
+    assert(AudioHelper::format_from_mime_type("audio/x-wavpack") == "WV");
     assert(AudioHelper::format_from_mime_type("audio/dsf") == "DSF");
+    assert(AudioHelper::format_from_mime_type("audio/x-dff") == "DFF");
+    assert(AudioHelper::format_from_mime_type("audio/x-ape") == "APE");
+    assert(AudioHelper::format_from_mime_type("audio/mp4; codecs=alac") == "ALAC");
+    assert(AudioHelper::format_from_mime_type("audio/mp4; codecs=mp4a.40.2") == "AAC");
+    assert(AudioHelper::format_from_mime_type("audio/webm; codecs=opus") == "OPUS");
+    assert(AudioHelper::format_from_mime_type("audio/webm; codecs=vorbis") == "OGG");
 
     assert(!AudioHelper::format_from_mime_type("application/octet-stream").has_value());
     assert(!AudioHelper::format_from_mime_type("audio/octet-stream").has_value());
@@ -619,8 +625,33 @@ bool test_format_from_mime_type_and_lossless() {
     wavpack.mime_type = "audio/wavpack";
     wavpack.file_size = 20000000;
     auto q_wv = AudioHelper::evaluate_quality(audio, wavpack);
-    assert(!q_wv.is_lossless);
-    assert(q_wv.format == "MP3 24-bit / 96kHz");
+    assert(q_wv.is_lossless);
+    assert(q_wv.format == "WV 24-bit / 96kHz");
+
+    lyra::Asset ape_asset{"hash_ape", "audio/x-ape", "audio", 20000000, ""};
+    auto q_ape = AudioHelper::evaluate_quality(audio, ape_asset);
+    assert(q_ape.is_lossless);
+    assert(q_ape.format == "APE 24-bit / 96kHz");
+
+    lyra::Asset dsf_asset{"hash_dsf", "audio/x-dsf", "audio", 20000000, ""};
+    auto q_dsf = AudioHelper::evaluate_quality(audio, dsf_asset);
+    assert(q_dsf.is_lossless);
+    assert(q_dsf.format == "DSF 24-bit / 96kHz");
+
+    lyra::Asset dff_asset{"hash_dff", "audio/x-dff", "audio", 20000000, ""};
+    auto q_dff = AudioHelper::evaluate_quality(audio, dff_asset);
+    assert(q_dff.is_lossless);
+    assert(q_dff.format == "DFF 24-bit / 96kHz");
+
+    lyra::Asset m4a_alac{"hash_m4a_alac", "audio/mp4; codecs=alac", "audio", 20000000, ""};
+    auto q_m4a_alac = AudioHelper::evaluate_quality(audio, m4a_alac);
+    assert(q_m4a_alac.is_lossless);
+    assert(q_m4a_alac.format == "ALAC 24-bit / 96kHz");
+
+    lyra::Asset m4a_aac{"hash_m4a_aac", "audio/mp4; codecs=mp4a.40.2", "audio", 2000000, ""};
+    auto q_m4a_aac = AudioHelper::evaluate_quality(audio, m4a_aac);
+    assert(!q_m4a_aac.is_lossless);
+    assert(q_m4a_aac.format == "AAC 24-bit / 96kHz");
 
     // Explicit lossy / non-audio MIME must not fall through to .flac extension
     lyra::Asset lossy_with_flac_ext{"demo.flac", "audio/mpeg", "audio", 5000000, ""};
@@ -661,7 +692,17 @@ bool test_format_from_mime_type_and_lossless() {
     lyra::Asset bare_webm_flac_hash{"bar.flac", "foo.webm", "audio", 20000000, ""};
     auto q_bare_webm = AudioHelper::evaluate_quality(audio, bare_webm_flac_hash);
     assert(!q_bare_webm.is_lossless);
-    assert(q_bare_webm.format == "MP3 24-bit / 96kHz");
+    assert(q_bare_webm.format == "WEBM 24-bit / 96kHz");
+
+    lyra::Asset webm_opus{"hash_webm_opus", "audio/webm; codecs=opus", "audio", 2000000, ""};
+    auto q_webm_opus = AudioHelper::evaluate_quality(audio, webm_opus);
+    assert(!q_webm_opus.is_lossless);
+    assert(q_webm_opus.format == "OPUS 24-bit / 96kHz");
+
+    lyra::Asset webm_vorbis{"hash_webm_vorbis", "audio/webm; codecs=vorbis", "audio", 2000000, ""};
+    auto q_webm_vorbis = AudioHelper::evaluate_quality(audio, webm_vorbis);
+    assert(!q_webm_vorbis.is_lossless);
+    assert(q_webm_vorbis.format == "OGG 24-bit / 96kHz");
 
     assert(AudioHelper::format_from_mime_type("\t audio/flac \t; codecs=flac", "h") == "FLAC");
     lyra::Asset tab_flac{"h", "\t audio/flac \t; codecs=flac", "audio", 20000000, ""};
@@ -777,6 +818,102 @@ bool test_extract_cover_thumbnail_and_stream_meta() {
     return true;
 }
 
+bool test_bit_depth_codec_and_stream_bitrate() {
+    std::cout << "Running test_bit_depth_codec_and_stream_bitrate..." << std::endl;
+
+    // 1. Real 24-bit FLAC via ffprobe bits_per_raw_sample
+    int r_flac24 = std::system(
+        "ffmpeg -y -v error -f lavfi -i sine=frequency=1000:duration=1:sample_rate=96000 "
+        "-ac 2 -c:a flac -sample_fmt s32 -bits_per_raw_sample 24 test_24bit_96k.flac > /dev/null 2>&1");
+    assert(r_flac24 == 0);
+    {
+        auto meta = AudioHelper::extract_metadata("test_24bit_96k.flac");
+        assert(meta.has_value());
+        assert(meta->bit_depth == 24);
+        assert(meta->sample_rate == 96000);
+        assert(meta->audio_codec.has_value() && *meta->audio_codec == "flac");
+        assert(AudioHelper::detect_codec_from_metadata(*meta) == "FLAC");
+    }
+    std::remove("test_24bit_96k.flac");
+
+    // 2. Real 16-bit WAV bit_depth
+    {
+        auto meta = AudioHelper::extract_metadata("test_44k_stereo.wav");
+        assert(meta.has_value());
+        assert(meta->bit_depth == 16);
+    }
+
+    // 3. ALAC vs AAC inside .m4a container
+    int r_alac = std::system(
+        "ffmpeg -y -v error -i test_44k_stereo.wav -c:a alac test_alac.m4a > /dev/null 2>&1");
+    int r_aac = std::system(
+        "ffmpeg -y -v error -i test_44k_stereo.wav -c:a aac -b:a 128k test_aac.m4a > /dev/null 2>&1");
+    assert(r_alac == 0);
+    assert(r_aac == 0);
+    {
+        auto meta_alac = AudioHelper::extract_metadata("test_alac.m4a");
+        auto meta_aac = AudioHelper::extract_metadata("test_aac.m4a");
+        assert(meta_alac.has_value() && meta_alac->audio_codec == "alac");
+        assert(meta_aac.has_value() && meta_aac->audio_codec == "aac");
+        assert(AudioHelper::detect_codec_from_metadata(*meta_alac) == "ALAC");
+        assert(AudioHelper::detect_codec_from_metadata(*meta_aac) == "AAC");
+
+        lyra::Audio audio;
+        audio.bit_depth = 16;
+        audio.sample_rate = 44100;
+        audio.channels = 2;
+        audio.duration = 2.0;
+
+        lyra::Asset m4a_asset{"hash.m4a", "audio/mp4", "audio", 300000, ""};
+        auto q_alac = AudioHelper::evaluate_quality(audio, m4a_asset, *meta_alac);
+        assert(q_alac.is_lossless == true);
+        assert(q_alac.format == "ALAC 16-bit / 44.1kHz");
+
+        auto q_aac = AudioHelper::evaluate_quality(audio, m4a_asset, *meta_aac);
+        assert(q_aac.is_lossless == false);
+        assert(q_aac.format == "AAC 16-bit / 44.1kHz");
+    }
+    std::remove("test_alac.m4a");
+    std::remove("test_aac.m4a");
+
+    // 4. Stream bitrate prevents large embedded cover art from inflating lossy bitrate score
+    int r_big_cover = std::system(
+        "ffmpeg -y -v error -f lavfi -i testsrc2=s=800x800:d=1 -vframes 1 big_cover.png > /dev/null 2>&1");
+    int r_mp3_big_cover = std::system(
+        "ffmpeg -y -v error -i test_44k_stereo.wav -i big_cover.png -map 0:a -map 1:v "
+        "-c:a libmp3lame -b:a 128k -c:v copy -id3v2_version 3 test_128k_big_cover.mp3 > /dev/null 2>&1");
+    assert(r_big_cover == 0);
+    assert(r_mp3_big_cover == 0);
+    {
+        auto meta = AudioHelper::extract_metadata("test_128k_big_cover.mp3");
+        assert(meta.has_value());
+        assert(meta->bit_rate.has_value());
+        // Audio stream bit_rate must be ~128kbps (well below 192kbps), despite huge embedded PNG
+        assert(*meta->bit_rate >= 120000 && *meta->bit_rate < 160000);
+
+        std::ifstream f("test_128k_big_cover.mp3", std::ios::binary | std::ios::ate);
+        const int64_t fsize = static_cast<int64_t>(f.tellg());
+        // Verify file_size / duration would falsely exceed 320kbps!
+        assert((static_cast<double>(fsize) * 8.0) / meta->duration > 320000.0);
+
+        lyra::Audio audio;
+        audio.bit_depth = 16;
+        audio.sample_rate = 44100;
+        audio.channels = 2;
+        audio.duration = meta->duration;
+
+        lyra::Asset asset{"hash_mp3_cover", "audio/mpeg", "audio", fsize, ""};
+        auto q_with_meta = AudioHelper::evaluate_quality(audio, asset, *meta);
+        // Resolution: 18 + 15 = 33, Bitrate 128k: 10, Channels: 5 -> Total: 48 (NOT 68!)
+        assert(q_with_meta.quality_score == 48);
+        assert(!q_with_meta.is_lossless);
+    }
+    std::remove("big_cover.png");
+    std::remove("test_128k_big_cover.mp3");
+
+    return true;
+}
+
 int main() {
     setup_fixtures();
 
@@ -795,6 +932,7 @@ int main() {
         if (!test_evaluate_asset_quality()) success = false;
         if (!test_matches_format()) success = false;
         if (!test_format_from_mime_type_and_lossless()) success = false;
+        if (!test_bit_depth_codec_and_stream_bitrate()) success = false;
     } catch (const std::exception &e) {
         std::cerr << "Exception caught during tests: " << e.what() << std::endl;
         success = false;

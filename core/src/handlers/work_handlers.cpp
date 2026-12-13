@@ -67,6 +67,10 @@ json handle_create_work(IWorkRepository &work_repo, const json &params) {
         response["message"] = "Create Work success.";
         return response;
     }
+    if (res.error().find("Work not found") != std::string::npos ||
+        res.error().find("Work ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
+    }
     if (res.error().find("UNIQUE constraint failed: Work.iswc") != std::string::npos) {
         return ApiResponse::error({ErrorType::Conflict, res.error()});
     }
@@ -82,7 +86,11 @@ json handle_get_work(IWorkRepository &work_repo, const json &params) {
     if (res) {
         return ApiResponse::success(res.value());
     }
-    return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
+    if (res.error().find("Work not found") != std::string::npos ||
+        res.error().find("Work ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
 json handle_update_work(IWorkRepository &work_repo, const json &params) {
@@ -103,7 +111,11 @@ json handle_update_work(IWorkRepository &work_repo, const json &params) {
         (has_start && !has_end) || (!has_start && has_end)) {
         auto get_res = work_repo.get(params["id"].get<std::string>());
         if (!get_res) {
-            return ApiResponse::error({ErrorType::WorkNotFound, get_res.error()});
+            if (get_res.error().find("Work not found") != std::string::npos ||
+                get_res.error().find("Work ID not found") != std::string::npos) {
+                return ApiResponse::error({ErrorType::WorkNotFound, get_res.error()});
+            }
+            return ApiResponse::error({ErrorType::DatabaseError, get_res.error()});
         }
         const auto &existing_work = get_res.value();
         if (has_start && existing_work.composition_end_year.has_value()) {
@@ -134,6 +146,10 @@ json handle_update_work(IWorkRepository &work_repo, const json &params) {
         json response = ApiResponse::success({{"id", update_data.id}});
         response["message"] = "Update Work success.";
         return response;
+    }
+    if (res.error().find("Work not found") != std::string::npos ||
+        res.error().find("Work ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
     }
     if (res.error().find("UNIQUE constraint failed: Work.iswc") != std::string::npos) {
         return ApiResponse::error({ErrorType::Conflict, res.error()});

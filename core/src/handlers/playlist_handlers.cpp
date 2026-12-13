@@ -49,7 +49,11 @@ json handle_get_playlist(IPlaylistRepository &playlist_repo, const json &params)
     if (res) {
         return ApiResponse::success(res.value());
     }
-    return ApiResponse::error({ErrorType::PlaylistNotFound, res.error()});
+    if (res.error().find("Playlist not found") != std::string::npos ||
+        res.error().find("Playlist ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::PlaylistNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
 json handle_update_playlist(IPlaylistRepository &playlist_repo, const json &params) {
@@ -72,6 +76,10 @@ json handle_update_playlist(IPlaylistRepository &playlist_repo, const json &para
         json response = ApiResponse::success({{"id", update_data.id}});
         response["message"] = "Update Playlist success.";
         return response;
+    }
+    if (res.error().find("Playlist not found") != std::string::npos ||
+        res.error().find("Playlist ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::PlaylistNotFound, res.error()});
     }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
@@ -164,6 +172,10 @@ json handle_get_playlist_tracks(IPlaylistRepository &playlist_repo, const json &
     auto tracks = playlist_repo.get_tracks(*playlist_id);
     if (tracks) return ApiResponse::success(tracks.value());
 
+    if (tracks.error().find("Playlist not found") != std::string::npos ||
+        tracks.error().find("Playlist ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::PlaylistNotFound, tracks.error()});
+    }
     return ApiResponse::error({ErrorType::DatabaseError, tracks.error()});
 }
 

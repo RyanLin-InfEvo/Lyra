@@ -61,6 +61,41 @@ std::optional<int> get_json_int(const nlohmann::json &j, const std::string &key)
     return std::nullopt;
 }
 
+std::optional<int64_t> get_json_int64(const nlohmann::json &j, const std::string &key) {
+    if (!j.is_object() || !j.contains(key) || j[key].is_null()) {
+        return std::nullopt;
+    }
+    if (j[key].is_number_integer()) {
+        return j[key].get<int64_t>();
+    }
+    if (j[key].is_number()) {
+        const double val = j[key].get<double>();
+        if (std::isfinite(val)) {
+            return static_cast<int64_t>(val);
+        }
+        return std::nullopt;
+    }
+    if (j[key].is_string()) {
+        try {
+            return std::stoll(j[key].get<std::string>());
+        } catch (...) {
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+int bit_depth_from_sample_fmt(std::string_view sample_fmt) {
+    if (sample_fmt == "u8" || sample_fmt == "u8p") return 8;
+    if (sample_fmt == "s16" || sample_fmt == "s16p") return 16;
+    if (sample_fmt == "s24" || sample_fmt == "s24p") return 24;
+    if (sample_fmt == "s32" || sample_fmt == "s32p") return 32;
+    if (sample_fmt == "flt" || sample_fmt == "fltp") return 32;
+    if (sample_fmt == "dbl" || sample_fmt == "dblp" ||
+        sample_fmt == "s64" || sample_fmt == "s64p") return 64;
+    return 0;
+}
+
 std::optional<std::string> get_json_string(const nlohmann::json &j, const std::string &key) {
     if (!j.is_object() || !j.contains(key) || j[key].is_null()) {
         return std::nullopt;
@@ -603,9 +638,9 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
     std::vector<std::string> args = {
         "ffprobe", "-v", "error",
         "-protocol_whitelist", "file",
-        "-show_entries", "format=format_name,duration,tags",
+        "-show_entries", "format=format_name,duration,bit_rate,tags",
         "-show_entries", "format_tags",
-        "-show_entries", "stream=index,sample_rate,channels,duration,disposition,width,height,codec_name,codec_type,tags:disposition=attached_pic",
+        "-show_entries", "stream=index,sample_rate,channels,bits_per_raw_sample,bits_per_sample,sample_fmt,bit_rate,duration,disposition,width,height,codec_name,codec_type,tags:disposition=attached_pic",
         "-show_entries", "stream_tags",
         "-of", "json", "-i", to_ffmpeg_file_input(filepath)};
 
@@ -627,6 +662,7 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
     MediaMetadata metadata;
     double audio_duration = 0.0;
     bool has_audio_duration = false;
+    std::optional<int64_t> audio_stream_bit_rate;
 
     if (json_data.contains("format") && json_data["format"].is_object()) {
         if (auto fmt_name = get_json_string(json_data["format"], "format_name");
@@ -646,6 +682,20 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
                     metadata.sample_rate = *sr;
                 if (auto ch = get_json_int(stream, "channels"); ch)
                     metadata.channels = *ch;
+                if (metadata.bit_depth <= 0) {
+                    if (auto bprs = get_json_int(stream, "bits_per_raw_sample"); bprs && *bprs > 0) {
+                        metadata.bit_depth = *bprs;
+                    } else if (auto bps = get_json_int(stream, "bits_per_sample"); bps && *bps > 0) {
+                        metadata.bit_depth = *bps;
+                    } else if (auto sfmt = get_json_string(stream, "sample_fmt"); sfmt && !sfmt->empty()) {
+                        metadata.bit_depth = bit_depth_from_sample_fmt(to_ascii_lower(trim_ascii(*sfmt)));
+                    }
+                }
+                if (!audio_stream_bit_rate.has_value()) {
+                    if (auto br = get_json_int64(stream, "bit_rate"); br && *br > 0) {
+                        audio_stream_bit_rate = *br;
+                    }
+                }
                 if (auto dur = get_json_double(stream, "duration"); dur) {
                     audio_duration = *dur;
                     has_audio_duration = true;
@@ -699,6 +749,14 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
         if (auto fmt_dur = get_json_double(json_data["format"], "duration");
             fmt_dur) {
             metadata.duration = *fmt_dur;
+        }
+    }
+
+    if (audio_stream_bit_rate.has_value()) {
+        metadata.bit_rate = *audio_stream_bit_rate;
+    } else if (json_data.contains("format") && json_data["format"].is_object()) {
+        if (auto fmt_br = get_json_int64(json_data["format"], "bit_rate"); fmt_br && *fmt_br > 0) {
+            metadata.bit_rate = *fmt_br;
         }
     }
 
@@ -875,6 +933,37 @@ std::string extract_base_mime(std::string_view raw_mime) {
     return lower;
 }
 
+std::optional<std::string> extract_codecs_param(std::string_view raw_mime) {
+    const size_t semi = raw_mime.find(';');
+    if (semi == std::string_view::npos) {
+        return std::nullopt;
+    }
+    std::string_view rest = raw_mime.substr(semi + 1);
+    while (!rest.empty()) {
+        const size_t next = rest.find(';');
+        std::string_view param = (next == std::string_view::npos) ? rest : rest.substr(0, next);
+        const size_t eq = param.find('=');
+        if (eq != std::string_view::npos) {
+            const std::string key = to_ascii_lower(trim_ascii(param.substr(0, eq)));
+            if (key == "codecs") {
+                std::string val = to_ascii_lower(trim_ascii(param.substr(eq + 1)));
+                if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') ||
+                                        (val.front() == '\'' && val.back() == '\''))) {
+                    val = trim_ascii(std::string_view(val).substr(1, val.size() - 2));
+                }
+                if (!val.empty()) {
+                    return val;
+                }
+            }
+        }
+        if (next == std::string_view::npos) {
+            break;
+        }
+        rest = rest.substr(next + 1);
+    }
+    return std::nullopt;
+}
+
 std::string normalize_audio_subtype(std::string_view raw_subtype) {
     if (raw_subtype.rfind("x-", 0) == 0) {
         return std::string(raw_subtype.substr(2));
@@ -896,6 +985,10 @@ std::optional<std::string> detect_format_from_extension(std::string_view value) 
     if (ends_with_case_insensitive(trimmed, ".ogg")) return "OGG";
     if (ends_with_case_insensitive(trimmed, ".opus")) return "OPUS";
     if (ends_with_case_insensitive(trimmed, ".webm")) return "WEBM";
+    if (ends_with_case_insensitive(trimmed, ".wv")) return "WV";
+    if (ends_with_case_insensitive(trimmed, ".ape")) return "APE";
+    if (ends_with_case_insensitive(trimmed, ".dsf")) return "DSF";
+    if (ends_with_case_insensitive(trimmed, ".dff")) return "DFF";
     return std::nullopt;
 }
 
@@ -909,15 +1002,44 @@ std::optional<std::string> detect_format_from_audio_subtype(std::string_view sub
     if (subtype == "ogg" || subtype == "vorbis") return "OGG";
     if (subtype == "opus") return "OPUS";
     if (subtype == "webm") return "WEBM";
+    if (subtype == "wv" || subtype == "wavpack") return "WV";
+    if (subtype == "ape" || subtype == "monkeys-audio") return "APE";
+    if (subtype == "dsf") return "DSF";
+    if (subtype == "dff") return "DFF";
+    if (subtype == "dsd") return "DSD";
     return std::nullopt;
 }
 
 bool is_lossless_format_name(std::string_view fmt) {
-    return fmt == "FLAC" || fmt == "WAV" || fmt == "ALAC" || fmt == "AIFF";
+    return fmt == "FLAC" || fmt == "WAV" || fmt == "ALAC" || fmt == "AIFF" ||
+           fmt == "WV" || fmt == "WAVPACK" || fmt == "APE" ||
+           fmt == "DSF" || fmt == "DFF" || fmt == "DSD";
+}
+
+std::optional<std::string> detect_container_codec_override(
+    std::string_view base_mime,
+    std::string_view raw_mime) {
+    auto codecs_opt = extract_codecs_param(raw_mime);
+    if (!codecs_opt.has_value()) {
+        return std::nullopt;
+    }
+    const std::string &codecs = *codecs_opt;
+    if (base_mime == "audio/mp4" || base_mime == "audio/m4a" || base_mime == "audio/x-m4a") {
+        if (codecs.find("alac") != std::string::npos) return "ALAC";
+        if (codecs.find("mp4a") != std::string::npos || codecs.find("aac") != std::string::npos) return "AAC";
+    }
+    if (base_mime == "audio/webm") {
+        if (codecs.find("opus") != std::string::npos) return "OPUS";
+        if (codecs.find("vorbis") != std::string::npos) return "OGG";
+    }
+    return std::nullopt;
 }
 
 bool is_asset_lossless(const Asset &asset) {
     const std::string base_mime = extract_base_mime(asset.mime_type);
+    if (auto override_fmt = detect_container_codec_override(base_mime, asset.mime_type)) {
+        return is_lossless_format_name(*override_fmt);
+    }
     if (base_mime.rfind("audio/", 0) == 0) {
         const std::string sub = normalize_audio_subtype(std::string_view(base_mime).substr(6));
         if (!sub.empty() && sub != "octet-stream") {
@@ -956,16 +1078,18 @@ bool is_asset_lossless(const Asset &asset) {
 std::string detect_asset_codec(const Asset *asset, bool is_lossless) {
     if (asset) {
         const std::string base_mime = extract_base_mime(asset->mime_type);
+        if (auto override_fmt = detect_container_codec_override(base_mime, asset->mime_type)) {
+            return *override_fmt;
+        }
         if (base_mime.rfind("audio/", 0) == 0) {
             const std::string sub = normalize_audio_subtype(std::string_view(base_mime).substr(6));
             if (!sub.empty() && sub != "octet-stream") {
-                if (auto fmt = detect_format_from_audio_subtype(sub); fmt && *fmt != "WEBM") {
+                if (auto fmt = detect_format_from_audio_subtype(sub)) {
                     return *fmt;
                 }
                 return is_lossless ? "FLAC" : "MP3";
             }
-            if (auto ext_fmt = detect_format_from_extension(asset->file_hash);
-                ext_fmt && *ext_fmt != "WEBM") {
+            if (auto ext_fmt = detect_format_from_extension(asset->file_hash)) {
                 return *ext_fmt;
             }
             return is_lossless ? "FLAC" : "MP3";
@@ -975,8 +1099,7 @@ std::string detect_asset_codec(const Asset *asset, bool is_lossless) {
             return "OGG";
         }
         if (base_mime.empty() || base_mime == "application/octet-stream") {
-            if (auto ext_fmt = detect_format_from_extension(asset->file_hash);
-                ext_fmt && *ext_fmt != "WEBM") {
+            if (auto ext_fmt = detect_format_from_extension(asset->file_hash)) {
                 return *ext_fmt;
             }
             return is_lossless ? "FLAC" : "MP3";
@@ -987,37 +1110,43 @@ std::string detect_asset_codec(const Asset *asset, bool is_lossless) {
 
         for (std::string_view candidate : {std::string_view(base_mime), std::string_view(asset->file_hash)}) {
             if (auto ext_fmt = detect_format_from_extension(candidate)) {
-                return (*ext_fmt != "WEBM") ? *ext_fmt : (is_lossless ? "FLAC" : "MP3");
+                return *ext_fmt;
             }
         }
     }
     return is_lossless ? "FLAC" : "MP3";
 }
 
-} // namespace
+AudioQualityInfo evaluate_quality_impl(
+    const Audio &audio,
+    const Asset &asset,
+    const MediaMetadata *meta) {
+    const int effective_bit_depth =
+        (audio.bit_depth > 0) ? audio.bit_depth : ((meta && meta->bit_depth > 0) ? meta->bit_depth : 0);
 
-AudioQualityInfo AudioHelper::evaluate_quality(const Audio &audio, const Asset &asset) {
     // 1. Bit Depth Score (0~25)
     int bit_depth_score = 0;
-    if (audio.bit_depth >= 24) {
+    if (effective_bit_depth >= 24) {
         bit_depth_score = 25;
-    } else if (audio.bit_depth >= 16) {
+    } else if (effective_bit_depth >= 16) {
         bit_depth_score = 18;
     } else {
         bit_depth_score = 8;
     }
 
     // 2. Sample Rate Score (0~25)
+    const int effective_sample_rate =
+        (audio.sample_rate > 0) ? audio.sample_rate : ((meta && meta->sample_rate > 0) ? meta->sample_rate : 0);
     int sample_rate_score = 0;
-    if (audio.sample_rate >= 192000) {
+    if (effective_sample_rate >= 192000) {
         sample_rate_score = 25;
-    } else if (audio.sample_rate >= 96000) {
+    } else if (effective_sample_rate >= 96000) {
         sample_rate_score = 22;
-    } else if (audio.sample_rate >= 88200) {
+    } else if (effective_sample_rate >= 88200) {
         sample_rate_score = 20;
-    } else if (audio.sample_rate >= 48000) {
+    } else if (effective_sample_rate >= 48000) {
         sample_rate_score = 16;
-    } else if (audio.sample_rate >= 44100) {
+    } else if (effective_sample_rate >= 44100) {
         sample_rate_score = 15;
     } else {
         sample_rate_score = 10;
@@ -1025,14 +1154,23 @@ AudioQualityInfo AudioHelper::evaluate_quality(const Audio &audio, const Asset &
 
     int resolution_score = bit_depth_score + sample_rate_score;
 
-    // 3. Lossless / Bitrate Score (0~45)
-    bool is_lossless = is_asset_lossless(asset);
+    // 3. Codec & Lossless / Bitrate Score (0~45)
+    std::optional<std::string> probe_codec;
+    if (meta != nullptr) {
+        probe_codec = AudioHelper::detect_codec_from_metadata(*meta);
+    }
+
+    bool is_lossless = probe_codec.has_value()
+                           ? is_lossless_format_name(*probe_codec)
+                           : is_asset_lossless(asset);
     int lossless_bitrate_score = 0;
     if (is_lossless) {
         lossless_bitrate_score = 45;
     } else {
         double bitrate = 0.0;
-        if (audio.duration > 0.0 && asset.file_size > 0) {
+        if (meta != nullptr && meta->bit_rate.has_value() && *meta->bit_rate > 0) {
+            bitrate = static_cast<double>(*meta->bit_rate);
+        } else if (audio.duration > 0.0 && asset.file_size > 0) {
             bitrate = (static_cast<double>(asset.file_size) * 8.0) / audio.duration;
         }
         if (bitrate >= 320000.0) {
@@ -1049,10 +1187,12 @@ AudioQualityInfo AudioHelper::evaluate_quality(const Audio &audio, const Asset &
     }
 
     // 4. Channels Score (0~5)
+    const int effective_channels =
+        (audio.channels > 0) ? audio.channels : ((meta && meta->channels > 0) ? meta->channels : 0);
     int channels_score = 0;
-    if (audio.channels >= 2) {
+    if (effective_channels >= 2) {
         channels_score = 5;
-    } else if (audio.channels == 1) {
+    } else if (effective_channels == 1) {
         channels_score = 2;
     } else {
         channels_score = 0;
@@ -1061,12 +1201,14 @@ AudioQualityInfo AudioHelper::evaluate_quality(const Audio &audio, const Asset &
     int total_quality_score = resolution_score + lossless_bitrate_score + channels_score;
 
     // 5. Format string formatting
-    std::string codec = detect_asset_codec(&asset, is_lossless);
+    std::string codec = probe_codec.has_value()
+                            ? *probe_codec
+                            : detect_asset_codec(&asset, is_lossless);
 
-    int bit_depth = audio.bit_depth > 0 ? audio.bit_depth : 16;
+    int bit_depth = effective_bit_depth > 0 ? effective_bit_depth : 16;
     std::string bit_depth_str = std::to_string(bit_depth) + "-bit";
 
-    int sample_rate = audio.sample_rate > 0 ? audio.sample_rate : 44100;
+    int sample_rate = effective_sample_rate > 0 ? effective_sample_rate : 44100;
     std::string sample_rate_str;
     if (sample_rate % 1000 == 0) {
         sample_rate_str = std::to_string(sample_rate / 1000) + "kHz";
@@ -1085,6 +1227,64 @@ AudioQualityInfo AudioHelper::evaluate_quality(const Audio &audio, const Asset &
     result.file_size = asset.file_size;
 
     return result;
+}
+
+} // namespace
+
+std::optional<std::string> AudioHelper::detect_codec_from_metadata(const MediaMetadata &meta) {
+    if (meta.audio_codec.has_value() && !meta.audio_codec->empty()) {
+        const std::string codec = to_ascii_lower(trim_ascii(*meta.audio_codec));
+        if (codec == "flac") return "FLAC";
+        if (codec == "alac") return "ALAC";
+        if (codec == "aac") return "AAC";
+        if (codec == "mp3") return "MP3";
+        if (codec == "opus") return "OPUS";
+        if (codec == "vorbis") return "OGG";
+        if (codec == "wavpack") return "WV";
+        if (codec == "ape") return "APE";
+        if (codec.rfind("dsd_", 0) == 0) {
+            if (meta.format_name.has_value()) {
+                const std::string fmt = to_ascii_lower(trim_ascii(*meta.format_name));
+                if (fmt.find("dff") != std::string::npos || fmt.find("dsdiff") != std::string::npos) {
+                    return "DFF";
+                }
+            }
+            return "DSF";
+        }
+        if (codec.rfind("pcm_", 0) == 0) {
+            if (meta.format_name.has_value()) {
+                const std::string fmt = to_ascii_lower(trim_ascii(*meta.format_name));
+                if (fmt.find("aiff") != std::string::npos) {
+                    return "AIFF";
+                }
+            }
+            return "WAV";
+        }
+    }
+    return std::nullopt;
+}
+
+AudioQualityInfo AudioHelper::evaluate_quality(const Audio &audio, const Asset &asset) {
+    return evaluate_quality_impl(audio, asset, nullptr);
+}
+
+AudioQualityInfo AudioHelper::evaluate_quality(
+    const Audio &audio,
+    const Asset &asset,
+    const MediaMetadata &meta) {
+    return evaluate_quality_impl(audio, asset, &meta);
+}
+
+AudioQualityInfo AudioHelper::evaluate_quality(
+    const Audio &audio,
+    const Asset &asset,
+    const std::string &filepath) {
+    if (!filepath.empty()) {
+        if (auto meta_res = extract_metadata(filepath); meta_res.has_value()) {
+            return evaluate_quality_impl(audio, asset, &meta_res.value());
+        }
+    }
+    return evaluate_quality_impl(audio, asset, nullptr);
 }
 
 AudioQualityInfo AudioHelper::evaluate_quality(const Audio &audio) {
@@ -1164,6 +1364,7 @@ bool AudioHelper::matches_format(const Asset &asset, const std::string &preferre
     }
     if (fmt == "alac") {
         return contains_case_insensitive(mime, "audio/alac") ||
+               (contains_case_insensitive(mime, "codecs=") && contains_case_insensitive(mime, "alac")) ||
                ends_with_case_insensitive(mime, ".alac") ||
                ends_with_case_insensitive(hash, ".alac");
     }
@@ -1178,8 +1379,40 @@ bool AudioHelper::matches_format(const Asset &asset, const std::string &preferre
     if (fmt == "ogg" || fmt == "vorbis") {
         return contains_case_insensitive(mime, "audio/ogg") ||
                contains_case_insensitive(mime, "audio/vorbis") ||
+               (contains_case_insensitive(mime, "codecs=") && contains_case_insensitive(mime, "vorbis")) ||
                ends_with_case_insensitive(mime, ".ogg") ||
                ends_with_case_insensitive(hash, ".ogg");
+    }
+    if (fmt == "opus") {
+        return contains_case_insensitive(mime, "audio/opus") ||
+               (contains_case_insensitive(mime, "codecs=") && contains_case_insensitive(mime, "opus")) ||
+               ends_with_case_insensitive(mime, ".opus") ||
+               ends_with_case_insensitive(hash, ".opus");
+    }
+    if (fmt == "wv" || fmt == "wavpack") {
+        return contains_case_insensitive(mime, "audio/wavpack") ||
+               contains_case_insensitive(mime, "audio/x-wavpack") ||
+               ends_with_case_insensitive(mime, ".wv") ||
+               ends_with_case_insensitive(hash, ".wv");
+    }
+    if (fmt == "ape" || fmt == "monkeys-audio") {
+        return contains_case_insensitive(mime, "audio/ape") ||
+               contains_case_insensitive(mime, "audio/x-ape") ||
+               contains_case_insensitive(mime, "audio/x-monkeys-audio") ||
+               ends_with_case_insensitive(mime, ".ape") ||
+               ends_with_case_insensitive(hash, ".ape");
+    }
+    if (fmt == "dsf") {
+        return contains_case_insensitive(mime, "audio/dsf") ||
+               contains_case_insensitive(mime, "audio/x-dsf") ||
+               ends_with_case_insensitive(mime, ".dsf") ||
+               ends_with_case_insensitive(hash, ".dsf");
+    }
+    if (fmt == "dff") {
+        return contains_case_insensitive(mime, "audio/dff") ||
+               contains_case_insensitive(mime, "audio/x-dff") ||
+               ends_with_case_insensitive(mime, ".dff") ||
+               ends_with_case_insensitive(hash, ".dff");
     }
     if (fmt == "m4a") {
         return contains_case_insensitive(mime, "audio/m4a") ||
@@ -1188,6 +1421,9 @@ bool AudioHelper::matches_format(const Asset &asset, const std::string &preferre
                ends_with_case_insensitive(hash, ".m4a");
     }
     if (fmt == "aac") {
+        if (contains_case_insensitive(mime, "codecs=") && contains_case_insensitive(mime, "alac")) {
+            return false;
+        }
         return contains_case_insensitive(mime, "audio/aac") ||
                contains_case_insensitive(mime, "audio/m4a") ||
                contains_case_insensitive(mime, "audio/mp4") ||
@@ -1206,6 +1442,9 @@ std::optional<std::string> AudioHelper::format_from_mime_type(
     std::string_view mime_type,
     std::string_view file_hash) {
     const std::string base_mime = extract_base_mime(mime_type);
+    if (auto override_fmt = detect_container_codec_override(base_mime, mime_type)) {
+        return override_fmt;
+    }
     if (base_mime.rfind("audio/", 0) == 0) {
         const std::string sub = normalize_audio_subtype(std::string_view(base_mime).substr(6));
         if (sub.empty() || sub == "octet-stream") {

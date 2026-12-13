@@ -6,6 +6,7 @@
 
 #pragma once
 #include "../utils/optional_helper.h"
+#include <cstdint>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -16,7 +17,7 @@ struct Asset {
     std::string file_hash;
     std::string mime_type = "";
     std::string asset_type = "";
-    int file_size = 0;
+    int64_t file_size = 0;
     std::string created_at = "";
     int reference_count = 0;
 };
@@ -25,7 +26,7 @@ struct AssetUpdate {
     std::string file_hash;
     std::optional<std::string> mime_type;
     std::optional<std::string> asset_type;
-    std::optional<int> file_size;
+    std::optional<int64_t> file_size;
     std::optional<std::string> created_at;
 
     [[nodiscard]] bool has_updates() const noexcept {

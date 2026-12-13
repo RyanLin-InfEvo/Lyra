@@ -28,6 +28,7 @@ enum class JsonFieldType { String,
 
 enum class StringFormat { Any,
                           UUID,
+                          Sha256Hex,
                           SingleLineText,
                           MultilineText }; // ISWC, musicbrainz_id etc
 
@@ -59,6 +60,8 @@ class JsonValidator {
   private:
     // helper function: check if string is valid uuid
     static bool is_valid_uuid(const std::string &str);
+    // helper function: check if string is valid 64-char lowercase hex SHA-256 digest
+    static bool is_valid_sha256_hex(const std::string &str);
 };
 
 } // namespace lyra

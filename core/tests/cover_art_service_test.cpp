@@ -151,6 +151,7 @@ bool test_track_cover_and_fallback(const std::string &temp_dir) {
     assert(image_repo.link_entity(album.id, album_img.image_hash, "front").has_value());
 
     // 3. Create Track 1 (with direct cover)
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-1');");
     Track track1;
     track1.id = "track-1-direct";
     track1.title = "Track 1 Direct";
@@ -184,6 +185,7 @@ bool test_track_cover_and_fallback(const std::string &temp_dir) {
     assert(res_track1.value().source_entity_id == track1.id);
 
     // 4. Create Track 2 (no direct cover, linked to album)
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-2');");
     Track track2;
     track2.id = "track-2-fallback";
     track2.title = "Track 2 Fallback";
@@ -265,6 +267,7 @@ bool test_artist_cover(const std::string &temp_dir) {
     assert(image_repo.insert(album_img).has_value());
     assert(image_repo.link_entity(album.id, album_img.image_hash, "front").has_value());
 
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-artist-track');");
     Track track;
     track.id = "track-artist-test";
     track.title = "Artist Track";
@@ -346,6 +349,7 @@ bool test_playlist_cover(const std::string &temp_dir) {
     assert(res_empty.error().type == ErrorType::NotFound);
 
     // 3. Add track with cover to playlist
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-pl');");
     Track track;
     track.id = "track-pl";
     track.title = "Track Playlist";
@@ -428,6 +432,7 @@ bool test_entity_images(const std::string &temp_dir) {
     assert(res_err.error().type == ErrorType::NotFound);
 
     // 2. Create Track and link two images
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-entity-track');");
     Track track;
     track.id = "track-entity-test";
     track.title = "Entity Test Track";

@@ -11,13 +11,19 @@ class TestExactQueries(BaseLyraTestCase):
         """Test GetTracksByTitle command"""
         title = "Duplicate Track Title"
         # Create two tracks with identical titles
-        t1 = self.dispatch("CreateTrack", {"pcm_hash": "pcm_hash_t1", "title": title})
+        pcm_t1 = self.valid_pcm_hash("pcm_hash_t1")
+        pcm_t2 = self.valid_pcm_hash("pcm_hash_t2")
+        pcm_t3 = self.valid_pcm_hash("pcm_hash_t3")
+        self.ensure_audio(pcm_t1)
+        self.ensure_audio(pcm_t2)
+        self.ensure_audio(pcm_t3)
+        t1 = self.dispatch("CreateTrack", {"pcm_hash": pcm_t1, "title": title})
         self.assertResponseCode(t1, 201)
-        t2 = self.dispatch("CreateTrack", {"pcm_hash": "pcm_hash_t2", "title": title})
+        t2 = self.dispatch("CreateTrack", {"pcm_hash": pcm_t2, "title": title})
         self.assertResponseCode(t2, 201)
 
         # Create another track with a different title
-        t3 = self.dispatch("CreateTrack", {"pcm_hash": "pcm_hash_t3", "title": "Different Title"})
+        t3 = self.dispatch("CreateTrack", {"pcm_hash": pcm_t3, "title": "Different Title"})
         self.assertResponseCode(t3, 201)
 
         # Query tracks by title
@@ -134,7 +140,7 @@ class TestExactQueries(BaseLyraTestCase):
     def test_get_tracks_by_title_hydrated_and_null_safe(self):
         """Test GetTracksByTitle hydrates linked metadata while keeping NULL relations safe."""
         title = "Exact Query Hydrated Track"
-        pcm_hash = f"pcm-exact-{uuid.uuid4().hex[:8]}"
+        pcm_hash = self.valid_pcm_hash(f"pcm-exact-{uuid.uuid4().hex[:8]}")
         self.assertResponseCode(
             self.dispatch("CreateAudio", {
                 "pcm_hash": pcm_hash,
@@ -169,7 +175,9 @@ class TestExactQueries(BaseLyraTestCase):
         )
 
         # Second track with same title but completely unlinked
-        res_t2 = self.dispatch("CreateTrack", {"pcm_hash": "pcm-exact-unlinked", "title": title})
+        pcm_unlinked = self.valid_pcm_hash("pcm-exact-unlinked")
+        self.ensure_audio(pcm_unlinked)
+        res_t2 = self.dispatch("CreateTrack", {"pcm_hash": pcm_unlinked, "title": title})
         self.assertResponseCode(res_t2, 201)
 
         res = self.dispatch("GetTracksByTitle", {"title": title})

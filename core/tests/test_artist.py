@@ -95,8 +95,8 @@ class TestArtistController(BaseLyraTestCase):
         updated_name = "Updated Name"
         unexist_id = str(uuid.uuid4())
         res_update = self.dispatch("UpdateArtist", {"id": unexist_id, "name": updated_name})
-        self.assertResponseCode(res_update, 500)
-        self.assertTrue("error" in res_update)
+        self.assertResponseCode(res_update, 404)
+        self.assertEqual(res_update["error"]["type"], "ArtistNotFound")
 
     def _create_tagged_wav(self, filename, tags, freq=440.0):
         raw_path = os.path.join(self.test_db_dir, f"raw_{uuid.uuid4().hex[:8]}.wav")
@@ -206,7 +206,7 @@ class TestArtistController(BaseLyraTestCase):
         self.assertResponseCode(res_art, 201)
         art_id = res_art["data"]["id"]
 
-        pcm_hash = "pcm-del-art-1"
+        pcm_hash = self.valid_pcm_hash("pcm-del-art-1")
         self.assertResponseCode(self.dispatch("CreateAudio", {"pcm_hash": pcm_hash, "sample_rate": 48000}), 201)
         res_t = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "Artist Survivor Track"})
         self.assertResponseCode(res_t, 201)

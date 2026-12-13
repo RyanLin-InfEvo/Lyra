@@ -248,7 +248,7 @@ void test_candidate_audio_version_scoring() {
     assert(sorted_versions[0].pcm_hash == "pcm_root");
     assert(sorted_versions[0].is_master == true);
     assert(sorted_versions[0].quality_score == 97);
-    assert(sorted_versions[0].ranking_score == 97);
+    assert(sorted_versions[0].ranking_score == 97 + AudioScorer::LOSSLESS_BONUS);
 
     assert(sorted_versions[1].pcm_hash == "pcm_child");
     assert(sorted_versions[1].is_master == false);
@@ -256,7 +256,7 @@ void test_candidate_audio_version_scoring() {
     assert(sorted_versions[1].quality_score == 68);
     assert(sorted_versions[1].ranking_score == 68);
 
-    // With preferred format "mp3", child MP3 receives bonus in ranking_score and wins
+    // With preferred format "mp3", child MP3 receives bonus in ranking_score (+1000) and beats lossless (+500)
     auto sorted_pref = AudioScorer::score_and_sort_candidate_versions(versions, "mp3");
     assert(sorted_pref.size() == 2);
     assert(sorted_pref[0].pcm_hash == "pcm_child");
@@ -267,10 +267,66 @@ void test_candidate_audio_version_scoring() {
     std::cout << "  ✓ Candidate Audio Version Scoring passed." << std::endl;
 }
 
+void test_lossless_16_44_outscores_lossy_24_192() {
+    std::cout << "[Test] 16-bit/44.1kHz FLAC outscores 24-bit/192kHz lossy by default..." << std::endl;
+
+    Audio flac_cd;
+    flac_cd.pcm_hash = "pcm_flac_16_44";
+    flac_cd.bit_depth = 16;
+    flac_cd.sample_rate = 44100;
+    flac_cd.channels = 2;
+    flac_cd.duration = 180.0;
+
+    Asset flac_asset;
+    flac_asset.file_hash = "hash_flac_16_44";
+    flac_asset.mime_type = "audio/flac";
+    flac_asset.file_size = 20000000;
+    flac_cd.assets.push_back(flac_asset);
+
+    Audio lossy_hires;
+    lossy_hires.pcm_hash = "pcm_mp3_24_192";
+    lossy_hires.bit_depth = 24;
+    lossy_hires.sample_rate = 192000;
+    lossy_hires.channels = 2;
+    lossy_hires.duration = 180.0;
+
+    Asset mp3_asset;
+    mp3_asset.file_hash = "hash_mp3_24_192";
+    mp3_asset.mime_type = "audio/mpeg";
+    mp3_asset.file_size = 7200000; // 320 kbps
+    lossy_hires.assets.push_back(mp3_asset);
+
+    // Default apply_lossless_bonus = true: 16/44.1 FLAC (natural 83, ranking 583) beats 24/192 lossy (natural 85, ranking 85)
+    auto sorted_default = AudioScorer::score_and_sort_candidate_versions({lossy_hires, flac_cd});
+    assert(sorted_default.size() == 2);
+    assert(sorted_default[0].pcm_hash == "pcm_flac_16_44");
+    assert(sorted_default[0].is_master == true);
+    assert(sorted_default[0].is_lossless == true);
+    assert(sorted_default[0].quality_score == 83);
+    assert(sorted_default[0].ranking_score == 83 + AudioScorer::LOSSLESS_BONUS);
+
+    assert(sorted_default[1].pcm_hash == "pcm_mp3_24_192");
+    assert(sorted_default[1].is_master == false);
+    assert(sorted_default[1].is_lossless == false);
+    assert(sorted_default[1].quality_score == 85);
+    assert(sorted_default[1].ranking_score == 85);
+
+    // Explicit apply_lossless_bonus = false falls back to pure natural quality score
+    auto sorted_no_bonus = AudioScorer::score_and_sort_candidate_versions({lossy_hires, flac_cd}, std::nullopt, false);
+    assert(sorted_no_bonus.size() == 2);
+    assert(sorted_no_bonus[0].pcm_hash == "pcm_mp3_24_192");
+    assert(sorted_no_bonus[0].ranking_score == 85);
+    assert(sorted_no_bonus[1].pcm_hash == "pcm_flac_16_44");
+    assert(sorted_no_bonus[1].ranking_score == 83);
+
+    std::cout << "  ✓ 16-bit/44.1kHz FLAC vs 24-bit/192kHz lossy passed." << std::endl;
+}
+
 int main() {
     test_4tier_comparator_tiers();
     test_candidate_asset_scoring_and_bonuses();
     test_candidate_audio_version_scoring();
+    test_lossless_16_44_outscores_lossy_24_192();
 
     std::cout << "ALL_AUDIO_SCORER_TESTS_PASSED\n";
     return 0;

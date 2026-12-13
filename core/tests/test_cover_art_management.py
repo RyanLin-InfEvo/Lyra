@@ -228,8 +228,12 @@ class TestCoverArtManagement(BaseLyraTestCase):
         # Create Artist, Album, Tracks, Playlist, Tag
         artist_id = self.dispatch("CreateArtist", {"name": "Mosaic Artist"})["data"]["id"]
         album_id = self.dispatch("CreateAlbum", {"title": "Mosaic Album"})["data"]["id"]
-        t1_id = self.dispatch("CreateTrack", {"pcm_hash": "pcm-m1", "title": "M1"})["data"]["id"]
-        t2_id = self.dispatch("CreateTrack", {"pcm_hash": "pcm-m2", "title": "M2"})["data"]["id"]
+        pcm_m1 = self.valid_pcm_hash("pcm-m1")
+        pcm_m2 = self.valid_pcm_hash("pcm-m2")
+        self.ensure_audio(pcm_m1)
+        self.ensure_audio(pcm_m2)
+        t1_id = self.dispatch("CreateTrack", {"pcm_hash": pcm_m1, "title": "M1"})["data"]["id"]
+        t2_id = self.dispatch("CreateTrack", {"pcm_hash": pcm_m2, "title": "M2"})["data"]["id"]
         playlist_id = self.dispatch("CreatePlaylist", {"title": "Mosaic Playlist"})["data"]["id"]
         tag_id = self.dispatch("tag.create", {"name": "Synthwave", "category": "genre"})["data"]["id"]
 
@@ -370,8 +374,12 @@ class TestCoverArtManagement(BaseLyraTestCase):
         work_id = self.dispatch("CreateWork", {"title": "Moonlight Sonata"})["data"]["id"]
         album_id = self.dispatch("CreateAlbum", {"title": "Nocturnes Anthology"})["data"]["id"]
         artist_id = self.dispatch("CreateArtist", {"name": "Ludwig Searchable"})["data"]["id"]
-        wt1_id = self.dispatch("CreateTrack", {"pcm_hash": "pcm-w1", "title": "Movement I", "work_id": work_id})["data"]["id"]
-        wt2_id = self.dispatch("CreateTrack", {"pcm_hash": "pcm-w2", "title": "Movement II", "work_id": work_id})["data"]["id"]
+        pcm_w1 = self.valid_pcm_hash("pcm-w1")
+        pcm_w2 = self.valid_pcm_hash("pcm-w2")
+        self.ensure_audio(pcm_w1)
+        self.ensure_audio(pcm_w2)
+        wt1_id = self.dispatch("CreateTrack", {"pcm_hash": pcm_w1, "title": "Movement I", "work_id": work_id})["data"]["id"]
+        wt2_id = self.dispatch("CreateTrack", {"pcm_hash": pcm_w2, "title": "Movement II", "work_id": work_id})["data"]["id"]
 
         self.assertResponseCode(self.dispatch("AddTrackAlbum", {"track_id": wt2_id, "album_id": album_id, "position": 1}), 201)
         self.assertResponseCode(self.dispatch("AddTrackArtist", {"track_id": wt1_id, "artist_id": artist_id, "role": "main"}), 201)

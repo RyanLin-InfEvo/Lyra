@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 import ctypes
+import hashlib
 import json
 import os
 import shutil
@@ -47,6 +48,22 @@ class BaseLyraTestCase(unittest.TestCase):
         # Clean up after test is done
         if os.path.exists(cls.test_db_dir):
             shutil.rmtree(cls.test_db_dir)
+
+    @staticmethod
+    def valid_pcm_hash(seed: str) -> str:
+        """Return a deterministic valid 64-char lowercase hex SHA-256 string for fixtures."""
+        return hashlib.sha256(seed.encode("utf-8")).hexdigest()
+
+    def ensure_audio(self, pcm_hash: str, **extra_params) -> dict:
+        """Create an Audio row for pcm_hash if it does not already exist (idempotent)."""
+        res = self.dispatch("GetAudio", {"pcm_hash": pcm_hash})
+        if res.get("code") == 200:
+            return res
+        params = {"pcm_hash": pcm_hash}
+        params.update(extra_params)
+        res = self.dispatch("CreateAudio", params)
+        self.assertResponseCode(res, 201)
+        return res
 
     def dispatch(self, command, params):
         return self.raw_dispatch({

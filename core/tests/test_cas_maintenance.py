@@ -160,9 +160,10 @@ class TestCasMaintenanceApi(BaseLyraTestCase):
         self.assertEqual(v_ok["data"]["untracked"], 0)
         self.assertEqual(v_ok["data"]["mismatches"], [])
 
-        # Corrupt the audio CAS file on disk
+        # Corrupt the audio CAS file on disk (CAS blobs are sealed 0444 by StorageHelper)
         audio_cas_path = _cas_path(self.test_db_dir, audio_hash, ".wav")
         self.assertTrue(os.path.exists(audio_cas_path))
+        os.chmod(audio_cas_path, 0o644)
         with open(audio_cas_path, "r+b") as f:
             f.seek(0)
             f.write(b"CORRUPTED_HEADER")

@@ -110,6 +110,7 @@ bool test_track_get_by_title(SqliteDatabaseContext &ctx) {
     assert(get_nonexistent.value().empty());
 
     // 2. Insert and get
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-hash-heyjude');");
     Track track;
     track.id = "track-id-123456";
     track.title = "Hey Jude";
@@ -186,6 +187,7 @@ bool test_track_album_relationships(SqliteDatabaseContext &ctx) {
     SqliteAlbumRepository album_repo(ctx);
 
     // 1. Prepare data (Insert Track & Album)
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-hash-rel-1');");
     Track track;
     track.id = "track-id-rel-1";
     track.title = "Relationship Song";
@@ -661,6 +663,7 @@ bool test_sqlite_update_builder(SqliteDatabaseContext &ctx) {
                "UPDATE \"Track\" SET \"title\" = ?, \"recording_location\" = NULL WHERE \"id\" = ?");
 
         SqliteTrackRepository track_repo(ctx);
+        ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-hash-null-test');");
         Track track_null;
         track_null.id = "track-null-test";
         track_null.pcm_hash = "pcm-hash-null-test";
@@ -1166,6 +1169,7 @@ bool test_track_repository_crud(SqliteDatabaseContext &ctx) {
     SqliteArtistRepository artist_repo(ctx);
 
     // 1. Insert
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-crud-1-hash');");
     Track track;
     track.id = "track-crud-1";
     track.pcm_hash = "pcm-crud-1-hash";
@@ -1262,6 +1266,7 @@ bool test_track_repository_crud(SqliteDatabaseContext &ctx) {
     assert(pcm_not_found->empty());
 
     // 5. List and search
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-crud-2-hash');");
     Track track2;
     track2.id = "track-crud-2";
     track2.pcm_hash = "pcm-crud-2-hash";
@@ -1436,6 +1441,8 @@ bool test_playlist_repository_crud(SqliteDatabaseContext &ctx) {
     assert(list_search->items[0].id == "playlist-crud-2");
 
     // 5. Relations: add_track, remove_track, get_tracks, get_first_track_id
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-pl-1');");
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-pl-2');");
     Track pl_track1;
     pl_track1.id = "track-pl-1";
     pl_track1.pcm_hash = "pcm-pl-1";
@@ -1613,6 +1620,7 @@ bool test_track_hydration_and_relations(SqliteDatabaseContext &ctx) {
     assert(track_repo.add_album({t2.id, album1.id, std::nullopt}).has_value());
 
     // Track 3: completely unlinked (NULL relations)
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-hyd-missing');");
     Track t3;
     t3.id = "track-hyd-3";
     t3.pcm_hash = "pcm-hyd-missing";
@@ -1861,6 +1869,9 @@ bool test_playlist_delete_and_reorder(SqliteDatabaseContext &ctx) {
     SqlitePlaylistRepository repo(ctx);
     SqliteTrackRepository track_repo(ctx);
 
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-reord-a');");
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-reord-b');");
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-reord-c');");
     Track ta{"track-reord-a", "pcm-reord-a", std::nullopt, "Song A"};
     Track tb{"track-reord-b", "pcm-reord-b", std::nullopt, "Song B"};
     Track tc{"track-reord-c", "pcm-reord-c", std::nullopt, "Song C"};
@@ -1948,7 +1959,9 @@ bool test_playlist_delete_and_reorder(SqliteDatabaseContext &ctx) {
     // Delete playlist atomically removes Playlist_Track, Playlist, and Entity while keeping Tracks
     assert(repo.delete_playlist(pl.id).has_value());
     assert(!repo.get(pl.id).has_value());
-    assert(repo.get_tracks(pl.id).value().empty());
+    auto deleted_tracks = repo.get_tracks(pl.id);
+    assert(!deleted_tracks.has_value());
+    assert(deleted_tracks.error() == "Playlist not found.");
     {
         auto &db = ctx.get_db();
         SQLite::Statement check_ent(db, "SELECT 1 FROM Entity WHERE id = ?");

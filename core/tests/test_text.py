@@ -14,6 +14,7 @@ class TestTextDomain(BaseLyraTestCase):
 
     def _create_track(self, title="Lyrics Test Track") -> str:
         pcm_hash = uuid.uuid4().hex + uuid.uuid4().hex
+        self.ensure_audio(pcm_hash)
         res = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": title})
         self.assertResponseCode(res, 201)
         return res["data"]["id"]

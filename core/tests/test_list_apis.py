@@ -15,7 +15,9 @@ class TestListAPIs(BaseLyraTestCase):
         titles = ["Banana", "Apple", "Elderberry", "Cherry", "Date"]
         created_ids = []
         for t in titles:
-            res = self.dispatch("CreateTrack", {"pcm_hash": f"hash_{t}", "title": t})
+            pcm_hash = self.valid_pcm_hash(f"hash_{t}")
+            self.ensure_audio(pcm_hash)
+            res = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": t})
             self.assertEqual(res["code"], 201)
             created_ids.append(res["data"]["id"])
 
@@ -54,7 +56,9 @@ class TestListAPIs(BaseLyraTestCase):
             "Track\\Backslash"
         ]
         for t in special_titles:
-            res = self.dispatch("CreateTrack", {"pcm_hash": f"hash_{uuid.uuid4().hex[:6]}", "title": t})
+            pcm_hash = self.valid_pcm_hash(f"hash_{uuid.uuid4().hex[:6]}")
+            self.ensure_audio(pcm_hash)
+            res = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": t})
             self.assertEqual(res["code"], 201)
 
         # 1. Search for normal substring
@@ -151,7 +155,7 @@ class TestListTracksHydration(BaseLyraTestCase):
 
     def test_list_tracks_hydration_no_row_multiplication(self):
         """Test ListTracks hydrates derived fields without duplicating tracks when multiple relations exist."""
-        pcm_hash = f"pcm-list-hyd-{uuid.uuid4().hex[:8]}"
+        pcm_hash = self.valid_pcm_hash(f"pcm-list-hyd-{uuid.uuid4().hex[:8]}")
         self.assertResponseCode(
             self.dispatch("CreateAudio", {
                 "pcm_hash": pcm_hash,
@@ -230,7 +234,9 @@ class TestListTracksHydration(BaseLyraTestCase):
 
         # Add two more hydrated tracks and verify multi-page pagination (limit=2, offset=0 / offset=2)
         t_alpha = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "Alpha Hydrated Track"})["data"]["id"]
-        t_zeta = self.dispatch("CreateTrack", {"pcm_hash": "pcm-unlinked-zeta", "title": "Zeta Plain Track"})["data"]["id"]
+        pcm_zeta = self.valid_pcm_hash("pcm-unlinked-zeta")
+        self.ensure_audio(pcm_zeta)
+        t_zeta = self.dispatch("CreateTrack", {"pcm_hash": pcm_zeta, "title": "Zeta Plain Track"})["data"]["id"]
         self.assertResponseCode(
             self.dispatch("AddTrackArtist", {
                 "track_id": t_alpha,

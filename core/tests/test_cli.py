@@ -78,7 +78,10 @@ class TestLyraCLI(unittest.TestCase):
         self.assertEqual(data_get2["data"]["name"], "Debussy")
 
     def test_track_lifecycle(self):
-        res = self.run_cli(["track", "create", "--pcm-hash", "debussy_pcm", "--title", "La Mer", "--duration", "480"])
+        pcm_hash = "a" * 64
+        res_audio = self.run_cli(["dispatch", json.dumps({"command": "CreateAudio", "params": {"pcm_hash": pcm_hash}})])
+        self.assertEqual(res_audio.returncode, 0)
+        res = self.run_cli(["track", "create", "--pcm-hash", pcm_hash, "--title", "La Mer", "--duration", "480"])
         self.assertEqual(res.returncode, 0)
         data = json.loads(res.stdout)
         self.assertEqual(data["code"], 201)
@@ -123,7 +126,7 @@ class TestLyraCLI(unittest.TestCase):
         self.assertIn("requires an <id> positional argument, but found flag", res.stderr)
 
     def test_cli_invalid_integer_format(self):
-        res = self.run_cli(["track", "create", "--pcm-hash", "hash", "--duration", "not-a-number"])
+        res = self.run_cli(["track", "create", "--pcm-hash", "b" * 64, "--duration", "not-a-number"])
         self.assertEqual(res.returncode, 1)
         data = json.loads(res.stdout)
         self.assertEqual(data["code"], 400)
@@ -146,11 +149,14 @@ class TestLyraCLI(unittest.TestCase):
     def test_cli_underscore_hyphen_conversion(self):
         # Test that using underscores in option flags instead of hyphens works correctly
         # and that --name is mapped to --title
-        res = self.run_cli(["track", "create", "--pcm_hash", "debussy_pcm_2", "--name", "La Mer 2"])
+        pcm_hash = "c" * 64
+        res_audio = self.run_cli(["dispatch", json.dumps({"command": "CreateAudio", "params": {"pcm_hash": pcm_hash}})])
+        self.assertEqual(res_audio.returncode, 0)
+        res = self.run_cli(["track", "create", "--pcm_hash", pcm_hash, "--name", "La Mer 2"])
         self.assertEqual(res.returncode, 0)
         data = json.loads(res.stdout)
         self.assertEqual(data["code"], 201)
-        self.assertEqual(data["data"]["pcm_hash"], "debussy_pcm_2")
+        self.assertEqual(data["data"]["pcm_hash"], pcm_hash)
         self.assertEqual(data["data"]["title"], "La Mer 2")
 
     def test_cli_track_import(self):

@@ -200,7 +200,7 @@ class AudioScorer {
     static ScoredAudioVersion score_candidate_version(
         const Audio &audio,
         const std::optional<std::string> &preferred_format = std::nullopt,
-        bool apply_lossless_bonus = false);
+        bool apply_lossless_bonus = true);
 
     /**
      * @brief Evaluates and ranks candidate Audio versions across a version family.
@@ -213,7 +213,7 @@ class AudioScorer {
     static std::vector<ScoredAudioVersion> score_and_sort_candidate_versions(
         const std::vector<Audio> &candidate_audios,
         const std::optional<std::string> &preferred_format = std::nullopt,
-        bool apply_lossless_bonus = false);
+        bool apply_lossless_bonus = true);
 
     // Direct comparator helpers
     static bool compare_candidate_assets(const ScoredCandidateAsset &a, const ScoredCandidateAsset &b);

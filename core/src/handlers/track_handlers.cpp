@@ -42,7 +42,7 @@ void populate_track_fields(T &dst, const json &params) {
 json handle_create_track(ITrackRepository &track_repo, const json &params) {
     // TODO: Once audio file upload or decoding is implemented, calculate pcm_hash
     // on the server side from the audio payload to prevent client-side manipulation/attacks.
-    if (auto err = JsonValidator::validate(params, {{"pcm_hash", Type::String, true, StringFormat::SingleLineText},
+    if (auto err = JsonValidator::validate(params, {{"pcm_hash", Type::String, true, StringFormat::Sha256Hex},
                                                     {"title", Type::String, false, StringFormat::SingleLineText},
                                                     {"work_id", Type::String, false, StringFormat::UUID},
                                                     {"recording_year", Type::Year, false},
@@ -69,6 +69,10 @@ json handle_create_track(ITrackRepository &track_repo, const json &params) {
         response["message"] = "Create Track success.";
         return response;
     }
+    if (res.error().find("Track not found") != std::string::npos ||
+        res.error().find("Track ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TrackNotFound, res.error()});
+    }
     if (res.error().find("Work not found") != std::string::npos) {
         return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
     }
@@ -84,12 +88,16 @@ json handle_get_track(ITrackRepository &track_repo, const json &params) {
     if (res) {
         return ApiResponse::success(res.value());
     }
-    return ApiResponse::error({ErrorType::TrackNotFound, res.error()});
+    if (res.error().find("Track not found") != std::string::npos ||
+        res.error().find("Track ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TrackNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
 json handle_update_track(ITrackRepository &track_repo, const json &params) {
     if (auto err = JsonValidator::validate(params, {{"id", Type::String, true, StringFormat::UUID},
-                                                    {"pcm_hash", Type::String, false, StringFormat::SingleLineText},
+                                                    {"pcm_hash", Type::String, false, StringFormat::Sha256Hex},
                                                     {"title", Type::String, false, StringFormat::SingleLineText},
                                                     {"work_id", Type::String, false, StringFormat::UUID},
                                                     {"recording_year", Type::Year, false},
@@ -118,6 +126,10 @@ json handle_update_track(ITrackRepository &track_repo, const json &params) {
         json response = ApiResponse::success({{"id", update_data.id}});
         response["message"] = "Update Track success.";
         return response;
+    }
+    if (res.error().find("Track not found") != std::string::npos ||
+        res.error().find("Track ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::TrackNotFound, res.error()});
     }
     if (res.error().find("Work not found") != std::string::npos) {
         return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
@@ -195,6 +207,7 @@ json handle_probe_track_metadata(IngestionService &ingestion_service, const json
     response_data["duration"] = val.duration;
     response_data["sample_rate"] = val.sample_rate;
     response_data["channels"] = val.channels;
+    response_data["bit_depth"] = val.bit_depth;
     response_data["format"] = val.format;
 
     response_data["title"] = val.title.has_value() ? json(*val.title) : json(nullptr);

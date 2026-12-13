@@ -111,6 +111,16 @@ tl::expected<std::vector<std::string>, std::string> SqlitePlaylistRepository::ge
     try {
         auto &db = m_context.get_db();
 
+        {
+            SQLite::Statement check_playlist(db, "SELECT 1 FROM Playlist WHERE id = ?");
+            check_playlist.bind(1, playlist_id);
+            const bool exists = check_playlist.executeStep();
+            check_playlist.reset();
+            if (!exists) {
+                return tl::unexpected("Playlist not found.");
+            }
+        }
+
         SQLite::Statement query(
             db,
             "SELECT track_id FROM Playlist_Track WHERE playlist_id = ? "

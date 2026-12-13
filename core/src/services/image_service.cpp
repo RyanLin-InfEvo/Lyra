@@ -548,7 +548,7 @@ tl::expected<IngestImageResult, Error> ImageService::ingest_image(const IngestIm
         asset.file_hash = file_hash;
         asset.mime_type = fmt.mime_type;
         asset.asset_type = "image";
-        asset.file_size = static_cast<int>(file_size);
+        asset.file_size = static_cast<int64_t>(file_size);
 
         if (auto asset_res = m_asset_repo.insert_if_absent(asset); !asset_res) {
             return tl::unexpected(Error{ErrorType::DatabaseError, "Failed to insert Asset: " + asset_res.error()});

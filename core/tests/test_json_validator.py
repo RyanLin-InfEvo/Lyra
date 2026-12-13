@@ -27,7 +27,7 @@ class TestJsonValidator(BaseLyraTestCase):
         """Test type mismatch for Number field"""
         # CreateTrack handler optional 'duration' (Number)
         res = self.dispatch("CreateTrack", {
-            "pcm_hash": "hash_123",
+            "pcm_hash": self.valid_pcm_hash("hash_123"),
             "title": "Title",
             "duration": "180" # String instead of Number
         })
@@ -50,8 +50,10 @@ class TestJsonValidator(BaseLyraTestCase):
 
     def test_valid_json_payload(self):
         """Test valid payload passes JsonValidator completely"""
+        pcm_hash = self.valid_pcm_hash("hash_abc")
+        self.ensure_audio(pcm_hash)
         res = self.dispatch("CreateTrack", {
-            "pcm_hash": "hash_abc",
+            "pcm_hash": pcm_hash,
             "duration": 180
         })
         self.assertResponseCode(res, 201)
@@ -110,7 +112,7 @@ class TestJsonValidator(BaseLyraTestCase):
         bad_single = ["a\nb", "a\tb", "a\rb", "a\x1bb", "a\x00b", "a\x7fb", "a\u0085b"]
 
         artist_id = self.dispatch("CreateArtist", {"name": "Val Artist"})["data"]["id"]
-        pcm_hash = f"pcm-val-{uuid.uuid4().hex[:8]}"
+        pcm_hash = self.valid_pcm_hash(f"pcm-val-{uuid.uuid4().hex[:8]}")
         self.assertResponseCode(
             self.dispatch("CreateAudio", {"pcm_hash": pcm_hash, "sample_rate": 44100}),
             201,
@@ -145,14 +147,12 @@ class TestJsonValidator(BaseLyraTestCase):
             ("UpdateArtist", lambda b: {"id": artist_id, "musicbrainz_id": b}),
             ("UpdateArtist", lambda b: {"id": artist_id, "ytm_id": b}),
             ("UpdateArtist", lambda b: {"id": artist_id, "spotify_id": b}),
-            ("CreateTrack", lambda b: {"pcm_hash": b}),
             ("CreateTrack", lambda b: {"pcm_hash": pcm_hash, "title": b}),
             ("CreateTrack", lambda b: {"pcm_hash": pcm_hash, "recording_location": b}),
             ("CreateTrack", lambda b: {"pcm_hash": pcm_hash, "isrc": b}),
             ("CreateTrack", lambda b: {"pcm_hash": pcm_hash, "musicbrainz_id": b}),
             ("CreateTrack", lambda b: {"pcm_hash": pcm_hash, "ytm_id": b}),
             ("CreateTrack", lambda b: {"pcm_hash": pcm_hash, "spotify_id": b}),
-            ("UpdateTrack", lambda b: {"id": track_id, "pcm_hash": b}),
             ("UpdateTrack", lambda b: {"id": track_id, "title": b}),
             ("UpdateTrack", lambda b: {"id": track_id, "recording_location": b}),
             ("UpdateTrack", lambda b: {"id": track_id, "isrc": b}),
@@ -227,6 +227,17 @@ class TestJsonValidator(BaseLyraTestCase):
                     res,
                     expected_type="InvalidValue",
                     expected_message_content="must be valid UTF-8 without control characters",
+                )
+
+        # CreateTrack/UpdateTrack pcm_hash uses strict Sha256Hex validation (also rejects control chars)
+        for cmd, payload_fn in (
+            ("CreateTrack", lambda b: {"pcm_hash": b}),
+            ("UpdateTrack", lambda b: {"id": track_id, "pcm_hash": b}),
+        ):
+            for bad in bad_single:
+                self.assertValidationError(
+                    self.dispatch(cmd, payload_fn(bad)),
+                    expected_type="InvalidValue",
                 )
 
     def test_multiline_text_acceptance_and_control_char_rejections(self):
@@ -313,7 +324,9 @@ class TestJsonValidator(BaseLyraTestCase):
         )
         self.assertResponseCode(asset_res, 201)
 
-        track_id = self.dispatch("CreateTrack", {"pcm_hash": f"pcm-null-{uuid.uuid4().hex[:8]}", "title": "NullTest"})["data"]["id"]
+        pcm_null = self.valid_pcm_hash(f"pcm-null-{uuid.uuid4().hex[:8]}")
+        self.ensure_audio(pcm_null)
+        track_id = self.dispatch("CreateTrack", {"pcm_hash": pcm_null, "title": "NullTest"})["data"]["id"]
         artist_id = self.dispatch("CreateArtist", {"name": "NullTestArtist"})["data"]["id"]
         self.assertResponseCode(
             self.dispatch("AddTrackArtist", {"track_id": track_id, "artist_id": artist_id, "role": "main"}),
@@ -380,7 +393,7 @@ class TestJsonValidator(BaseLyraTestCase):
         )
         self.assertEqual(self.dispatch("GetAsset", {"file_hash": fh})["data"]["created_at"], orig_created_at)
 
-        pcm = f"crit1-pcm-{uuid.uuid4().hex[:8]}"
+        pcm = self.valid_pcm_hash(f"crit1-pcm-{uuid.uuid4().hex[:8]}")
         res_audio = self.dispatch(
             "CreateAudio",
             {
@@ -531,7 +544,8 @@ class TestJsonValidator(BaseLyraTestCase):
             expected_message_content="must be <= 100",
         )
 
-        pcm = f"int-bounds-{uuid.uuid4().hex[:8]}"
+        pcm = self.valid_pcm_hash(f"int-bounds-{uuid.uuid4().hex[:8]}")
+        self.ensure_audio(pcm)
         tid = self.dispatch("CreateTrack", {"pcm_hash": pcm, "title": "Bounds"})["data"]["id"]
         for bad_dur, expected_msg in (
             (-1, "must be >= 0"),
@@ -571,9 +585,8 @@ class TestJsonValidator(BaseLyraTestCase):
         self.assertResponseCode(self.dispatch("CreateAsset", {"file_hash": fh}), 201)
         for bad_size, expected_msg in (
             (-1, "must be >= 0"),
-            (2147483648, "must be <= 2147483647"),
-            (UINT64_MAX, "must be <= 2147483647"),
-            (INT64_MAX_PLUS_1, "must be <= 2147483647"),
+            (UINT64_MAX, "out of range"),
+            (INT64_MAX_PLUS_1, "out of range"),
         ):
             self.assertValidationError(
                 self.dispatch("CreateAsset", {"file_hash": "fh2", "file_size": bad_size}),

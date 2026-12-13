@@ -306,10 +306,10 @@ class TestSchemaMigrationV0ToV1(unittest.TestCase):
         conn.rollback()
         conn.close()
 
-        # 4. CreateTrack with nonexistent pcm_hash MUST be rejected by fk_Track_Audio
+        # 4. CreateTrack with valid-format but nonexistent pcm_hash MUST be rejected by fk_Track_Audio
         bad_track = self.dispatch(
             "CreateTrack",
-            {"pcm_hash": "nonexistent-audio-hash", "title": "Should Fail FK"},
+            {"pcm_hash": "f" * 64, "title": "Should Fail FK"},
         )
         self.assertNotEqual(bad_track["code"], 201)
         self.assertEqual(bad_track["code"], 500)

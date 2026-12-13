@@ -29,6 +29,8 @@ struct MediaMetadata {
     double duration = 0.0;
     int sample_rate = 0;
     int channels = 0;
+    int bit_depth = 0;
+    std::optional<int64_t> bit_rate;
     std::optional<std::string> format_name;
     std::optional<std::string> audio_codec;
     bool has_cover_art = false;
@@ -72,6 +74,15 @@ class AudioHelper {
     static tl::expected<void, std::string> extract_cover_art_to_file(const std::string &filepath, const std::string &output_image_path);
     static AudioQualityInfo evaluate_quality(const Audio &audio);
     static AudioQualityInfo evaluate_quality(const Audio &audio, const Asset &asset);
+    static AudioQualityInfo evaluate_quality(
+        const Audio &audio,
+        const Asset &asset,
+        const MediaMetadata &meta);
+    static AudioQualityInfo evaluate_quality(
+        const Audio &audio,
+        const Asset &asset,
+        const std::string &filepath);
+    static std::optional<std::string> detect_codec_from_metadata(const MediaMetadata &meta);
     static bool matches_format(const Asset &asset, const std::string &preferred_format);
     static std::optional<std::string> format_from_mime_type(
         std::string_view mime_type,

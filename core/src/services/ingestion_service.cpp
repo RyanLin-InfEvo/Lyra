@@ -13,6 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -363,7 +365,13 @@ std::string derive_format_from_probe_meta(const utils::MediaMetadata &meta) {
         if (codec == "vorbis") return "OGG";
         if (codec == "wavpack") return "WV";
         if (codec == "ape") return "APE";
-        if (codec.rfind("dsd_", 0) == 0) return "DSF";
+        if (codec.rfind("dsd_", 0) == 0) {
+            if (meta.format_name.has_value()) {
+                const std::string fmt = normalize_tok(*meta.format_name);
+                if (fmt == "dff" || fmt == "dsdiff") return "DFF";
+            }
+            return "DSF";
+        }
         if (codec.rfind("pcm_", 0) == 0) {
             if (meta.format_name.has_value()) {
                 const std::string fmt = normalize_tok(*meta.format_name);
@@ -508,7 +516,58 @@ AudioExtensionInfo resolve_audio_extension_info(const std::string &ext) {
     return {"audio/octet-stream", fallback_label};
 }
 
+std::string resolve_audio_mime_type(const std::string &ext, const utils::MediaMetadata &meta) {
+    std::string lower_ext = ext;
+    std::transform(lower_ext.begin(), lower_ext.end(), lower_ext.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+
+    if (meta.audio_codec.has_value() && !meta.audio_codec->empty()) {
+        std::string codec = *meta.audio_codec;
+        std::transform(codec.begin(), codec.end(), codec.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        if (codec == "alac") return "audio/alac";
+        if (codec == "flac") return "audio/flac";
+        if (codec == "mp3") return "audio/mpeg";
+        if (codec == "aac") return (lower_ext == ".m4a") ? "audio/mp4" : "audio/aac";
+        if (codec == "opus") return (lower_ext == ".webm") ? "audio/webm; codecs=opus" : "audio/opus";
+        if (codec == "vorbis") return (lower_ext == ".webm") ? "audio/webm; codecs=vorbis" : "audio/ogg";
+        if (codec == "wavpack") return "audio/x-wavpack";
+        if (codec == "ape") return "audio/x-ape";
+        if (codec.rfind("dsd_", 0) == 0) return (lower_ext == ".dff") ? "audio/x-dff" : "audio/x-dsf";
+        if (codec.rfind("pcm_", 0) == 0) {
+            return (lower_ext == ".aiff" || lower_ext == ".aif") ? "audio/x-aiff" : "audio/wav";
+        }
+    }
+
+    return resolve_audio_extension_info(ext).mime_type;
+}
+
 } // namespace
+
+struct IngestionService::StagedCoverArt {
+    std::string image_hash;
+    std::string mime_type;
+    std::filesystem::path temp_path;
+    std::filesystem::path target_path;
+    int64_t file_size = 0;
+    int width = 0;
+    int height = 0;
+    std::unique_ptr<utils::TempCleanup> cleanup;
+};
+
+struct IngestionService::StagedAudioIngest {
+    bool already_existed = false;
+    std::string source_path;
+    std::string source_type;
+    std::string note;
+    Asset asset;
+    Audio audio;
+    std::filesystem::path temp_path;
+    std::filesystem::path target_path;
+    std::filesystem::path resolved_audio_path;
+    std::unique_ptr<utils::TempCleanup> audio_cleanup;
+    std::optional<StagedCoverArt> cover_art;
+};
 
 IngestionService::IngestionService(
     IDatabaseContext &db_context,
@@ -609,7 +668,9 @@ tl::expected<TrackProbeResult, Error> IngestionService::probe_track_metadata(
     result.duration = tags.duration;
     result.sample_rate = tags.sample_rate;
     result.channels = tags.channels;
-    result.format = !ext_info.format_label.empty() ? ext_info.format_label : derive_format_from_probe_meta(tags);
+    result.bit_depth = tags.bit_depth;
+    const std::string probed_format = derive_format_from_probe_meta(tags);
+    result.format = !probed_format.empty() ? probed_format : ext_info.format_label;
 
     result.title = sanitize_optional_tag(tags.title);
     result.artist = sanitize_optional_tag(tags.artist);
@@ -667,16 +728,15 @@ tl::expected<TrackProbeResult, Error> IngestionService::probe_track_metadata(
     return result;
 }
 
-std::optional<std::string> IngestionService::extract_and_store_cover_art(
+std::optional<IngestionService::StagedCoverArt> IngestionService::stage_cover_art(
     const std::filesystem::path &audio_path,
     const std::string &fallback_source_path,
-    const utils::MediaMetadata &meta,
-    std::vector<std::filesystem::path> *out_created_cas_files) {
+    const utils::MediaMetadata &meta) {
     if (!meta.has_cover_art || !m_image_repo) {
         return std::nullopt;
     }
 
-    // Extract raw binary image data from the ingested CAS audio file, falling back to source path.
+    // Extract raw binary image data from the staged/CAS audio file, falling back to source path.
     auto cover_bytes_res = utils::AudioHelper::extract_cover_art(audio_path.string(), meta);
     if (!cover_bytes_res.has_value() && audio_path.string() != fallback_source_path) {
         cover_bytes_res = utils::AudioHelper::extract_cover_art(fallback_source_path, meta);
@@ -697,7 +757,7 @@ std::optional<std::string> IngestionService::extract_and_store_cover_art(
     const std::string &img_ext = fmt_info.extension;
 
     const std::filesystem::path img_temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, img_ext);
-    utils::TempCleanup img_cleanup{img_temp_path};
+    auto img_cleanup = std::make_unique<utils::TempCleanup>(img_temp_path);
 
     std::error_code dir_ec;
     std::filesystem::create_directories(img_temp_path.parent_path(), dir_ec);
@@ -716,7 +776,24 @@ std::optional<std::string> IngestionService::extract_and_store_cover_art(
         return std::nullopt;
     }
 
-    const std::filesystem::path img_target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, img_hash, img_ext);
+    StagedCoverArt staged;
+    staged.image_hash = img_hash;
+    staged.mime_type = img_mime;
+    staged.temp_path = img_temp_path;
+    staged.target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, img_hash, img_ext);
+    staged.file_size = static_cast<int64_t>(img_bytes.size());
+    staged.width = meta.cover_width.value_or(0);
+    staged.height = meta.cover_height.value_or(0);
+    staged.cleanup = std::move(img_cleanup);
+    return staged;
+}
+
+std::optional<std::string> IngestionService::commit_staged_cover_art(
+    StagedCoverArt &staged_cover,
+    std::vector<std::filesystem::path> *out_created_cas_files) {
+    if (!m_image_repo || staged_cover.image_hash.empty()) {
+        return std::nullopt;
+    }
 
     try {
         // Acquire BEGIN IMMEDIATE (or nested SAVEPOINT) before CAS publication and DB writes
@@ -724,43 +801,47 @@ std::optional<std::string> IngestionService::extract_and_store_cover_art(
         auto cover_tx = m_db_context.begin_transaction();
         SingleCasRollbackGuard local_cas_guard;
 
-        auto asset_existed_res = m_asset_repo.exists(img_hash);
+        auto asset_existed_res = m_asset_repo.exists(staged_cover.image_hash);
         if (!asset_existed_res.has_value()) {
-            std::cerr << "[WARN] Failed to check cover image asset existence " << img_hash
+            std::cerr << "[WARN] Failed to check cover image asset existence " << staged_cover.image_hash
                       << ": " << asset_existed_res.error() << "\n";
             return std::nullopt;
         }
         const bool asset_existed_in_db = asset_existed_res.value();
 
-        auto img_move_res = utils::StorageHelper::move_to_cas_if_absent(img_temp_path, img_target_path);
+        auto img_move_res = utils::StorageHelper::move_to_cas_if_absent(staged_cover.temp_path, staged_cover.target_path);
         if (!img_move_res.has_value()) {
             return std::nullopt;
         }
         const bool created_in_cas = img_move_res.value();
-        img_cleanup.dismiss();
+        if (staged_cover.cleanup) {
+            staged_cover.cleanup->dismiss();
+        }
 
         if (created_in_cas && !asset_existed_in_db) {
-            local_cas_guard.arm(img_target_path);
+            local_cas_guard.arm(staged_cover.target_path);
         }
 
         Asset img_asset;
-        img_asset.file_hash = img_hash;
-        img_asset.mime_type = img_mime;
+        img_asset.file_hash = staged_cover.image_hash;
+        img_asset.mime_type = staged_cover.mime_type;
         img_asset.asset_type = "image";
-        img_asset.file_size = static_cast<int>(img_bytes.size());
+        img_asset.file_size = staged_cover.file_size;
         if (auto asset_ins = m_asset_repo.insert_if_absent(img_asset); !asset_ins.has_value()) {
-            std::cerr << "[WARN] Failed to persist cover image asset " << img_hash << ": " << asset_ins.error() << "\n";
+            std::cerr << "[WARN] Failed to persist cover image asset " << staged_cover.image_hash
+                      << ": " << asset_ins.error() << "\n";
             return std::nullopt;
         }
 
-        if (auto existing_img_rec = m_image_repo->get(img_hash); !existing_img_rec.has_value()) {
+        if (auto existing_img_rec = m_image_repo->get(staged_cover.image_hash); !existing_img_rec.has_value()) {
             Image img_rec;
-            img_rec.image_hash = img_hash;
-            img_rec.file_hash = img_hash;
-            img_rec.width = meta.cover_width.value_or(0);
-            img_rec.height = meta.cover_height.value_or(0);
+            img_rec.image_hash = staged_cover.image_hash;
+            img_rec.file_hash = staged_cover.image_hash;
+            img_rec.width = staged_cover.width;
+            img_rec.height = staged_cover.height;
             if (auto img_ins = m_image_repo->insert(img_rec); !img_ins.has_value()) {
-                std::cerr << "[WARN] Failed to persist cover image record " << img_hash << ": " << img_ins.error() << "\n";
+                std::cerr << "[WARN] Failed to persist cover image record " << staged_cover.image_hash
+                          << ": " << img_ins.error() << "\n";
                 return std::nullopt;
             }
         }
@@ -771,46 +852,41 @@ std::optional<std::string> IngestionService::extract_and_store_cover_art(
         local_cas_guard.dismiss();
         cover_tx->commit();
     } catch (const std::exception &e) {
-        std::cerr << "[WARN] Exception persisting cover image " << img_hash << ": " << e.what() << "\n";
+        std::cerr << "[WARN] Exception persisting cover image " << staged_cover.image_hash << ": " << e.what() << "\n";
         return std::nullopt;
     }
 
-    return img_hash;
+    return staged_cover.image_hash;
 }
 
-tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset(
-    const std::string &source_path,
-    const std::string &source_type,
-    const std::string &note) {
-    return ingest_asset_internal(source_path, source_type, note, true, true, nullptr, nullptr, nullptr);
-}
-
-tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_internal(
+tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService::stage_audio_ingest(
     const std::string &source_path,
     const std::string &source_type,
     const std::string &note,
-    bool precompute_waveform,
     bool extract_cover_art,
-    const utils::MediaMetadata *pre_extracted_meta,
-    std::filesystem::path *out_audio_path,
-    std::vector<std::filesystem::path> *out_created_cas_files) { // Locally
+    const utils::MediaMetadata *pre_extracted_meta) {
     const std::string ext = std::filesystem::path(source_path).extension().string();
     const std::filesystem::path temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, ext);
 
-    utils::TempCleanup cleanup{temp_path};
+    auto cleanup = std::make_unique<utils::TempCleanup>(temp_path);
 
     if (auto copy_res = utils::StorageHelper::copy_to_temp(source_path, temp_path);
         !copy_res.has_value()) {
         return tl::unexpected(copy_res.error());
     }
 
-    // Calculate sha256 hash of the file
+    // Calculate sha256 hash of the file (outside SQLite write lock)
     std::string file_hash = utils::Sha256::hash_file(temp_path.string());
     if (file_hash.empty()) {
         return tl::unexpected("Failed to calculate SHA-256 hash of file");
     }
 
-    // Check if asset already exists in database
+    StagedAudioIngest staged;
+    staged.source_path = source_path;
+    staged.source_type = source_type;
+    staged.note = note;
+
+    // Read-only CAS dedup probe (outside SQLite write lock)
     if (auto existing_asset_res = m_asset_repo.get(file_hash);
         existing_asset_res.has_value()) {
         auto pcm_hashes_res = m_asset_repo.get_audio_by_asset(file_hash);
@@ -825,11 +901,9 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
             return tl::unexpected("Failed to retrieve audio metadata for existing asset: " + audio_res.error());
         }
 
-        Audio audio = audio_res.value();
-        nlohmann::json metadata = audio;
-        AssetIngestResult res;
-        res.asset = existing_asset_res.value();
-        res.metadata = metadata;
+        staged.already_existed = true;
+        staged.asset = existing_asset_res.value();
+        staged.audio = audio_res.value();
 
         // Resolve the audio file path: prefer an existing CAS entry (by hash prefix,
         // then exact extension), falling back to source_path if not stored in CAS.
@@ -847,6 +921,7 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
                 resolved_audio_path = source_path;
             }
         }
+        staged.resolved_audio_path = resolved_audio_path;
 
         if (extract_cover_art && m_image_repo) {
             std::optional<utils::MediaMetadata> on_demand_meta;
@@ -862,26 +937,16 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
                 }
             }
             if (cover_meta != nullptr && cover_meta->has_cover_art) {
-                if (auto cover_hash = extract_and_store_cover_art(
-                        resolved_audio_path, source_path, *cover_meta, out_created_cas_files);
-                    cover_hash.has_value()) {
-                    res.cover_image_hash = *cover_hash;
-                    res.cover_file_hash = *cover_hash;
-                }
+                staged.cover_art = stage_cover_art(resolved_audio_path, source_path, *cover_meta);
             }
         }
 
-        if (out_audio_path) {
-            *out_audio_path = resolved_audio_path;
-        }
-        // Precompute waveform cache for the existing asset if requested
-        if (precompute_waveform) {
-            precompute_waveform_if_needed(audio.pcm_hash, resolved_audio_path);
-        }
-        return res;
+        // Temp copy is no longer needed for an already-ingested CAS asset.
+        cleanup->force_cleanup();
+        return staged;
     }
 
-    // Calculate PCM hash
+    // Calculate PCM hash via ffmpeg (outside SQLite write lock)
     auto pcm_hash_res = utils::AudioHelper::calculate_pcm_hash(temp_path.string());
     if (!pcm_hash_res.has_value()) {
         return tl::unexpected("Failed to calculate PCM hash: " + pcm_hash_res.error());
@@ -913,36 +978,76 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
     if (!size_res.has_value()) {
         return tl::unexpected(size_res.error());
     }
-    uintmax_t file_size = size_res.value();
+    const uintmax_t file_size = size_res.value();
+    if (file_size > static_cast<uintmax_t>(std::numeric_limits<int64_t>::max())) {
+        return tl::unexpected("File size exceeds maximum 64-bit signed integer range");
+    }
 
-    // Determine MIME type based on extension
-    const AudioExtensionInfo ext_info = resolve_audio_extension_info(ext);
-    const std::string &mime_type = ext_info.mime_type;
+    // Determine MIME type using real ffprobe codec_name (falling back to extension)
+    const std::string mime_type = resolve_audio_mime_type(ext, extracted_meta);
 
     Asset asset;
     asset.file_hash = file_hash;
     asset.mime_type = mime_type;
     asset.asset_type = "audio";
-    asset.file_size = static_cast<int>(file_size);
+    asset.file_size = static_cast<int64_t>(file_size);
 
     Audio audio;
     audio.pcm_hash = pcm_hash;
     audio.parent_hash = "";
-    audio.quality_score = 0;
-    audio.bit_depth = 16;
+    audio.bit_depth = extracted_meta.bit_depth > 0 ? extracted_meta.bit_depth : 16;
     audio.sample_rate = extracted_meta.sample_rate;
     audio.channels = extracted_meta.channels;
     audio.duration = extracted_meta.duration;
     audio.integrated_loudness = 0.0;
     audio.true_peak = 0.0;
+    audio.quality_score = utils::AudioHelper::evaluate_quality(audio, asset, extracted_meta).quality_score;
+
+    // Extract embedded cover art into tmp/ BEFORE acquiring BEGIN IMMEDIATE
+    if (extract_cover_art && m_image_repo && extracted_meta.has_cover_art) {
+        staged.cover_art = stage_cover_art(temp_path, source_path, extracted_meta);
+    }
+
+    staged.asset = std::move(asset);
+    staged.audio = std::move(audio);
+    staged.temp_path = temp_path;
+    staged.target_path = std::move(target_path);
+    staged.audio_cleanup = std::move(cleanup);
+    return staged;
+}
+
+tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_audio_ingest(
+    StagedAudioIngest &staged,
+    std::filesystem::path *out_audio_path,
+    std::vector<std::filesystem::path> *out_created_cas_files) {
+    if (staged.already_existed) {
+        AssetIngestResult res;
+        res.asset = staged.asset;
+        res.metadata = staged.audio;
+
+        if (staged.cover_art.has_value()) {
+            if (auto cover_hash = commit_staged_cover_art(*staged.cover_art, out_created_cas_files);
+                cover_hash.has_value()) {
+                res.cover_image_hash = *cover_hash;
+                res.cover_file_hash = *cover_hash;
+            }
+        }
+        if (out_audio_path) {
+            *out_audio_path = staged.resolved_audio_path;
+        }
+        return res;
+    }
+
+    Asset asset = staged.asset;
+    const Audio &audio = staged.audio;
+    std::filesystem::path target_path = staged.target_path;
 
     try {
-        // Acquire BEGIN IMMEDIATE (or nested SAVEPOINT) before CAS publication so concurrent
-        // ingests cannot race between file publication and DB persistence.
+        // Acquire BEGIN IMMEDIATE (or nested SAVEPOINT) only for short CAS publication & DB metadata writes.
         auto tx = m_db_context.begin_transaction();
         SingleCasRollbackGuard audio_cas_guard;
 
-        auto audio_existed_res = m_asset_repo.exists(file_hash);
+        auto audio_existed_res = m_asset_repo.exists(asset.file_hash);
         if (!audio_existed_res.has_value()) {
             return tl::unexpected("Failed to check existing asset: " + audio_existed_res.error());
         }
@@ -951,8 +1056,8 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
         // If a concurrent writer already committed this asset, reuse its CAS file (even across extension case differences).
         bool reused_existing_cas = false;
         if (audio_existed_in_db) {
-            auto cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, file_hash);
-            if (auto found_res = utils::StorageHelper::find_file_by_prefix(cas_dir, file_hash);
+            auto cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, asset.file_hash);
+            if (auto found_res = utils::StorageHelper::find_file_by_prefix(cas_dir, asset.file_hash);
                 found_res.has_value()) {
                 std::error_code exist_ec;
                 if (std::filesystem::is_regular_file(found_res.value(), exist_ec) && !exist_ec) {
@@ -964,12 +1069,14 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
 
         if (!reused_existing_cas) {
             // Atomically publish file to deterministic CAS location without overwriting existing objects.
-            auto move_res = utils::StorageHelper::move_to_cas_if_absent(temp_path, target_path);
+            auto move_res = utils::StorageHelper::move_to_cas_if_absent(staged.temp_path, target_path);
             if (!move_res.has_value()) {
                 return tl::unexpected(move_res.error());
             }
             const bool created_audio_cas = move_res.value();
-            cleanup.dismiss();
+            if (staged.audio_cleanup) {
+                staged.audio_cleanup->dismiss();
+            }
 
             if (created_audio_cas && !audio_existed_in_db) {
                 audio_cas_guard.arm(target_path);
@@ -983,7 +1090,7 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
             }
 
             if (m_source_data_repo) {
-                std::string resolved_source_type = source_type;
+                std::string resolved_source_type = staged.source_type;
                 if (size_t st_start = resolved_source_type.find_first_not_of(" \t\r\n");
                     st_start == std::string::npos) {
                     resolved_source_type = "";
@@ -994,10 +1101,10 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
 
                 SourceData source_data;
                 source_data.id = UuidGenerator::generate_v4();
-                source_data.file_hash = file_hash;
+                source_data.file_hash = asset.file_hash;
                 source_data.source_type = resolved_source_type;
-                source_data.original_path = source_path;
-                source_data.note = note;
+                source_data.original_path = staged.source_path;
+                source_data.note = staged.note;
                 if (auto sd_res = m_source_data_repo->insert(source_data);
                     !sd_res.has_value()) {
                     return tl::unexpected("Failed to insert source data: " + sd_res.error());
@@ -1014,7 +1121,7 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
         return tl::unexpected(std::string("Database error during asset ingestion: ") + e.what());
     }
 
-    if (auto persisted_asset = m_asset_repo.get(file_hash); persisted_asset.has_value()) {
+    if (auto persisted_asset = m_asset_repo.get(asset.file_hash); persisted_asset.has_value()) {
         asset = std::move(persisted_asset.value());
     } else {
         asset.reference_count = 1;
@@ -1022,11 +1129,8 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
 
     std::optional<std::string> cover_image_hash = std::nullopt;
     std::optional<std::string> cover_file_hash = std::nullopt;
-
-    // Process embedded cover art only when enabled and present in audio metadata.
-    if (extract_cover_art && extracted_meta.has_cover_art) {
-        if (auto cover_hash = extract_and_store_cover_art(
-                target_path, source_path, extracted_meta, out_created_cas_files);
+    if (staged.cover_art.has_value()) {
+        if (auto cover_hash = commit_staged_cover_art(*staged.cover_art, out_created_cas_files);
             cover_hash.has_value()) {
             cover_image_hash = *cover_hash;
             cover_file_hash = *cover_hash;
@@ -1035,9 +1139,6 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
 
     if (out_audio_path) {
         *out_audio_path = target_path;
-    }
-    if (precompute_waveform) {
-        precompute_waveform_if_needed(pcm_hash, target_path);
     }
 
     AssetIngestResult res;
@@ -1048,34 +1149,59 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset_inte
     return res;
 }
 
+tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset(
+    const std::string &source_path,
+    const std::string &source_type,
+    const std::string &note) {
+    auto staged_res = stage_audio_ingest(source_path, source_type, note, true, nullptr);
+    if (!staged_res.has_value()) {
+        return tl::unexpected(staged_res.error());
+    }
+
+    std::filesystem::path audio_path;
+    auto commit_res = commit_staged_audio_ingest(staged_res.value(), &audio_path, nullptr);
+    if (!commit_res.has_value()) {
+        return tl::unexpected(commit_res.error());
+    }
+
+    precompute_waveform_if_needed(staged_res->audio.pcm_hash, audio_path);
+    return commit_res;
+}
+
 tl::expected<TrackImportResult, std::string> IngestionService::import_track(const TrackImportRequest &request) {
     // 0. Validate source_path is an existing regular local file before spawning ffprobe/ffmpeg.
     if (auto validated_path = validate_regular_source_file(request.source_path); !validated_path) {
         return tl::unexpected(validated_path.error().message);
     }
 
-    // 1. Extract metadata tags first
+    // 1. Extract metadata tags first (outside SQLite write lock)
     auto metadata_res = utils::AudioHelper::extract_metadata(request.source_path);
     if (!metadata_res) {
         return tl::unexpected("Failed to extract metadata: " + metadata_res.error());
     }
     const auto &tags = metadata_res.value();
 
-    // 2. Begin transaction and track newly published CAS files for rollback cleanup
+    // 2. Stage audio copy, SHA-256 hash, CAS dedup probe, ffmpeg PCM decode, and cover art
+    //    extraction OUTSIDE BEGIN IMMEDIATE so SQLite is never write-locked during heavy I/O.
+    auto staged_res = stage_audio_ingest(
+        request.source_path,
+        request.source_type,
+        request.note,
+        request.import_embedded_cover,
+        &tags);
+    if (!staged_res) {
+        return tl::unexpected("Asset ingestion failed: " + staged_res.error());
+    }
+
+    // 3. Open BEGIN IMMEDIATE ONLY for the final short CAS publication + DB metadata writes,
+    //    while preserving CasRollbackCleanup on any DB failure.
     auto tx = m_db_context.begin_transaction();
     std::vector<std::filesystem::path> newly_created_cas_files;
     CasRollbackCleanup cas_cleanup(newly_created_cas_files);
 
-    // 3. Ingest asset (defer waveform computation until after outer tx commits;
-    //    only extract & persist embedded cover art into CAS/DB when requested)
     std::filesystem::path ingested_audio_path;
-    auto ingest_res = ingest_asset_internal(
-        request.source_path,
-        request.source_type,
-        request.note,
-        false,
-        request.import_embedded_cover,
-        &tags,
+    auto ingest_res = commit_staged_audio_ingest(
+        staged_res.value(),
         &ingested_audio_path,
         &newly_created_cas_files);
     if (!ingest_res) {

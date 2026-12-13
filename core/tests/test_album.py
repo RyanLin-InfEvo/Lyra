@@ -95,8 +95,8 @@ class TestAlbumController(BaseLyraTestCase):
         updated_title = "Updated Title"
         unexist_id = str(uuid.uuid4())
         res_update = self.dispatch("UpdateAlbum", {"id": unexist_id, "title": updated_title})
-        self.assertResponseCode(res_update, 500)
-        self.assertTrue("error" in res_update)
+        self.assertResponseCode(res_update, 404)
+        self.assertEqual(res_update["error"]["type"], "AlbumNotFound")
 
     def test_album_create_invalid_date(self):
         """Test album creation with invalid month or day (OutOfRange)"""
@@ -220,7 +220,7 @@ class TestAlbumController(BaseLyraTestCase):
         self.assertResponseCode(res_alb, 201)
         alb_id = res_alb["data"]["id"]
 
-        pcm_hash = "pcm-del-alb-1"
+        pcm_hash = self.valid_pcm_hash("pcm-del-alb-1")
         self.assertResponseCode(self.dispatch("CreateAudio", {"pcm_hash": pcm_hash, "sample_rate": 44100}), 201)
         res_t = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "Album Survivor Track"})
         self.assertResponseCode(res_t, 201)

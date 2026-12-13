@@ -75,7 +75,11 @@ json handle_get_audio(IAudioRepository &audio_repo, const json &params) {
     if (res) {
         return ApiResponse::success(res.value());
     }
-    return ApiResponse::error({ErrorType::AudioNotFound, res.error()});
+    if (res.error().find("Audio not found") != std::string::npos ||
+        res.error().find("Audio ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AudioNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
 json handle_update_audio(IAudioRepository &audio_repo, const json &params) {
@@ -93,6 +97,10 @@ json handle_update_audio(IAudioRepository &audio_repo, const json &params) {
         json response = ApiResponse::success({{"pcm_hash", update_data.pcm_hash}});
         response["message"] = "Update Audio success.";
         return response;
+    }
+    if (res.error().find("Audio not found") != std::string::npos ||
+        res.error().find("Audio ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AudioNotFound, res.error()});
     }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }

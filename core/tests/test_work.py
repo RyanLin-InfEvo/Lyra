@@ -141,8 +141,8 @@ class TestWorkController(BaseLyraTestCase):
         updated_title = "Updated Title"
         unexist_id = str(uuid.uuid4())
         res_update = self.dispatch("UpdateWork", {"id": unexist_id, "title": updated_title})
-        self.assertResponseCode(res_update, 500)
-        self.assertTrue("error" in res_update)
+        self.assertResponseCode(res_update, 404)
+        self.assertEqual(res_update["error"]["type"], "WorkNotFound")
 
     def test_work_update_same_values(self):
         """Test updating a Work with the same values: Should still return 200 (matched rows)"""
@@ -259,7 +259,7 @@ class TestWorkController(BaseLyraTestCase):
         self.assertResponseCode(res_work, 201)
         work_id = res_work["data"]["id"]
 
-        pcm_hash = "pcm-del-work-1"
+        pcm_hash = self.valid_pcm_hash("pcm-del-work-1")
         self.assertResponseCode(self.dispatch("CreateAudio", {"pcm_hash": pcm_hash, "sample_rate": 96000}), 201)
         res_t = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "Work Survivor Track", "work_id": work_id})
         self.assertResponseCode(res_t, 201)

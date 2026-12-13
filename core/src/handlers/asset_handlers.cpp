@@ -36,7 +36,7 @@ json handle_create_asset(IAssetRepository &asset_repo, const json &params) {
                      {"pcm_hash", Type::String, false, StringFormat::SingleLineText},
                      {.key = "mime_type", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::SingleLineText, .allow_empty = true},
                      {.key = "asset_type", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::SingleLineText, .allow_empty = true},
-                     {.key = "file_size", .expected_type = Type::Integer, .is_required = false, .min_int = 0, .max_int = handlers::kIntMax}});
+                     {.key = "file_size", .expected_type = Type::Integer, .is_required = false, .min_int = 0}});
         err) return *err;
 
     Asset asset;
@@ -79,7 +79,11 @@ json handle_get_asset(IAssetRepository &asset_repo, const json &params) {
     if (res) {
         return ApiResponse::success(res.value());
     }
-    return ApiResponse::error({ErrorType::AssetNotFound, res.error()});
+    if (res.error().find("Asset not found") != std::string::npos ||
+        res.error().find("Asset ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AssetNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
 json handle_update_asset(IAssetRepository &asset_repo, const json &params) {
@@ -87,7 +91,7 @@ json handle_update_asset(IAssetRepository &asset_repo, const json &params) {
             params, {{"file_hash", Type::String, true, StringFormat::SingleLineText},
                      {.key = "mime_type", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::SingleLineText, .allow_empty = true},
                      {.key = "asset_type", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::SingleLineText, .allow_empty = true},
-                     {.key = "file_size", .expected_type = Type::Integer, .is_required = false, .min_int = 0, .max_int = handlers::kIntMax}});
+                     {.key = "file_size", .expected_type = Type::Integer, .is_required = false, .min_int = 0}});
         err) return *err;
 
     AssetUpdate update_data;
@@ -101,6 +105,10 @@ json handle_update_asset(IAssetRepository &asset_repo, const json &params) {
         json response = ApiResponse::success({{"file_hash", update_data.file_hash}});
         response["message"] = "Update Asset success.";
         return response;
+    }
+    if (res.error().find("Asset not found") != std::string::npos ||
+        res.error().find("Asset ID not found") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AssetNotFound, res.error()});
     }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }

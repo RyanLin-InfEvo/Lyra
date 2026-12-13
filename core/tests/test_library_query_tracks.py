@@ -32,23 +32,30 @@ class TestLibraryQueryTracks(BaseLyraTestCase):
     @classmethod
     def _seed_catalog(cls):
         # Audio star family 1: 3 versions (root + 2 derived)
+        pcm_beeth_root = cls.valid_pcm_hash("q-pcm-beeth-root")
+        pcm_beeth_v2 = cls.valid_pcm_hash("q-pcm-beeth-v2")
+        pcm_beeth_v3 = cls.valid_pcm_hash("q-pcm-beeth-v3")
+        pcm_chopin = cls.valid_pcm_hash("q-pcm-chopin")
+        pcm_cjk = cls.valid_pcm_hash("q-pcm-cjk")
+        pcm_minimal = cls.valid_pcm_hash("q-pcm-minimal")
+
         assert cls._dispatch_cls(
             "CreateAudio",
-            {"pcm_hash": "q-pcm-beeth-root", "sample_rate": 96000, "bit_depth": 24, "channels": 2},
+            {"pcm_hash": pcm_beeth_root, "sample_rate": 96000, "bit_depth": 24, "channels": 2},
         )["code"] == 201
         assert cls._dispatch_cls(
             "CreateAudio",
-            {"pcm_hash": "q-pcm-beeth-v2", "parent_hash": "q-pcm-beeth-root", "sample_rate": 48000, "bit_depth": 16},
+            {"pcm_hash": pcm_beeth_v2, "parent_hash": pcm_beeth_root, "sample_rate": 48000, "bit_depth": 16},
         )["code"] == 201
         assert cls._dispatch_cls(
             "CreateAudio",
-            {"pcm_hash": "q-pcm-beeth-v3", "parent_hash": "q-pcm-beeth-root", "sample_rate": 44100, "bit_depth": 16},
+            {"pcm_hash": pcm_beeth_v3, "parent_hash": pcm_beeth_root, "sample_rate": 44100, "bit_depth": 16},
         )["code"] == 201
         assert cls._dispatch_cls(
             "CreateAsset",
             {
                 "file_hash": "q-file-beeth-flac",
-                "pcm_hash": "q-pcm-beeth-root",
+                "pcm_hash": pcm_beeth_root,
                 "mime_type": "audio/flac",
                 "asset_type": "audio",
                 "file_size": 25000000,
@@ -58,13 +65,13 @@ class TestLibraryQueryTracks(BaseLyraTestCase):
         # Audio standalone 2
         assert cls._dispatch_cls(
             "CreateAudio",
-            {"pcm_hash": "q-pcm-chopin", "sample_rate": 44100, "bit_depth": 16, "channels": 2},
+            {"pcm_hash": pcm_chopin, "sample_rate": 44100, "bit_depth": 16, "channels": 2},
         )["code"] == 201
         assert cls._dispatch_cls(
             "CreateAsset",
             {
                 "file_hash": "q-file-chopin-mp3",
-                "pcm_hash": "q-pcm-chopin",
+                "pcm_hash": pcm_chopin,
                 "mime_type": "audio/mpeg",
                 "asset_type": "audio",
                 "file_size": 8000000,
@@ -74,11 +81,11 @@ class TestLibraryQueryTracks(BaseLyraTestCase):
         # Audio standalone 3 (CJK + punctuation track)
         assert cls._dispatch_cls(
             "CreateAudio",
-            {"pcm_hash": "q-pcm-cjk", "sample_rate": 192000, "bit_depth": 24, "channels": 2},
+            {"pcm_hash": pcm_cjk, "sample_rate": 192000, "bit_depth": 24, "channels": 2},
         )["code"] == 201
 
         # Audio standalone 4 (minimal / NULL metadata track for NULLS LAST sorting tests)
-        assert cls._dispatch_cls("CreateAudio", {"pcm_hash": "q-pcm-minimal"})["code"] == 201
+        assert cls._dispatch_cls("CreateAudio", {"pcm_hash": pcm_minimal})["code"] == 201
 
         # Artists
         cls.artist_beeth = cls._dispatch_cls("CreateArtist", {"name": "Ludwig van Beethoven"})["data"]["id"]
@@ -104,7 +111,7 @@ class TestLibraryQueryTracks(BaseLyraTestCase):
         cls.track_beeth = cls._dispatch_cls(
             "CreateTrack",
             {
-                "pcm_hash": "q-pcm-beeth-root",
+                "pcm_hash": pcm_beeth_root,
                 "work_id": cls.work_moonlight,
                 "title": "Adagio Sostenuto",
                 "recording_year": 1991,
@@ -114,7 +121,7 @@ class TestLibraryQueryTracks(BaseLyraTestCase):
         cls.track_chopin = cls._dispatch_cls(
             "CreateTrack",
             {
-                "pcm_hash": "q-pcm-chopin",
+                "pcm_hash": pcm_chopin,
                 "work_id": cls.work_nocturne,
                 "title": "Café Nocturne Op. 9 No. 2",
                 "recording_year": 1974,
@@ -124,7 +131,7 @@ class TestLibraryQueryTracks(BaseLyraTestCase):
         cls.track_cjk = cls._dispatch_cls(
             "CreateTrack",
             {
-                "pcm_hash": "q-pcm-cjk",
+                "pcm_hash": pcm_cjk,
                 "title": "月光の旋律 100%",
                 "recording_year": 2001,
                 "duration": 210000,
@@ -133,7 +140,7 @@ class TestLibraryQueryTracks(BaseLyraTestCase):
         cls.track_minimal = cls._dispatch_cls(
             "CreateTrack",
             {
-                "pcm_hash": "q-pcm-minimal",
+                "pcm_hash": pcm_minimal,
             },
         )["data"]["id"]
 
@@ -432,7 +439,7 @@ class TestLibraryQueryTracks(BaseLyraTestCase):
         self.assertResponseCode(self.dispatch("library.query_tracks", {"limit": 2000}), 200)
 
     def test_fts5_live_sync_on_update_and_delete(self):
-        pcm = f"q-pcm-sync-{uuid.uuid4().hex[:8]}"
+        pcm = self.valid_pcm_hash(f"q-pcm-sync-{uuid.uuid4().hex[:8]}")
         self.assertResponseCode(self.dispatch("CreateAudio", {"pcm_hash": pcm}), 201)
         t_id = self.dispatch("CreateTrack", {"pcm_hash": pcm, "title": "Ephemeral Original Title"})["data"]["id"]
         art_id = self.dispatch("CreateArtist", {"name": "Ephemeral Original Artist"})["data"]["id"]

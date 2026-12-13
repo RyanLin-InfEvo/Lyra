@@ -236,8 +236,8 @@ class TestAudioController(BaseLyraTestCase):
             "pcm_hash": "non-existent-pcm",
             "quality_score": 90
         })
-        self.assertResponseCode(res, 500)
-        self.assertEqual(res["error"]["type"], "DatabaseError")
+        self.assertResponseCode(res, 404)
+        self.assertEqual(res["error"]["type"], "AudioNotFound")
 
     def test_audio_update_no_fields(self):
         """Test updating an Audio with no fields provided"""
@@ -331,8 +331,8 @@ class TestAudioController(BaseLyraTestCase):
 
     def test_compare_versions_with_track_id(self):
         """Test Case 2: Comparison via track_id (parent-child relationship in Audio table)"""
-        root_pcm = "pcm-track-root"
-        child_pcm = "pcm-track-child"
+        root_pcm = self.valid_pcm_hash("pcm-track-root")
+        child_pcm = self.valid_pcm_hash("pcm-track-child")
 
         # Create root audio and child audio
         self.dispatch("CreateAudio", {
@@ -391,15 +391,19 @@ class TestAudioController(BaseLyraTestCase):
 
     def test_compare_versions_with_dangling_parent_auto_healing(self):
         """Test audio.compare_versions with dangling parent_hash triggers auto-healing"""
-        dangling_pcm = "pcm-track-dangling"
-        self.dispatch("CreateAudio", {
+        dangling_pcm = self.valid_pcm_hash("pcm-track-dangling")
+        self.assertResponseCode(self.dispatch("CreateAudio", {
             "pcm_hash": dangling_pcm,
-            "parent_hash": "non-existent-master-hash",
             "bit_depth": 16,
             "sample_rate": 44100,
             "channels": 2,
             "duration": 120.0
-        })
+        }), 201)
+        self.execute_raw_sqls([
+            ("PRAGMA foreign_keys = OFF;", ()),
+            ("UPDATE Audio SET parent_hash = ? WHERE pcm_hash = ?;", ("non-existent-master-hash", dangling_pcm)),
+            ("PRAGMA foreign_keys = ON;", ()),
+        ])
         self.dispatch("CreateAsset", {
             "file_hash": "file-dangling-wav",
             "pcm_hash": dangling_pcm,
@@ -572,13 +576,14 @@ class TestAudioController(BaseLyraTestCase):
         self.assertResponseCode(res, 404)
         self.assertEqual(res["error"]["type"], "TrackNotFound")
 
-        # 5. Track has non-existent audio
-        res_track = self.dispatch("CreateTrack", {
-            "title": "No Audio Track",
-            "pcm_hash": "pcm-non-existent-track-audio"
-        })
-        self.assertResponseCode(res_track, 201)
-        no_audio_track_id = res_track["data"]["id"]
+        # 5. Track has non-existent audio (seeded directly bypassing fk_Track_Audio to verify legacy/corrupt DB handling)
+        no_audio_track_id = str(uuid.uuid4())
+        self.execute_raw_sqls([
+            ("PRAGMA foreign_keys = OFF;", ()),
+            ("INSERT INTO Entity (id, entity_type) VALUES (?, 'track');", (no_audio_track_id,)),
+            ("INSERT INTO Track (id, pcm_hash, title) VALUES (?, ?, ?);", (no_audio_track_id, self.valid_pcm_hash("pcm-non-existent-track-audio"), "No Audio Track")),
+            ("PRAGMA foreign_keys = ON;", ()),
+        ])
 
         res = self.dispatch("audio.compare_versions", {"track_id": no_audio_track_id})
         self.assertResponseCode(res, 404)
@@ -763,13 +768,14 @@ class TestAudioController(BaseLyraTestCase):
         self.assertResponseCode(res, 404)
         self.assertEqual(res["error"]["type"], "TrackNotFound")
 
-        # 5. Track has non-existent audio
-        res_track = self.dispatch("CreateTrack", {
-            "title": "Track No Audio",
-            "pcm_hash": "pcm-non-existent-track-audio-wf"
-        })
-        self.assertResponseCode(res_track, 201)
-        no_audio_track_id = res_track["data"]["id"]
+        # 5. Track has non-existent audio (seeded directly bypassing fk_Track_Audio to verify legacy/corrupt DB handling)
+        no_audio_track_id = str(uuid.uuid4())
+        self.execute_raw_sqls([
+            ("PRAGMA foreign_keys = OFF;", ()),
+            ("INSERT INTO Entity (id, entity_type) VALUES (?, 'track');", (no_audio_track_id,)),
+            ("INSERT INTO Track (id, pcm_hash, title) VALUES (?, ?, ?);", (no_audio_track_id, self.valid_pcm_hash("pcm-non-existent-track-audio-wf"), "Track No Audio")),
+            ("PRAGMA foreign_keys = ON;", ()),
+        ])
 
         res = self.dispatch("audio.get_waveform", {"track_id": no_audio_track_id})
         self.assertResponseCode(res, 404)
@@ -815,7 +821,7 @@ class TestAudioController(BaseLyraTestCase):
         })
         self.assertResponseCode(res_audio_2, 201)
         res_asset_2 = self.dispatch("CreateAsset", {
-            "file_hash": "file-missing-on-disk",
+            "file_hash": self.valid_pcm_hash("file-missing-on-disk"),
             "pcm_hash": "pcm-audio-missing-file",
             "mime_type": "audio/flac",
             "asset_type": "audio",
@@ -1068,7 +1074,7 @@ class TestAudioController(BaseLyraTestCase):
         res = self.dispatch("GetResourcePath", {"pcm_hash": pcm_hash})
         self.assertResponseCode(res, 200)
         self.assertEqual(res["data"]["mime_type"], "audio/flac")
-        self.assertEqual(res["data"]["path"], flac_file)
+        self.assertEqual(res["data"]["path"], os.path.normpath(flac_file))
 
     def test_multi_asset_format_preference(self):
         """Test that format preference (+1000 pts) prefers requested format over natural quality score"""
@@ -1119,7 +1125,7 @@ class TestAudioController(BaseLyraTestCase):
         })
         self.assertResponseCode(res_pref_mp3, 200)
         self.assertEqual(res_pref_mp3["data"]["mime_type"], "audio/mpeg")
-        self.assertEqual(res_pref_mp3["data"]["path"], mp3_file)
+        self.assertEqual(res_pref_mp3["data"]["path"], os.path.normpath(mp3_file))
 
         # Request mp3 preference via format
         res_fmt_mp3 = self.dispatch("GetResourcePath", {
@@ -1128,7 +1134,7 @@ class TestAudioController(BaseLyraTestCase):
         })
         self.assertResponseCode(res_fmt_mp3, 200)
         self.assertEqual(res_fmt_mp3["data"]["mime_type"], "audio/mpeg")
-        self.assertEqual(res_fmt_mp3["data"]["path"], mp3_file)
+        self.assertEqual(res_fmt_mp3["data"]["path"], os.path.normpath(mp3_file))
 
         # Request flac preference
         res_pref_flac = self.dispatch("GetResourcePath", {
@@ -1137,7 +1143,7 @@ class TestAudioController(BaseLyraTestCase):
         })
         self.assertResponseCode(res_pref_flac, 200)
         self.assertEqual(res_pref_flac["data"]["mime_type"], "audio/flac")
-        self.assertEqual(res_pref_flac["data"]["path"], flac_file)
+        self.assertEqual(res_pref_flac["data"]["path"], os.path.normpath(flac_file))
 
     def test_multi_asset_disk_fallback(self):
         """Test disk fallback when top asset is missing on disk and verify diagnostic warning is logged"""
@@ -1205,7 +1211,7 @@ class TestAudioController(BaseLyraTestCase):
         # Fallback should cleanly select the MP3 asset
         self.assertResponseCode(res, 200)
         self.assertEqual(res["data"]["mime_type"], "audio/mpeg")
-        self.assertEqual(res["data"]["path"], mp3_file)
+        self.assertEqual(res["data"]["path"], os.path.normpath(mp3_file))
 
         # Warning should be observable
         self.assertIn(f"[WARN] CAS physical file missing for asset: {flac_hash}", captured_warning)
@@ -1261,12 +1267,12 @@ class TestAudioController(BaseLyraTestCase):
         # hash2 requested directly succeeds
         res_pinned_exists = self.dispatch("GetResourcePath", {"file_hash": hash2})
         self.assertResponseCode(res_pinned_exists, 200)
-        self.assertEqual(res_pinned_exists["data"]["path"], hash2_file)
+        self.assertEqual(res_pinned_exists["data"]["path"], os.path.normpath(hash2_file))
 
     def test_pin_version_in_get_resource_path_and_queue_next(self):
         """Test that pin_version is respected by both GetResourcePath and audio.queue_next."""
         # 1. Master Audio (24-bit 96kHz)
-        pcm_master = "pcm-pin-test-master-96k"
+        pcm_master = self.valid_pcm_hash("pcm-pin-test-master-96k")
         file_master = "a" * 64
         res_m = self.dispatch("CreateAudio", {
             "pcm_hash": pcm_master,
@@ -1294,7 +1300,7 @@ class TestAudioController(BaseLyraTestCase):
         })
 
         # 2. Secondary Audio (16-bit 44.1kHz, parent -> master)
-        pcm_sec = "pcm-pin-test-sec-44k"
+        pcm_sec = self.valid_pcm_hash("pcm-pin-test-sec-44k")
         file_sec = "b" * 64
         res_s = self.dispatch("CreateAudio", {
             "pcm_hash": pcm_sec,
@@ -1330,33 +1336,33 @@ class TestAudioController(BaseLyraTestCase):
         # 4. GetResourcePath without pin_version -> resolves to master
         res_unpinned_path = self.dispatch("GetResourcePath", {"track_id": track_id})
         self.assertResponseCode(res_unpinned_path, 200)
-        self.assertEqual(res_unpinned_path["data"]["path"], m_path)
+        self.assertEqual(res_unpinned_path["data"]["path"], os.path.normpath(m_path))
 
         # 5. GetResourcePath with pin_version: True -> resolves to pinned secondary
         res_pinned_path = self.dispatch("GetResourcePath", {"track_id": track_id, "pin_version": True})
         self.assertResponseCode(res_pinned_path, 200)
-        self.assertEqual(res_pinned_path["data"]["path"], s_path)
+        self.assertEqual(res_pinned_path["data"]["path"], os.path.normpath(s_path))
 
         # 6. audio.queue_next without pin_version -> preloads master
         res_unpinned_queue = self.dispatch("audio.queue_next", {"track_id": track_id})
         self.assertResponseCode(res_unpinned_queue, 200)
-        self.assertEqual(res_unpinned_queue["data"]["next_file_path"], m_path)
+        self.assertEqual(res_unpinned_queue["data"]["next_file_path"], os.path.normpath(m_path))
 
         # 7. audio.queue_next with pin_version: True -> preloads secondary
         res_pinned_queue = self.dispatch("audio.queue_next", {"track_id": track_id, "pin_version": True})
         self.assertResponseCode(res_pinned_queue, 200)
-        self.assertEqual(res_pinned_queue["data"]["next_file_path"], s_path)
+        self.assertEqual(res_pinned_queue["data"]["next_file_path"], os.path.normpath(s_path))
 
         # 8. audio.play without pin_version -> plays master
         res_unpinned_play = self.dispatch("audio.play", {"track_id": track_id})
         self.assertResponseCode(res_unpinned_play, 200)
-        self.assertEqual(res_unpinned_play["data"]["file_path"], m_path)
+        self.assertEqual(res_unpinned_play["data"]["file_path"], os.path.normpath(m_path))
         self.dispatch("audio.stop", {})
 
         # 9. audio.play with pin_version: True -> plays secondary
         res_pinned_play = self.dispatch("audio.play", {"track_id": track_id, "pin_version": True})
         self.assertResponseCode(res_pinned_play, 200)
-        self.assertEqual(res_pinned_play["data"]["file_path"], s_path)
+        self.assertEqual(res_pinned_play["data"]["file_path"], os.path.normpath(s_path))
         self.dispatch("audio.stop", {})
 
     def test_audio_queue_next_invalid_or_null_parameters(self):
@@ -1639,9 +1645,9 @@ class TestAudioController(BaseLyraTestCase):
 
     def test_get_audio_versions_star_topology_and_validation(self):
         """Test GetAudioVersions via pcm_hash and track_id with Star Topology, Assets, and strict XOR errors."""
-        master_pcm = "pcm-ver-master"
-        child_a = "pcm-ver-child-a"
-        child_b = "pcm-ver-child-b"
+        master_pcm = self.valid_pcm_hash("pcm-ver-master")
+        child_a = self.valid_pcm_hash("pcm-ver-child-a")
+        child_b = self.valid_pcm_hash("pcm-ver-child-b")
 
         self.assertResponseCode(self.dispatch("CreateAudio", {
             "pcm_hash": master_pcm,
@@ -1741,8 +1747,14 @@ class TestAudioController(BaseLyraTestCase):
         self.assertResponseCode(res_nf_audio, 404)
         self.assertEqual(res_nf_audio["error"]["type"], "AudioNotFound")
 
-        res_orphan_track = self.dispatch("CreateTrack", {"pcm_hash": "missing-audio-ver", "title": "Orphan Ver"})
-        res_nf_track_audio = self.dispatch("GetAudioVersions", {"track_id": res_orphan_track["data"]["id"]})
+        orphan_track_id = str(uuid.uuid4())
+        self.execute_raw_sqls([
+            ("PRAGMA foreign_keys = OFF;", ()),
+            ("INSERT INTO Entity (id, entity_type) VALUES (?, 'track');", (orphan_track_id,)),
+            ("INSERT INTO Track (id, pcm_hash, title) VALUES (?, ?, ?);", (orphan_track_id, self.valid_pcm_hash("missing-audio-ver"), "Orphan Ver")),
+            ("PRAGMA foreign_keys = ON;", ()),
+        ])
+        res_nf_track_audio = self.dispatch("GetAudioVersions", {"track_id": orphan_track_id})
         self.assertResponseCode(res_nf_track_audio, 404)
         self.assertEqual(res_nf_track_audio["error"]["type"], "AudioNotFound")
 

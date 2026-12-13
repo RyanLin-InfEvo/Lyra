@@ -132,8 +132,8 @@ class TestAssetController(BaseLyraTestCase):
             "file_hash": "non-existent-hash",
             "mime_type": "audio/wav"
         })
-        self.assertResponseCode(res, 500)
-        self.assertEqual(res["error"]["type"], "DatabaseError")
+        self.assertResponseCode(res, 404)
+        self.assertEqual(res["error"]["type"], "AssetNotFound")
 
     def test_asset_update_no_fields(self):
         """Test updating an Asset with no fields provided"""
