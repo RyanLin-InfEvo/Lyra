@@ -73,6 +73,7 @@ class AudioInspectorDrawer extends StatelessWidget {
   final void Function(Track updatedTrack, String? albumId)?
   onTrackUpdatedForAlbum;
   final ValueChanged<String>? onOpenWork;
+  final ValueChanged<Work>? onWorkCreated;
   final VoidCallback? onTagsChanged;
   final VoidCallback? onManageArtwork;
   final VoidCallback? onManageTexts;
@@ -104,6 +105,7 @@ class AudioInspectorDrawer extends StatelessWidget {
     this.onTrackUpdated,
     this.onTrackUpdatedForAlbum,
     this.onOpenWork,
+    this.onWorkCreated,
     this.onTagsChanged,
     this.onManageArtwork,
     this.onManageTexts,
@@ -156,6 +158,7 @@ class AudioInspectorDrawer extends StatelessWidget {
                   onTrackUpdated: onTrackUpdated,
                   onTrackUpdatedForAlbum: onTrackUpdatedForAlbum,
                   onOpenWork: onOpenWork,
+                  onWorkCreated: onWorkCreated,
                   onTagsChanged: onTagsChanged,
                   onManageArtwork: onManageArtwork,
                   onManageTexts: onManageTexts,
@@ -253,6 +256,7 @@ class AudioInspectorContent extends StatefulWidget {
   final void Function(Track updatedTrack, String? albumId)?
   onTrackUpdatedForAlbum;
   final ValueChanged<String>? onOpenWork;
+  final ValueChanged<Work>? onWorkCreated;
   final VoidCallback? onTagsChanged;
   final VoidCallback? onManageArtwork;
   final VoidCallback? onManageTexts;
@@ -278,6 +282,7 @@ class AudioInspectorContent extends StatefulWidget {
     this.onTrackUpdated,
     this.onTrackUpdatedForAlbum,
     this.onOpenWork,
+    this.onWorkCreated,
     this.onTagsChanged,
     this.onManageArtwork,
     this.onManageTexts,
@@ -734,6 +739,15 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         child: AssignWorkDialog(
           musicService: service,
           track: track,
+          onWorkCreated: (createdWork) {
+            widget.onWorkCreated?.call(createdWork);
+            if (!mounted) return;
+            if (!_availableWorks.any((w) => w.id == createdWork.id)) {
+              setState(() {
+                _availableWorks = [..._availableWorks, createdWork];
+              });
+            }
+          },
           onWorkChanged: (updatedTrack) {
             if (!mounted) return;
             final current = _track;
@@ -1082,9 +1096,18 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
               }
             }
           }
-          matched ??= await widget.musicService!.createWork(
-            title: newWorkTitle,
-          );
+          if (matched == null) {
+            final created = await widget.musicService!.createWork(
+              title: newWorkTitle,
+            );
+            matched = created;
+            widget.onWorkCreated?.call(created);
+            if (mounted && !_availableWorks.any((w) => w.id == created.id)) {
+              setState(() {
+                _availableWorks = [..._availableWorks, created];
+              });
+            }
+          }
           resolvedWorkId = matched.id;
           resolvedWorkTitle = matched.title;
         } else {

@@ -16,6 +16,7 @@ import '../../inspector/audio_inspector_drawer.dart';
 import '../../../core/repositories/text_repository.dart' show TextAssetRecord;
 import '../../models/audio.dart';
 import '../../models/track.dart';
+import '../../models/work.dart';
 import '../../services/music_service.dart';
 import '../../settings/services/preferences_service.dart';
 import '../../settings/settings_view.dart';
@@ -61,6 +62,7 @@ class NowPlayingView extends StatefulWidget {
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
   final ValueChanged<String>? onOpenWork;
+  final ValueChanged<Work>? onWorkCreated;
   final int lyricsRevision;
 
   const NowPlayingView({
@@ -96,6 +98,7 @@ class NowPlayingView extends StatefulWidget {
     this.onGoToAlbum,
     this.onGoToArtist,
     this.onOpenWork,
+    this.onWorkCreated,
     this.lyricsRevision = 0,
   });
 
@@ -787,6 +790,7 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                       preferencesService: widget.preferencesService,
                       onTrackUpdated: widget.onTrackUpdated,
                       onOpenWork: widget.onOpenWork,
+                      onWorkCreated: widget.onWorkCreated,
                       onActiveAudioChanged: widget.onActiveAudioChanged,
                       onActiveAudioSelected: widget.onActiveAudioSelected,
                       onTagsChanged: widget.onTagsChanged,

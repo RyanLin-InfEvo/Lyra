@@ -191,7 +191,21 @@ class AppShellState extends State<AppShell> {
   String? _workReturnTagId;
   _WorkReturnRoute? _workReturnRoute;
   int _workReloadRevision = 0;
+  int _workCatalogMutationSeq = 0;
+  final Map<String, int> _workMutationSeqById = <String, int>{};
   int _workNavigationSeq = 0;
+
+  int _bumpWorkMutationSeq(String workId) {
+    _workCatalogMutationSeq++;
+    final trimmed = workId.trim();
+    if (trimmed.isNotEmpty) {
+      final next = (_workMutationSeqById[trimmed] ?? 0) + 1;
+      _workMutationSeqById[trimmed] = next;
+      return next;
+    }
+    return 0;
+  }
+
   int _audioVersionRevision = 0;
   final Set<String> _pendingAudioVersionRefreshPcms = <String>{};
   final Set<String> _explicitAudioVersionRefreshPcms = <String>{};
@@ -2808,9 +2822,80 @@ class AppShellState extends State<AppShell> {
     );
   }
 
+  bool _playlistMatchesActiveSearch(Playlist playlist) {
+    final activeQuery = _searchController.text.trim().toLowerCase();
+    if (activeQuery.isEmpty) return true;
+    return playlist.title.toLowerCase().contains(activeQuery) ||
+        (playlist.description?.toLowerCase().contains(activeQuery) ?? false);
+  }
+
+  void _upsertPlaylistInCatalog(Playlist updatedPlaylist) {
+    if (!mounted) return;
+    final matchesSearch = _playlistMatchesActiveSearch(updatedPlaylist);
+    setState(() {
+      final inPlaylists = _playlists.any((p) => p.id == updatedPlaylist.id);
+      if (inPlaylists) {
+        _playlists = [
+          for (final p in _playlists)
+            if (p.id == updatedPlaylist.id) updatedPlaylist else p,
+        ];
+      } else if (matchesSearch) {
+        _playlists = [..._playlists, updatedPlaylist];
+      }
+      final inSidebar = _sidebarPlaylists.any(
+        (p) => p.id == updatedPlaylist.id,
+      );
+      if (inSidebar) {
+        _sidebarPlaylists = [
+          for (final p in _sidebarPlaylists)
+            if (p.id == updatedPlaylist.id) updatedPlaylist else p,
+        ];
+      } else {
+        _sidebarPlaylists = [..._sidebarPlaylists, updatedPlaylist];
+      }
+    });
+  }
+
+  bool _workMatchesActiveSearch(Work work) {
+    final activeQuery = _searchController.text.trim().toLowerCase();
+    if (activeQuery.isEmpty) return true;
+    return work.title.toLowerCase().contains(activeQuery) ||
+        (work.composer?.toLowerCase().contains(activeQuery) ?? false) ||
+        (work.iswc?.toLowerCase().contains(activeQuery) ?? false);
+  }
+
+  void _upsertWorkInCatalog(Work work) {
+    if (!mounted || work.id.trim().isEmpty) return;
+    final matchesSearch = _workMatchesActiveSearch(work);
+    setState(() {
+      _bumpWorkMutationSeq(work.id);
+      final inCatalog = _catalogWorks.any((w) => w.id == work.id);
+      if (inCatalog) {
+        _catalogWorks = [
+          for (final w in _catalogWorks)
+            if (w.id == work.id) work else w,
+        ];
+      } else {
+        _catalogWorks = [..._catalogWorks, work];
+      }
+      final inWorks = _works.any((w) => w.id == work.id);
+      if (inWorks) {
+        _works = [
+          for (final w in _works)
+            if (w.id == work.id) work else w,
+        ];
+      } else if (matchesSearch) {
+        _works = [..._works, work];
+      }
+    });
+  }
+
   void _showBatchAddToPlaylistDialog(List<Track> tracks) {
     if (tracks.isEmpty) return;
     final scope = LyraDesignSystemScope.of(context);
+    final dialogPlaylists = _sidebarPlaylists.isNotEmpty
+        ? _sidebarPlaylists
+        : _playlists;
     showDialog<void>(
       context: context,
       barrierDismissible: true,
@@ -2820,20 +2905,9 @@ class AppShellState extends State<AppShell> {
         themeModeNotifier: scope.themeModeNotifier,
         child: _AddToPlaylistDialog(
           tracks: tracks,
-          playlists: _playlists,
+          playlists: dialogPlaylists,
           musicService: widget.musicService,
-          onPlaylistUpdated: (updatedPlaylist) {
-            setState(() {
-              _playlists = [
-                for (final p in _playlists)
-                  if (p.id == updatedPlaylist.id) updatedPlaylist else p,
-              ];
-              _sidebarPlaylists = [
-                for (final p in _sidebarPlaylists)
-                  if (p.id == updatedPlaylist.id) updatedPlaylist else p,
-              ];
-            });
-          },
+          onPlaylistUpdated: _upsertPlaylistInCatalog,
         ),
       ),
     );
@@ -2907,6 +2981,9 @@ class AppShellState extends State<AppShell> {
         : _overlayRelationalAlbumTrack(existing, updatedTrack);
     final previousWorkId = previousTrack?.workId?.trim() ?? '';
     final updatedWorkId = updatedTrack.workId?.trim() ?? '';
+    final isMissingCatalogWork =
+        updatedWorkId.isNotEmpty &&
+        !_catalogWorks.any((w) => w.id == updatedWorkId);
     final workProjectionChanged =
         previousWorkId != updatedWorkId ||
         (previousTrack?.workTitle?.trim() ?? '') !=
@@ -2926,6 +3003,15 @@ class AppShellState extends State<AppShell> {
         ? (_audioVersionCounts[updatedTrack.id] ??
               _audioVersionCounts[previousPcm])
         : null;
+
+    final optimisticWorkTitle = updatedTrack.workTitle?.trim() ?? '';
+    final insertedOptimisticWork =
+        isMissingCatalogWork && optimisticWorkTitle.isNotEmpty;
+    final targetWorkSeqAtStart = isMissingCatalogWork
+        ? _bumpWorkMutationSeq(updatedWorkId)
+        : 0;
+    final workMutationSeqAtStart = _workCatalogMutationSeq;
+    final catalogCallIdAtStart = _loadCatalogCallId;
 
     setState(() {
       final selectedWorkId = _selectedWorkId?.trim();
@@ -3041,6 +3127,17 @@ class AppShellState extends State<AppShell> {
             ],
         };
       }
+      if (insertedOptimisticWork) {
+        final optimisticWork = Work(
+          id: updatedWorkId,
+          title: optimisticWorkTitle,
+        );
+        _catalogWorks = [..._catalogWorks, optimisticWork];
+        if (_workMatchesActiveSearch(optimisticWork) &&
+            !_works.any((w) => w.id == updatedWorkId)) {
+          _works = [..._works, optimisticWork];
+        }
+      }
     });
 
     final playbackBase =
@@ -3051,6 +3148,82 @@ class AppShellState extends State<AppShell> {
         ? _overlayRelationalAlbumTrack(playbackBase, updatedTrack)
         : updatedTrack;
     _playbackController.updateTrack(playbackTrack);
+
+    // If the track was linked to a newly created work not yet in memory,
+    // refresh only the works list rather than reloading the entire catalog,
+    // guarding against concurrent deletes/renames/reloads via mutation sequence.
+    if (isMissingCatalogWork) {
+      widget.musicService
+          .getWorks()
+          .then((works) {
+            if (!mounted) return;
+            // A newer full catalog reload supersedes this targeted refresh.
+            if (catalogCallIdAtStart != _loadCatalogCallId) return;
+            final isStale = workMutationSeqAtStart != _workCatalogMutationSeq;
+            if (!isStale) {
+              setState(() {
+                _catalogWorks = works;
+                if (_searchController.text.trim().isEmpty) {
+                  _works = works;
+                } else {
+                  final resolved = works
+                      .where((w) => w.id == updatedWorkId)
+                      .firstOrNull;
+                  if (resolved != null && _workMatchesActiveSearch(resolved)) {
+                    final inWorks = _works.any((w) => w.id == resolved.id);
+                    _works = inWorks
+                        ? [
+                            for (final w in _works)
+                              if (w.id == resolved.id) resolved else w,
+                          ]
+                        : [..._works, resolved];
+                  }
+                }
+              });
+              return;
+            }
+            // A concurrent work mutation occurred while getWorks() was in flight.
+            // Bail out if the target work itself was renamed, updated, or deleted.
+            if ((_workMutationSeqById[updatedWorkId] ?? 0) !=
+                targetWorkSeqAtStart) {
+              return;
+            }
+            final resolved = works
+                .where((w) => w.id == updatedWorkId)
+                .firstOrNull;
+            if (resolved == null) return;
+            final stillReferenced = _catalogTracks.any(
+              (t) => t.workId?.trim() == updatedWorkId,
+            );
+            final stillPresent = _catalogWorks.any(
+              (w) => w.id == updatedWorkId,
+            );
+            if (!stillReferenced || (!stillPresent && insertedOptimisticWork)) {
+              return;
+            }
+            setState(() {
+              _catalogWorks = stillPresent
+                  ? [
+                      for (final w in _catalogWorks)
+                        if (w.id == resolved.id) resolved else w,
+                    ]
+                  : [..._catalogWorks, resolved];
+              final inWorks = _works.any((w) => w.id == resolved.id);
+              if (inWorks) {
+                _works = [
+                  for (final w in _works)
+                    if (w.id == resolved.id) resolved else w,
+                ];
+              } else if (_workMatchesActiveSearch(resolved)) {
+                _works = [..._works, resolved];
+              }
+            });
+          })
+          .catchError((Object error) {
+            if (!mounted || insertedOptimisticWork) return;
+            _showMutationError('refresh works', error);
+          });
+    }
 
     // If the track was moved to a newly created album not yet in memory,
     // refresh only the albums list rather than reloading the entire catalog.
@@ -3236,6 +3409,7 @@ class AppShellState extends State<AppShell> {
         child: AssignWorkDialog(
           musicService: widget.musicService,
           track: track,
+          onWorkCreated: _upsertWorkInCatalog,
           onWorkChanged: _handleTrackUpdated,
         ),
       ),
@@ -3724,6 +3898,10 @@ class AppShellState extends State<AppShell> {
       Track patchTrack(Track t) =>
           matchesWork(t) ? t.copyWith(workTitle: updated.title) : t;
       setState(() {
+        _bumpWorkMutationSeq(updated.id);
+        if (work.id != updated.id) {
+          _bumpWorkMutationSeq(work.id);
+        }
         _works = [
           for (final w in _works)
             if (w.id == updated.id) updated else w,
@@ -4028,6 +4206,7 @@ class AppShellState extends State<AppShell> {
           ? _clearTrackFields(t, const ['work_id', 'work_title'])
           : t;
       setState(() {
+        _bumpWorkMutationSeq(work.id);
         _works = _works.where((w) => w.id != work.id).toList();
         _catalogWorks = _catalogWorks.where((w) => w.id != work.id).toList();
         if (_workReturnRoute?.tab == AppTab.works &&
@@ -6028,6 +6207,8 @@ class AppShellState extends State<AppShell> {
                                                                               ),
                                                                           onOpenWork:
                                                                               _navigateToWorkById,
+                                                                          onWorkCreated:
+                                                                              _upsertWorkInCatalog,
                                                                           onTagsChanged:
                                                                               _handleTagsChanged,
                                                                           onAudioFamilyPcmsChanged:
@@ -6223,6 +6404,8 @@ class AppShellState extends State<AppShell> {
                                                                 ),
                                                             onAssignTrackWork:
                                                                 _showAssignWorkDialog,
+                                                            onWorkCreated:
+                                                                _upsertWorkInCatalog,
                                                             onManageArtwork: () {
                                                               final activeTrack =
                                                                   _currentTrack;
@@ -6424,11 +6607,15 @@ class _AddToPlaylistDialog extends StatefulWidget {
 
 class _AddToPlaylistDialogState extends State<_AddToPlaylistDialog> {
   bool _isCreatingPlaylist = false;
+  bool _isSubmitting = false;
+  String? _errorMessage;
+  late List<Playlist> _dialogPlaylists;
   late final TextEditingController _newPlaylistNameController;
 
   @override
   void initState() {
     super.initState();
+    _dialogPlaylists = List<Playlist>.from(widget.playlists);
     _newPlaylistNameController = TextEditingController();
   }
 
@@ -6445,17 +6632,31 @@ class _AddToPlaylistDialogState extends State<_AddToPlaylistDialog> {
   }
 
   Future<void> _handleCreatePlaylistWithName(String rawName) async {
+    if (_isSubmitting) return;
     final trimmed = rawName.trim();
     final title = trimmed.isNotEmpty
         ? trimmed
         : 'New Playlist ${widget.playlists.length + 1}';
-    final newPl = await widget.musicService.createPlaylist(
-      title: title,
-      trackIds: widget.tracks.map((t) => t.id).toList(),
-    );
-    widget.onPlaylistUpdated(newPl);
-    if (mounted) {
-      Navigator.of(context).pop();
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
+    try {
+      final trackIds = widget.tracks.map((t) => t.id).toSet().toList();
+      final newPl = await widget.musicService.createPlaylist(
+        title: title,
+        trackIds: trackIds,
+      );
+      widget.onPlaylistUpdated(newPl);
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSubmitting = false;
+        _errorMessage = 'Failed to create playlist: ${formatBridgeError(e)}';
+      });
     }
   }
 
@@ -6494,117 +6695,203 @@ class _AddToPlaylistDialogState extends State<_AddToPlaylistDialog> {
                       onSubmitted: (name) =>
                           _handleCreatePlaylistWithName(name),
                     ),
+                    if (_errorMessage != null) ...[
+                      const SizedBox(height: LyraSpacing.sm),
+                      Text(
+                        _errorMessage!,
+                        style: LyraTypography.small(
+                          tokens,
+                        ).copyWith(color: tokens.destructive),
+                      ),
+                    ],
                     const SizedBox(height: LyraSpacing.lg),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
                         LyraButton.ghost(
                           size: LyraButtonSize.sm,
-                          onPressed: () =>
-                              setState(() => _isCreatingPlaylist = false),
+                          onPressed: _isSubmitting
+                              ? null
+                              : () => setState(() {
+                                  _isCreatingPlaylist = false;
+                                  _errorMessage = null;
+                                }),
                           child: const Text('Back'),
                         ),
                         const SizedBox(width: LyraSpacing.sm),
                         LyraButton.primary(
                           size: LyraButtonSize.sm,
-                          onPressed: () => _handleCreatePlaylistWithName(
-                            _newPlaylistNameController.text,
-                          ),
+                          onPressed: _isSubmitting
+                              ? null
+                              : () => _handleCreatePlaylistWithName(
+                                  _newPlaylistNameController.text,
+                                ),
                           child: const Text('Create & Add'),
                         ),
                       ],
                     ),
                   ],
                 )
-              : Stack(
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (widget.playlists.isEmpty)
+                    if (_errorMessage != null) ...[
                       Padding(
-                        padding: const EdgeInsets.only(
-                          top: LyraSpacing.lg,
-                          bottom: 56.0,
-                          left: LyraSpacing.sm,
-                          right: LyraSpacing.sm,
-                        ),
+                        padding: const EdgeInsets.only(bottom: LyraSpacing.sm),
                         child: Text(
-                          'No playlists available. Create a playlist first.',
-                          style: LyraTypography.muted(tokens),
+                          _errorMessage!,
+                          style: LyraTypography.small(
+                            tokens,
+                          ).copyWith(color: tokens.destructive),
                         ),
-                      )
-                    else
-                      ListView.builder(
-                        shrinkWrap: true,
-                        padding: const EdgeInsets.only(bottom: 48.0),
-                        itemCount: widget.playlists.length,
-                        itemBuilder: (itemContext, index) {
-                          final playlist = widget.playlists[index];
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: LyraSpacing.xs,
-                            ),
-                            child: _PlaylistModalItem(
-                              playlist: playlist,
-                              tokens: tokens,
-                              onTap: () async {
-                                final trackIdsToAdd = widget.tracks
-                                    .map((t) => t.id)
-                                    .toList();
-                                final existingIds = playlist.trackIds.toSet();
-                                final newTrackIds = trackIdsToAdd
-                                    .where((tid) => !existingIds.contains(tid))
-                                    .toList();
-                                final updatedTrackIds = [
-                                  ...playlist.trackIds,
-                                  ...newTrackIds,
-                                ];
-                                final updatedPlaylist = playlist.copyWith(
-                                  trackIds: updatedTrackIds,
-                                );
-                                await Future.wait(
-                                  newTrackIds.map(
-                                    (tid) => widget.musicService
-                                        .addTrackToPlaylist(playlist.id, tid),
+                      ),
+                    ],
+                    Flexible(
+                      child: Stack(
+                        children: [
+                          if (_dialogPlaylists.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                top: LyraSpacing.lg,
+                                bottom: 56.0,
+                                left: LyraSpacing.sm,
+                                right: LyraSpacing.sm,
+                              ),
+                              child: Text(
+                                'No playlists available. Create a playlist first.',
+                                style: LyraTypography.muted(tokens),
+                              ),
+                            )
+                          else
+                            ListView.builder(
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.only(bottom: 48.0),
+                              itemCount: _dialogPlaylists.length,
+                              itemBuilder: (itemContext, index) {
+                                final playlist = _dialogPlaylists[index];
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: LyraSpacing.xs,
+                                  ),
+                                  child: _PlaylistModalItem(
+                                    playlist: playlist,
+                                    tokens: tokens,
+                                    onTap: () async {
+                                      if (_isSubmitting) return;
+                                      final trackIdsToAdd = widget.tracks
+                                          .map((t) => t.id)
+                                          .toSet()
+                                          .toList();
+                                      final existingIds = playlist.trackIds
+                                          .toSet();
+                                      final newTrackIds = trackIdsToAdd
+                                          .where(
+                                            (tid) => !existingIds.contains(tid),
+                                          )
+                                          .toList();
+                                      setState(() {
+                                        _isSubmitting = true;
+                                        _errorMessage = null;
+                                      });
+                                      final addedTrackIds = <String>[];
+                                      Object? firstError;
+                                      await Future.wait(
+                                        newTrackIds.map((tid) async {
+                                          try {
+                                            await widget.musicService
+                                                .addTrackToPlaylist(
+                                                  playlist.id,
+                                                  tid,
+                                                );
+                                            addedTrackIds.add(tid);
+                                          } catch (e) {
+                                            firstError ??= e;
+                                          }
+                                        }),
+                                      );
+                                      if (addedTrackIds.isNotEmpty) {
+                                        final updatedPlaylist = playlist
+                                            .copyWith(
+                                              trackIds: [
+                                                ...playlist.trackIds,
+                                                ...addedTrackIds,
+                                              ],
+                                            );
+                                        widget.onPlaylistUpdated(
+                                          updatedPlaylist,
+                                        );
+                                        if (mounted) {
+                                          setState(() {
+                                            _dialogPlaylists = [
+                                              for (final p in _dialogPlaylists)
+                                                if (p.id == updatedPlaylist.id)
+                                                  updatedPlaylist
+                                                else
+                                                  p,
+                                            ];
+                                          });
+                                        }
+                                      }
+                                      if (firstError == null) {
+                                        _popDialog();
+                                      } else if (mounted) {
+                                        setState(() {
+                                          _isSubmitting = false;
+                                          _errorMessage =
+                                              'Failed to add to playlist: ${formatBridgeError(firstError!)}';
+                                        });
+                                      }
+                                    },
                                   ),
                                 );
-                                _popDialog();
-                                widget.onPlaylistUpdated(updatedPlaylist);
                               },
                             ),
-                          );
-                        },
-                      ),
-                    Positioned(
-                      bottom: 8.0,
-                      right: 8.0,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          borderRadius: LyraRadius.mdRadius,
-                          boxShadow: [
-                            BoxShadow(
-                              color: tokens.primary.withValues(alpha: 0.35),
-                              blurRadius: 10.0,
-                              offset: const Offset(0, 3),
+                          Positioned(
+                            bottom: 8.0,
+                            right: 8.0,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                borderRadius: LyraRadius.mdRadius,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: tokens.primary.withValues(
+                                      alpha: 0.35,
+                                    ),
+                                    blurRadius: 10.0,
+                                    offset: const Offset(0, 3),
+                                  ),
+                                ],
+                              ),
+                              child: LyraButton.primary(
+                                size: LyraButtonSize.sm,
+                                leading: const Icon(
+                                  LucideIcons.plus,
+                                  size: 15.0,
+                                ),
+                                onPressed: _isSubmitting
+                                    ? null
+                                    : () {
+                                        setState(() {
+                                          _isCreatingPlaylist = true;
+                                          _errorMessage = null;
+                                          _newPlaylistNameController.text =
+                                              'New Playlist ${widget.playlists.length + 1}';
+                                          _newPlaylistNameController.selection =
+                                              TextSelection(
+                                                baseOffset: 0,
+                                                extentOffset:
+                                                    _newPlaylistNameController
+                                                        .text
+                                                        .length,
+                                              );
+                                        });
+                                      },
+                                child: const Text('New Playlist'),
+                              ),
                             ),
-                          ],
-                        ),
-                        child: LyraButton.primary(
-                          size: LyraButtonSize.sm,
-                          leading: const Icon(LucideIcons.plus, size: 15.0),
-                          child: const Text('New Playlist'),
-                          onPressed: () {
-                            setState(() {
-                              _isCreatingPlaylist = true;
-                              _newPlaylistNameController.text =
-                                  'New Playlist ${widget.playlists.length + 1}';
-                              _newPlaylistNameController.selection =
-                                  TextSelection(
-                                    baseOffset: 0,
-                                    extentOffset:
-                                        _newPlaylistNameController.text.length,
-                                  );
-                            });
-                          },
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ],

@@ -23,6 +23,7 @@ class AssignWorkDialog extends StatefulWidget {
   final MusicService musicService;
   final Track track;
   final ValueChanged<Track>? onWorkChanged;
+  final ValueChanged<Work>? onWorkCreated;
   final VoidCallback? onClose;
 
   const AssignWorkDialog({
@@ -30,6 +31,7 @@ class AssignWorkDialog extends StatefulWidget {
     required this.musicService,
     required this.track,
     this.onWorkChanged,
+    this.onWorkCreated,
     this.onClose,
   });
 
@@ -182,6 +184,7 @@ class _AssignWorkDialogState extends State<AssignWorkDialog> {
     });
     try {
       final created = await widget.musicService.createWork(title: trimmed);
+      widget.onWorkCreated?.call(created);
       if (!mounted) return;
       setState(() {
         if (!_works.any((w) => w.id == created.id)) {
