@@ -78,6 +78,7 @@ class AudioInspectorDrawer extends StatelessWidget {
   final VoidCallback? onManageTexts;
   final VoidCallback? onAudioFamilyChanged;
   final ValueChanged<String?>? onAudioFamilyPcmChanged;
+  final ValueChanged<Set<String>>? onAudioFamilyPcmsChanged;
   final ValueChanged<String>? onAssetDeleted;
   final VoidCallback? onDeleteTrack;
   final double? width;
@@ -108,6 +109,7 @@ class AudioInspectorDrawer extends StatelessWidget {
     this.onManageTexts,
     this.onAudioFamilyChanged,
     this.onAudioFamilyPcmChanged,
+    this.onAudioFamilyPcmsChanged,
     this.onAssetDeleted,
     this.onDeleteTrack,
     this.width,
@@ -159,6 +161,7 @@ class AudioInspectorDrawer extends StatelessWidget {
                   onManageTexts: onManageTexts,
                   onAudioFamilyChanged: onAudioFamilyChanged,
                   onAudioFamilyPcmChanged: onAudioFamilyPcmChanged,
+                  onAudioFamilyPcmsChanged: onAudioFamilyPcmsChanged,
                   onAssetDeleted: onAssetDeleted,
                   onDeleteTrack: onDeleteTrack,
                 ),
@@ -255,6 +258,7 @@ class AudioInspectorContent extends StatefulWidget {
   final VoidCallback? onManageTexts;
   final VoidCallback? onAudioFamilyChanged;
   final ValueChanged<String?>? onAudioFamilyPcmChanged;
+  final ValueChanged<Set<String>>? onAudioFamilyPcmsChanged;
   final ValueChanged<String>? onAssetDeleted;
   final VoidCallback? onDeleteTrack;
   final EdgeInsetsGeometry padding;
@@ -279,6 +283,7 @@ class AudioInspectorContent extends StatefulWidget {
     this.onManageTexts,
     this.onAudioFamilyChanged,
     this.onAudioFamilyPcmChanged,
+    this.onAudioFamilyPcmsChanged,
     this.onAssetDeleted,
     this.onDeleteTrack,
     this.padding = const EdgeInsets.all(LyraSpacing.lg),
@@ -1883,6 +1888,10 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         .where((h) => h.isNotEmpty)
         .toSet();
     familyHashes.add(rootHash);
+    final snapshotPcms = _collectCurrentFamilyPcms(
+      extraPcmHashes: familyHashes,
+    );
+    final snapshotPcm = (_selectedAudio?.pcmHash ?? _track?.pcmHash)?.trim();
     bool changed = false;
     final result = await showDialog<bool>(
       context: context,
@@ -1903,8 +1912,12 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         ),
       ),
     );
-    if (!mounted || (result != true && !changed)) return;
-    _notifyAudioFamilyChanged();
+    if (result != true && !changed) return;
+    _notifyAudioFamilyChanged(
+      snapshottedPcms: snapshotPcms,
+      fallbackPcm: snapshotPcm,
+    );
+    if (!mounted) return;
     await _fetchDetails();
   }
 
@@ -1932,10 +1945,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           child: LyraDialog(
             key: const Key('promote_master_confirm_dialog'),
             constraints: const BoxConstraints(maxWidth: 460.0),
-            title: Text(
-              'Promote to Master?',
-              style: LyraTypography.h4(tokens),
-            ),
+            title: Text('Promote to Master?', style: LyraTypography.h4(tokens)),
             description: Text(
               'Make $label the root master and re-parent the remaining versions in this audio family.',
               style: LyraTypography.muted(tokens),
@@ -1985,10 +1995,17 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       _isMutatingFamily = true;
       _switchAudioErrorMessage = null;
     });
+    final snapshotPcms = _collectCurrentFamilyPcms(
+      extraPcmHashes: [version.pcmHash],
+    );
+    final snapshotPcm = (_selectedAudio?.pcmHash ?? _track?.pcmHash)?.trim();
     try {
       await service.setFamilyRoot(version.pcmHash);
+      _notifyAudioFamilyChanged(
+        snapshottedPcms: snapshotPcms,
+        fallbackPcm: snapshotPcm,
+      );
       if (!mounted) return;
-      _notifyAudioFamilyChanged();
       if (seq != _familyMutationSeq || _track?.id != trackId) return;
       LyraToaster.maybeOf(context)?.show(
         LyraToast(
@@ -2136,10 +2153,17 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       _isMutatingFamily = true;
       _switchAudioErrorMessage = null;
     });
+    final snapshotPcms = _collectCurrentFamilyPcms(
+      extraPcmHashes: [version.pcmHash],
+    );
+    final snapshotPcm = (_selectedAudio?.pcmHash ?? _track?.pcmHash)?.trim();
     try {
       await service.updateAudioParent(version.pcmHash, '');
+      _notifyAudioFamilyChanged(
+        snapshottedPcms: snapshotPcms,
+        fallbackPcm: snapshotPcm,
+      );
       if (!mounted) return;
-      _notifyAudioFamilyChanged();
       if (seq != _familyMutationSeq || _track?.id != trackId) return;
       LyraToaster.maybeOf(context)?.show(
         LyraToast(
@@ -2198,10 +2222,17 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       _isMutatingFamily = true;
       _switchAudioErrorMessage = null;
     });
+    final snapshotPcms = _collectCurrentFamilyPcms(
+      extraPcmHashes: [version.pcmHash],
+    );
+    final snapshotPcm = (_selectedAudio?.pcmHash ?? _track?.pcmHash)?.trim();
     try {
       await service.deleteAudio(version.pcmHash);
+      _notifyAudioFamilyChanged(
+        snapshottedPcms: snapshotPcms,
+        fallbackPcm: snapshotPcm,
+      );
       if (!mounted) return;
-      _notifyAudioFamilyChanged();
       if (seq != _familyMutationSeq || _track?.id != trackId) return;
       if (_selectedAudio?.pcmHash == version.pcmHash) {
         _selectedAudio = null;
@@ -2268,11 +2299,16 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       _isMutatingFamily = true;
       _switchAudioErrorMessage = null;
     });
+    final snapshotPcms = _collectCurrentFamilyPcms();
+    final snapshotPcm = (_selectedAudio?.pcmHash ?? _track?.pcmHash)?.trim();
     try {
       await service.deleteAsset(asset.fileHash);
-      if (!mounted) return;
       widget.onAssetDeleted?.call(asset.fileHash);
-      _notifyAudioFamilyChanged();
+      _notifyAudioFamilyChanged(
+        snapshottedPcms: snapshotPcms,
+        fallbackPcm: snapshotPcm,
+      );
+      if (!mounted) return;
       if (seq != _familyMutationSeq || _track?.id != trackId) return;
       if (_resolvedAsset?.fileHash == asset.fileHash) {
         _resolvedAsset = null;
@@ -2302,12 +2338,40 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     }
   }
 
-  void _notifyAudioFamilyChanged() {
-    widget.onAudioFamilyChanged?.call();
+  Set<String> _collectCurrentFamilyPcms({
+    Iterable<String> extraPcmHashes = const [],
+  }) {
     final pcm = (_selectedAudio?.pcmHash ?? _track?.pcmHash)?.trim();
+    return <String>{
+      for (final v in _audioVersions)
+        if (v.pcmHash.trim().isNotEmpty) v.pcmHash.trim(),
+      if (pcm != null && pcm.isNotEmpty) pcm,
+      if (_track != null && _track!.pcmHash.trim().isNotEmpty)
+        _track!.pcmHash.trim(),
+      for (final h in extraPcmHashes)
+        if (h.trim().isNotEmpty) h.trim(),
+    };
+  }
+
+  void _notifyAudioFamilyChanged({
+    Set<String>? snapshottedPcms,
+    String? fallbackPcm,
+    Iterable<String> extraPcmHashes = const [],
+  }) {
+    widget.onAudioFamilyChanged?.call();
+    final pcm = (fallbackPcm ?? _selectedAudio?.pcmHash ?? _track?.pcmHash)
+        ?.trim();
     widget.onAudioFamilyPcmChanged?.call(
       pcm != null && pcm.isNotEmpty ? pcm : null,
     );
+    final affectedPcms = snapshottedPcms != null
+        ? <String>{
+            ...snapshottedPcms,
+            for (final h in extraPcmHashes)
+              if (h.trim().isNotEmpty) h.trim(),
+          }
+        : _collectCurrentFamilyPcms(extraPcmHashes: extraPcmHashes);
+    widget.onAudioFamilyPcmsChanged?.call(affectedPcms);
   }
 
   Future<void> _handleSetActiveAudio() async {
@@ -2566,7 +2630,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       );
     }
 
-    final showAudioVersions = _audioVersions.isNotEmpty || _switchAudioErrorMessage != null;
+    final showAudioVersions =
+        _audioVersions.isNotEmpty || _switchAudioErrorMessage != null;
     final hasAudioEntity =
         (_track != null && _track!.pcmHash.isNotEmpty) ||
         _currentActivePcmHash.isNotEmpty;
@@ -3696,95 +3761,101 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                         child: Row(
                           children: [
                             Icon(
-                        isMaster ? LucideIcons.disc : LucideIcons.gitFork,
-                        size: 16.0,
-                        color: isInspected ? tokens.primary : tokens.textMuted,
-                      ),
-                      const SizedBox(width: LyraSpacing.sm),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    label,
-                                    style: LyraTypography.small(tokens)
-                                        .copyWith(
-                                          fontWeight: isInspected
-                                              ? FontWeight.bold
-                                              : FontWeight.w500,
-                                          color: tokens.text,
-                                          fontSize: 13.0,
-                                        ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                if (isMaster) ...[
-                                  const SizedBox(width: 4.0),
-                                  LyraBadge.secondary(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 5.0,
-                                      vertical: 1.0,
-                                    ),
-                                    child: Text(
-                                      'Master',
-                                      style: LyraTypography.small(tokens)
-                                          .copyWith(
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: tokens.secondaryForeground,
-                                          ),
-                                    ),
-                                  ),
-                                ],
-                                if (isActive) ...[
-                                  const SizedBox(width: 4.0),
-                                  LyraBadge.outline(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 5.0,
-                                      vertical: 1.0,
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Container(
-                                          width: 5.0,
-                                          height: 5.0,
-                                          decoration: BoxDecoration(
-                                            color: tokens.primary,
-                                            shape: BoxShape.circle,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 3.0),
-                                        Text(
-                                          'Active',
+                              isMaster ? LucideIcons.disc : LucideIcons.gitFork,
+                              size: 16.0,
+                              color: isInspected
+                                  ? tokens.primary
+                                  : tokens.textMuted,
+                            ),
+                            const SizedBox(width: LyraSpacing.sm),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          label,
                                           style: LyraTypography.small(tokens)
                                               .copyWith(
-                                                fontSize: 10.5,
-                                                fontWeight: FontWeight.bold,
-                                                color: tokens.primary,
+                                                fontWeight: isInspected
+                                                    ? FontWeight.bold
+                                                    : FontWeight.w500,
+                                                color: tokens.text,
+                                                fontSize: 13.0,
                                               ),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      if (isMaster) ...[
+                                        const SizedBox(width: 4.0),
+                                        LyraBadge.secondary(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 5.0,
+                                            vertical: 1.0,
+                                          ),
+                                          child: Text(
+                                            'Master',
+                                            style: LyraTypography.small(tokens)
+                                                .copyWith(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: tokens
+                                                      .secondaryForeground,
+                                                ),
+                                          ),
                                         ),
                                       ],
-                                    ),
+                                      if (isActive) ...[
+                                        const SizedBox(width: 4.0),
+                                        LyraBadge.outline(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 5.0,
+                                            vertical: 1.0,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Container(
+                                                width: 5.0,
+                                                height: 5.0,
+                                                decoration: BoxDecoration(
+                                                  color: tokens.primary,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 3.0),
+                                              Text(
+                                                'Active',
+                                                style:
+                                                    LyraTypography.small(
+                                                      tokens,
+                                                    ).copyWith(
+                                                      fontSize: 10.5,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      color: tokens.primary,
+                                                    ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  Text(
+                                    '${_formatChannels(v.channels)} • ${v.shortPcmHash}${v.assets.isEmpty ? ' • No file' : ''}',
+                                    style: LyraTypography.mono(
+                                      tokens,
+                                      fontSize: 11.5,
+                                    ).copyWith(color: tokens.textMuted),
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ],
-                              ],
+                              ),
                             ),
-                            Text(
-                              '${_formatChannels(v.channels)} • ${v.shortPcmHash}${v.assets.isEmpty ? ' • No file' : ''}',
-                              style: LyraTypography.mono(
-                                tokens,
-                                fontSize: 11.5,
-                              ).copyWith(color: tokens.textMuted),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
                           ],
                         ),
                       ),
@@ -3828,7 +3899,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             ),
           );
         }),
-        if ((isInspectingActive || _track == null) && _switchAudioErrorMessage != null) ...[
+        if ((isInspectingActive || _track == null) &&
+            _switchAudioErrorMessage != null) ...[
           const SizedBox(height: LyraSpacing.xs),
           Container(
             key: const Key('inspector_family_error_banner'),
@@ -3845,10 +3917,9 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             ),
             child: Text(
               _switchAudioErrorMessage!,
-              style: LyraTypography.small(tokens).copyWith(
-                color: tokens.destructive,
-                fontSize: 11.0,
-              ),
+              style: LyraTypography.small(
+                tokens,
+              ).copyWith(color: tokens.destructive, fontSize: 11.0),
             ),
           ),
         ],
@@ -4168,9 +4239,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
   Widget _buildCasAssetSection(LyraThemeTokens tokens) {
     final audioAssets = _selectedAudio?.assets ?? const <Asset>[];
     final asset =
-        _resolvedAsset ??
-        widget.asset ??
-        selectPreferredAsset(audioAssets);
+        _resolvedAsset ?? widget.asset ?? selectPreferredAsset(audioAssets);
     final fileHash = asset?.fileHash ?? '';
     final hasAsset = asset != null;
 
@@ -4241,7 +4310,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         _buildSectionHeader(
           icon: LucideIcons.shieldCheck,
           title: 'Source Information',
-          trailing: hasWritableAsset && !hasExistingSource && !_isAddingSourceData
+          trailing:
+              hasWritableAsset && !hasExistingSource && !_isAddingSourceData
               ? LyraButton.ghost(
                   key: const Key('inspector_add_source_button'),
                   size: LyraButtonSize.sm,
@@ -4336,16 +4406,17 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             initialOriginalPath: sourceData?.originalPath ?? '',
             initialNote: note,
             isAmending: hasExistingSource,
-            onSubmit: ({
-              required String sourceType,
-              required String originalPath,
-              required String note,
-            }) => _handleCreateSourceData(
-              fileHash: asset.fileHash,
-              sourceType: sourceType,
-              originalPath: originalPath,
-              note: note,
-            ),
+            onSubmit:
+                ({
+                  required String sourceType,
+                  required String originalPath,
+                  required String note,
+                }) => _handleCreateSourceData(
+                  fileHash: asset.fileHash,
+                  sourceType: sourceType,
+                  originalPath: originalPath,
+                  note: note,
+                ),
             onCancel: () => setState(() => _isAddingSourceData = false),
           ),
       ],
@@ -6081,10 +6152,7 @@ class _VersionMenuTrigger extends StatefulWidget {
   final LyraThemeTokens tokens;
   final bool enabled;
 
-  const _VersionMenuTrigger({
-    required this.tokens,
-    required this.enabled,
-  });
+  const _VersionMenuTrigger({required this.tokens, required this.enabled});
 
   @override
   State<_VersionMenuTrigger> createState() => _VersionMenuTriggerState();

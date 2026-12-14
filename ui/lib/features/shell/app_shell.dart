@@ -193,7 +193,10 @@ class AppShellState extends State<AppShell> {
   int _workReloadRevision = 0;
   int _workNavigationSeq = 0;
   int _audioVersionRevision = 0;
-  int _audioVersionCountSeq = 0;
+  final Set<String> _pendingAudioVersionRefreshPcms = <String>{};
+  final Set<String> _explicitAudioVersionRefreshPcms = <String>{};
+  final Set<String> _evictedAudioVersionRefreshPcms = <String>{};
+  bool _isDrainingAudioVersionRefreshes = false;
   int _lyricsReloadRevision = 0;
   String? _selectedTagDetailId;
   String? _selectedTagId;
@@ -742,6 +745,7 @@ class AppShellState extends State<AppShell> {
       final primaryAlbumIdByTrackId = <String, String>{};
       final artistTracksById = <String, List<Track>>{};
       final versionCounts = <String, int>{};
+      final familyMembersByPcm = <String, Set<String>>{};
       final Map<String, Set<String>> nextTaggedTrackIds;
       bool hydratedTagLinksSuccessfully = false;
       final shouldHydrateTagLinks =
@@ -997,15 +1001,12 @@ class AppShellState extends State<AppShell> {
             }
           }),
         );
-        final isActiveCatalogLoad = mounted && callId == _loadCatalogCallId;
         for (final res in versionResults) {
           if (res != null) {
             versionCounts[res.id] = res.count;
             for (final member in res.members) {
               versionCounts[member] = res.count;
-              if (isActiveCatalogLoad) {
-                _audioFamilyMembersByPcm[member] = res.members;
-              }
+              familyMembersByPcm[member] = res.members;
             }
           }
         }
@@ -1183,6 +1184,13 @@ class AppShellState extends State<AppShell> {
         _audioVersionCounts = mergeVersionCounts
             ? {..._audioVersionCounts, ...versionCounts}
             : versionCounts;
+        if (!mergeVersionCounts) {
+          _audioFamilyMembersByPcm
+            ..clear()
+            ..addAll(familyMembersByPcm);
+        } else {
+          _audioFamilyMembersByPcm.addAll(familyMembersByPcm);
+        }
         _taggedTrackIdsByTag
           ..clear()
           ..addAll(nextTaggedTrackIds);
@@ -2907,10 +2915,14 @@ class AppShellState extends State<AppShell> {
 
     final previousPcm = previousTrack?.pcmHash.trim() ?? '';
     final nextPcm = updatedTrack.pcmHash.trim();
+    final knownNextPcmVersionCount =
+        nextPcm.isNotEmpty && previousPcm != nextPcm
+        ? _audioVersionCounts[nextPcm]
+        : null;
     final inheritedVersionCount =
         nextPcm.isNotEmpty &&
             previousPcm != nextPcm &&
-            !_audioVersionCounts.containsKey(nextPcm)
+            knownNextPcmVersionCount == null
         ? (_audioVersionCounts[updatedTrack.id] ??
               _audioVersionCounts[previousPcm])
         : null;
@@ -2925,7 +2937,12 @@ class AppShellState extends State<AppShell> {
               updatedWorkId == selectedWorkId)) {
         _workReloadRevision++;
       }
-      if (inheritedVersionCount != null) {
+      if (knownNextPcmVersionCount != null) {
+        _audioVersionCounts = {
+          ..._audioVersionCounts,
+          updatedTrack.id: knownNextPcmVersionCount,
+        };
+      } else if (inheritedVersionCount != null) {
         _audioVersionCounts = {
           ..._audioVersionCounts,
           nextPcm: inheritedVersionCount,
@@ -3773,78 +3790,100 @@ class AppShellState extends State<AppShell> {
   Future<void> _handleAudioFamilyChanged(
     Track? affectedTrack, {
     String? pcmHash,
+    Iterable<String> pcmHashes = const [],
   }) async {
     if (!mounted) return;
     setState(() => _audioVersionRevision++);
-    final targets = <Track>[
+    final targetPcms = <String>[
       if (affectedTrack != null && affectedTrack.pcmHash.trim().isNotEmpty)
-        affectedTrack,
+        affectedTrack.pcmHash.trim(),
       if (_currentTrack != null &&
           _currentTrack!.pcmHash.trim().isNotEmpty &&
           _currentTrack!.pcmHash != affectedTrack?.pcmHash)
-        _currentTrack!,
+        _currentTrack!.pcmHash.trim(),
     ];
     final extraPcm = pcmHash?.trim() ?? '';
-    final pendingPcms = <String>[
-      for (final t in targets) t.pcmHash.trim(),
+    final explicitPcms = <String>{
       if (extraPcm.isNotEmpty) extraPcm,
-    ];
-    if (pendingPcms.isEmpty) return;
-    final seq = ++_audioVersionCountSeq;
-    final updated = Map<String, int>.from(_audioVersionCounts);
-    var changed = false;
-    final visitedPcms = <String>{};
-    final evictedPcms = <String>{};
-    final allKnownTracks = <Track>[..._tracks, ..._catalogTracks, ...targets];
-    while (pendingPcms.isNotEmpty) {
-      final pcm = pendingPcms.removeAt(0);
-      if (pcm.isEmpty || !visitedPcms.add(pcm)) continue;
-      try {
-        final versions = await widget.musicService.getAudioVersions(pcm);
-        if (!mounted || seq != _audioVersionCountSeq) return;
-        final familyPcms = <String>{
-          pcm,
-          for (final v in versions)
-            if (v.pcmHash.trim().isNotEmpty) v.pcmHash.trim(),
-        };
-        final evicted = <String>{};
-        for (final member in familyPcms) {
-          final prior = _audioFamilyMembersByPcm[member];
-          if (prior != null) {
-            for (final oldMember in prior) {
-              if (!familyPcms.contains(oldMember) &&
-                  !visitedPcms.contains(oldMember)) {
-                evicted.add(oldMember);
+      for (final h in pcmHashes)
+        if (h.trim().isNotEmpty) h.trim(),
+    };
+    _pendingAudioVersionRefreshPcms.addAll(targetPcms);
+    _pendingAudioVersionRefreshPcms.addAll(explicitPcms);
+    _explicitAudioVersionRefreshPcms.addAll(explicitPcms);
+    if (_pendingAudioVersionRefreshPcms.isEmpty ||
+        _isDrainingAudioVersionRefreshes) {
+      return;
+    }
+    _isDrainingAudioVersionRefreshes = true;
+    try {
+      while (_pendingAudioVersionRefreshPcms.isNotEmpty) {
+        final pcm = _pendingAudioVersionRefreshPcms.first;
+        _pendingAudioVersionRefreshPcms.remove(pcm);
+        final isExplicit = _explicitAudioVersionRefreshPcms.remove(pcm);
+        final isEvicted = _evictedAudioVersionRefreshPcms.remove(pcm);
+        if (pcm.isEmpty) continue;
+        try {
+          final versions = await widget.musicService.getAudioVersions(pcm);
+          if (!mounted) return;
+          final familyPcms = <String>{
+            pcm,
+            for (final v in versions)
+              if (v.pcmHash.trim().isNotEmpty) v.pcmHash.trim(),
+          };
+          final evicted = <String>{};
+          for (final member in familyPcms) {
+            final prior = _audioFamilyMembersByPcm[member];
+            if (prior != null) {
+              for (final oldMember in prior) {
+                if (!familyPcms.contains(oldMember)) {
+                  evicted.add(oldMember);
+                }
               }
             }
           }
-          _audioFamilyMembersByPcm[member] = familyPcms;
-        }
-        evictedPcms.addAll(evicted);
-        pendingPcms.addAll(evicted);
-        visitedPcms.addAll(familyPcms);
-        final count = versions.length;
-        for (final member in familyPcms) {
-          updated[member] = count;
-        }
-        for (final track in allKnownTracks) {
-          if (familyPcms.contains(track.pcmHash.trim())) {
-            updated[track.id] = count;
+          if (evicted.isNotEmpty) {
+            _evictedAudioVersionRefreshPcms.addAll(evicted);
+            _pendingAudioVersionRefreshPcms.addAll(evicted);
           }
+          final count = versions.length;
+          setState(() {
+            for (final member in familyPcms) {
+              _audioFamilyMembersByPcm[member] = familyPcms;
+            }
+            final next = Map<String, int>.from(_audioVersionCounts);
+            for (final member in familyPcms) {
+              next[member] = count;
+            }
+            final allKnownTracks = <Track>[
+              ..._tracks,
+              ..._catalogTracks,
+              ?_currentTrack,
+              ?_inspectedTrack,
+            ];
+            for (final track in allKnownTracks) {
+              if (familyPcms.contains(track.pcmHash.trim())) {
+                next[track.id] = count;
+              }
+            }
+            _audioVersionCounts = next;
+          });
+        } on LyraBridgeException catch (e) {
+          if (!mounted) return;
+          if (e.code == 404 && (isEvicted || isExplicit)) {
+            setState(() {
+              final next = Map<String, int>.from(_audioVersionCounts)
+                ..remove(pcm);
+              _audioFamilyMembersByPcm.remove(pcm);
+              _audioVersionCounts = next;
+            });
+          }
+        } catch (_) {
+          // Leave previous count intact if query fails.
         }
-        changed = true;
-      } on LyraBridgeException catch (e) {
-        if (e.code == 404 && evictedPcms.contains(pcm)) {
-          updated.remove(pcm);
-          _audioFamilyMembersByPcm.remove(pcm);
-          changed = true;
-        }
-      } catch (_) {
-        // Leave previous count intact if query fails.
       }
-    }
-    if (mounted && seq == _audioVersionCountSeq && changed) {
-      setState(() => _audioVersionCounts = updated);
+    } finally {
+      _isDrainingAudioVersionRefreshes = false;
     }
   }
 
@@ -4976,11 +5015,8 @@ class AppShellState extends State<AppShell> {
                 onGoToArtist: _navigateToArtist,
                 onPlayAll: () => _playCollectionAll(albumTracks),
                 onShuffleAll: () => _shuffleCollectionAll(albumTracks),
-                onTrackSelected: (track) => _playCollectionTrack(
-                  track,
-                  albumTracks,
-                  albumId: album.id,
-                ),
+                onTrackSelected: (track) =>
+                    _playCollectionTrack(track, albumTracks, albumId: album.id),
                 onPlayNext: (track) => _playbackController.playNext(track),
                 onAddToQueue: (track) => _playbackController.addToQueue(track),
                 onReorderTracks: canReorderAlbum
@@ -5976,7 +6012,8 @@ class AppShellState extends State<AppShell> {
                                                                                 selectedAudio,
                                                                               ) => _handleActiveAudioSelected(
                                                                                 _inspectedTrack ??
-                                                                                    (_inspectedAsset != null
+                                                                                    (_inspectedAsset !=
+                                                                                            null
                                                                                         ? null
                                                                                         : _currentTrack),
                                                                                 selectedAudio,
@@ -5987,20 +6024,22 @@ class AppShellState extends State<AppShell> {
                                                                                 albumId,
                                                                               ) => _handleTrackUpdated(
                                                                                 track,
-                                                                                albumId:
-                                                                                    albumId,
+                                                                                albumId: albumId,
                                                                               ),
                                                                           onOpenWork:
                                                                               _navigateToWorkById,
                                                                           onTagsChanged:
                                                                               _handleTagsChanged,
-                                                                          onAudioFamilyPcmChanged: (pcmHash) =>
-                                                                              _handleAudioFamilyChanged(
+                                                                          onAudioFamilyPcmsChanged:
+                                                                              (
+                                                                                pcmHashes,
+                                                                              ) => _handleAudioFamilyChanged(
                                                                                 _inspectedTrack ??
-                                                                                    (_inspectedAsset != null
+                                                                                    (_inspectedAsset !=
+                                                                                            null
                                                                                         ? null
                                                                                         : _currentTrack),
-                                                                                pcmHash: pcmHash,
+                                                                                pcmHashes: pcmHashes,
                                                                               ),
                                                                           onAssetDeleted:
                                                                               _handleAssetDeleted,
@@ -6039,10 +6078,12 @@ class AppShellState extends State<AppShell> {
                                                                           onManageTexts: () {
                                                                             final targetTrack =
                                                                                 _inspectedTrack ??
-                                                                                (_inspectedAsset != null
+                                                                                (_inspectedAsset !=
+                                                                                        null
                                                                                     ? null
                                                                                     : _currentTrack);
-                                                                            if (targetTrack != null &&
+                                                                            if (targetTrack !=
+                                                                                    null &&
                                                                                 targetTrack.id.isNotEmpty) {
                                                                               _showManageTextsDialog(
                                                                                 entityId: targetTrack.id,
@@ -6203,14 +6244,24 @@ class AppShellState extends State<AppShell> {
                                                               }
                                                             },
                                                             onManageTexts: () {
-                                                              final activeTrack = _currentTrack;
-                                                              if (activeTrack != null &&
-                                                                  activeTrack.id.isNotEmpty) {
+                                                              final activeTrack =
+                                                                  _currentTrack;
+                                                              if (activeTrack !=
+                                                                      null &&
+                                                                  activeTrack
+                                                                      .id
+                                                                      .isNotEmpty) {
                                                                 _showManageTextsDialog(
-                                                                  entityId: activeTrack.id,
-                                                                  entityType: 'track',
-                                                                  entityName: activeTrack.displayTitle,
-                                                                  initialRole: 'lyrics',
+                                                                  entityId:
+                                                                      activeTrack
+                                                                          .id,
+                                                                  entityType:
+                                                                      'track',
+                                                                  entityName:
+                                                                      activeTrack
+                                                                          .displayTitle,
+                                                                  initialRole:
+                                                                      'lyrics',
                                                                 );
                                                               }
                                                             },
@@ -6227,9 +6278,16 @@ class AppShellState extends State<AppShell> {
                                                                 _navigateToArtist,
                                                             onOpenWork:
                                                                 _navigateToWorkById,
-                                                            lyricsRevision: _lyricsReloadRevision,
-                                                            onAudioFamilyChanged: () =>
-                                                                _handleAudioFamilyChanged(_currentTrack),
+                                                            lyricsRevision:
+                                                                _lyricsReloadRevision,
+                                                            onAudioFamilyPcmsChanged:
+                                                                (
+                                                                  pcmHashes,
+                                                                ) => _handleAudioFamilyChanged(
+                                                                  _currentTrack,
+                                                                  pcmHashes:
+                                                                      pcmHashes,
+                                                                ),
                                                             onAssetDeleted:
                                                                 _handleAssetDeleted,
                                                             onDeleteTrack: () {
@@ -6268,7 +6326,8 @@ class AppShellState extends State<AppShell> {
                                                                             null
                                                                         ? 'Playing from Artist'
                                                                         : 'Playing from Library',
-                                                                  AppTab.works =>
+                                                                  AppTab
+                                                                      .works =>
                                                                     _selectedWorkId !=
                                                                             null
                                                                         ? 'Playing from Work'

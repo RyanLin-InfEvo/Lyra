@@ -53,6 +53,7 @@ class NowPlayingView extends StatefulWidget {
   final VoidCallback? onManageArtwork;
   final VoidCallback? onManageTexts;
   final VoidCallback? onAudioFamilyChanged;
+  final ValueChanged<Set<String>>? onAudioFamilyPcmsChanged;
   final ValueChanged<String>? onAssetDeleted;
   final VoidCallback? onDeleteTrack;
   final void Function(Track track)? onManageTrackTags;
@@ -87,6 +88,7 @@ class NowPlayingView extends StatefulWidget {
     this.onManageArtwork,
     this.onManageTexts,
     this.onAudioFamilyChanged,
+    this.onAudioFamilyPcmsChanged,
     this.onAssetDeleted,
     this.onDeleteTrack,
     this.onManageTrackTags,
@@ -263,13 +265,9 @@ class _NowPlayingViewState extends State<NowPlayingView> {
     }
 
     final chosen =
+        variants.where((r) => r.textHash == _selectedLyricHash).firstOrNull ??
         variants
-            .where((r) => r.textHash == _selectedLyricHash)
-            .firstOrNull ??
-        variants
-            .where(
-              (r) => r.role == 'lyrics' && r.format.toLowerCase() == 'lrc',
-            )
+            .where((r) => r.role == 'lyrics' && r.format.toLowerCase() == 'lrc')
             .firstOrNull ??
         variants.where((r) => r.role == 'lyrics').firstOrNull ??
         variants.first;
@@ -770,7 +768,9 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                     child: LyricsTab(
                       lyrics: effectiveLyrics,
                       playbackController: widget.playbackController,
-                      variants: widget.lyrics == null ? _lyricVariants : const [],
+                      variants: widget.lyrics == null
+                          ? _lyricVariants
+                          : const [],
                       selectedTextHash: _selectedLyricHash,
                       onSelectVariant: _selectLyricVariant,
                       onReloadLyrics: widget.lyrics == null
@@ -793,6 +793,7 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                       onManageArtwork: widget.onManageArtwork,
                       onManageTexts: widget.onManageTexts,
                       onAudioFamilyChanged: widget.onAudioFamilyChanged,
+                      onAudioFamilyPcmsChanged: widget.onAudioFamilyPcmsChanged,
                       onAssetDeleted: widget.onAssetDeleted,
                       onDeleteTrack: widget.onDeleteTrack,
                     ),
