@@ -39,9 +39,11 @@ struct TrackAlbumParams {
     std::string track_id;
     std::string album_id;
     std::optional<int> position = std::nullopt;
+    std::optional<int> disc_number = std::nullopt;
+    bool clear_disc_number = false;
 };
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TrackAlbumParams, track_id, album_id, position)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TrackAlbumParams, track_id, album_id, position, disc_number)
 
 
 namespace ArtistRoleMapper {

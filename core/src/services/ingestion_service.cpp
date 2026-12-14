@@ -1105,6 +1105,7 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
         AssetIngestResult res;
         res.asset = staged.asset;
         res.metadata = staged.audio;
+        res.already_existed = true;
 
         if (staged.cover_art.has_value()) {
             if (auto cover_hash = commit_staged_cover_art(*staged.cover_art, out_created_cas_files);
@@ -1122,6 +1123,7 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
     Asset asset = staged.asset;
     const Audio &audio = staged.audio;
     std::filesystem::path target_path = staged.target_path;
+    bool audio_existed_in_db = false;
 
     try {
         // Acquire BEGIN IMMEDIATE (or nested SAVEPOINT) only for short CAS publication & DB metadata writes.
@@ -1132,7 +1134,7 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
         if (!audio_existed_res.has_value()) {
             return tl::unexpected("Failed to check existing asset: " + audio_existed_res.error());
         }
-        const bool audio_existed_in_db = audio_existed_res.value();
+        audio_existed_in_db = audio_existed_res.value();
 
         // If a concurrent writer already committed this asset, reuse its CAS file (even across extension case differences).
         bool reused_existing_cas = false;
@@ -1225,6 +1227,7 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
     AssetIngestResult res;
     res.asset = asset;
     res.metadata = audio;
+    res.already_existed = audio_existed_in_db;
     res.cover_image_hash = cover_image_hash;
     res.cover_file_hash = cover_file_hash;
     return res;

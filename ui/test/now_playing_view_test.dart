@@ -7,9 +7,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/design_system/contracts/lyra_contracts.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
+import 'package:ui/design_system/widgets/lyra_badge.dart';
+import 'package:ui/design_system/widgets/lyra_toast.dart';
+import 'package:ui/design_system/widgets/lyra_tooltip.dart';
 import 'package:ui/features/inspector/audio_inspector_drawer.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
@@ -108,13 +112,25 @@ Widget _buildVideoCardTest({
   double? aspectRatio,
   String? videoTag,
   Widget? customVideoPlayer,
+  ThemeMode themeMode = ThemeMode.dark,
+  double? maxWidth,
 }) {
-  final themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
+  final isDark = themeMode == ThemeMode.dark;
+  final themeModeNotifier = ValueNotifier<ThemeMode>(themeMode);
   const factory = ShadcnFactory();
-  final tokens = LyraThemeTokens.dark();
+  final tokens = isDark ? LyraThemeTokens.dark() : LyraThemeTokens.light();
   final shadTheme = ShadThemeData(
-    brightness: Brightness.dark,
-    colorScheme: const ShadZincColorScheme.dark(),
+    brightness: isDark ? Brightness.dark : Brightness.light,
+    colorScheme: isDark
+        ? const ShadZincColorScheme.dark()
+        : const ShadZincColorScheme.light(),
+  );
+  final card = VideoSurfaceCard(
+    track: track,
+    playbackController: playbackController,
+    aspectRatio: aspectRatio,
+    videoTag: videoTag,
+    customVideoPlayer: customVideoPlayer,
   );
 
   return ShadApp(
@@ -128,13 +144,53 @@ Widget _buildVideoCardTest({
         themeModeNotifier: themeModeNotifier,
         child: Scaffold(
           body: Center(
-            child: VideoSurfaceCard(
-              track: track,
-              playbackController: playbackController,
-              aspectRatio: aspectRatio,
-              videoTag: videoTag,
-              customVideoPlayer: customVideoPlayer,
-            ),
+            child: maxWidth != null
+                ? SizedBox(width: maxWidth, child: card)
+                : card,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+Widget _buildMediaViewportTest({
+  required Track? track,
+  required PlaybackQueueController playbackController,
+  MediaViewportMode initialMode = MediaViewportMode.song,
+  ValueChanged<MediaViewportMode>? onModeChanged,
+  Widget? customVideoPlayer,
+  String? videoTag,
+  ThemeMode themeMode = ThemeMode.dark,
+}) {
+  final isDark = themeMode == ThemeMode.dark;
+  final themeModeNotifier = ValueNotifier<ThemeMode>(themeMode);
+  const factory = ShadcnFactory();
+  final tokens = isDark ? LyraThemeTokens.dark() : LyraThemeTokens.light();
+  final shadTheme = ShadThemeData(
+    brightness: isDark ? Brightness.dark : Brightness.light,
+    colorScheme: isDark
+        ? const ShadZincColorScheme.dark()
+        : const ShadZincColorScheme.light(),
+  );
+
+  return ShadApp(
+    title: 'Lyra Test',
+    debugShowCheckedModeBanner: false,
+    home: ShadTheme(
+      data: shadTheme,
+      child: LyraDesignSystemScope(
+        factory: factory,
+        tokens: tokens,
+        themeModeNotifier: themeModeNotifier,
+        child: Scaffold(
+          body: MediaViewport(
+            track: track,
+            playbackController: playbackController,
+            initialMode: initialMode,
+            onModeChanged: onModeChanged,
+            customVideoPlayer: customVideoPlayer,
+            videoTag: videoTag,
           ),
         ),
       ),
@@ -252,7 +308,7 @@ void main() {
   });
 
   group('NowPlayingView - Song vs Video Mode Toggling', () {
-    testWidgets('switches between SongArtworkCard and VideoSurfaceCard', (
+    testWidgets('hides Song/Video toggle when no customVideoPlayer is provided', (
       tester,
     ) async {
       final controller = PlaybackQueueController(autoStartTimer: false);
@@ -264,59 +320,87 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Initially in Song mode
       expect(find.byType(SongArtworkCard), findsOneWidget);
       expect(find.byType(VideoSurfaceCard), findsNothing);
-
-      // Tap 'Video' segmented pill
-      final videoTab = find.text('Video');
-      expect(videoTab, findsOneWidget);
-      await tester.tap(videoTab);
-      await tester.pumpAndSettle();
-
-      // Now in Video mode showing VideoSurfaceCard
-      expect(find.byType(VideoSurfaceCard), findsOneWidget);
-      expect(find.byType(SongArtworkCard), findsNothing);
-      expect(find.text('MV 1080p'), findsOneWidget);
-      expect(find.text('YouTube Music ID: BciS5krYL80'), findsOneWidget);
-
-      // Tap 'Song' segmented pill to switch back
-      final songTab = find.text('Song');
-      expect(songTab, findsOneWidget);
-      await tester.tap(songTab);
-      await tester.pumpAndSettle();
-
-      expect(find.byType(SongArtworkCard), findsOneWidget);
-      expect(find.byType(VideoSurfaceCard), findsNothing);
+      expect(find.text('Video'), findsNothing);
+      expect(find.text('Video (Preview)'), findsNothing);
+      expect(find.text('MV 1080p'), findsNothing);
     });
 
-    testWidgets('displays preview badge when current track has no ytmId', (
-      tester,
-    ) async {
-      final controller = PlaybackQueueController(autoStartTimer: false);
-      addTearDown(controller.dispose);
-      controller.play(track2, contextQueue: [track2]);
+    testWidgets(
+      'switches between SongArtworkCard and VideoSurfaceCard when player is supplied',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1, contextQueue: [track1, track2]);
 
-      await tester.pumpWidget(
-        _buildNowPlayingTest(playbackController: controller),
-      );
-      await tester.pumpAndSettle();
+        await tester.pumpWidget(
+          _buildNowPlayingTest(
+            playbackController: controller,
+            customVideoPlayer: const SizedBox(
+              key: Key('fake_video_player'),
+              width: 320,
+              height: 180,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
 
-      // Video option shows Video (Preview)
-      final videoPreviewTab = find.text('Video (Preview)');
-      expect(videoPreviewTab, findsOneWidget);
-      await tester.tap(videoPreviewTab);
-      await tester.pumpAndSettle();
+        expect(find.byType(SongArtworkCard), findsOneWidget);
+        expect(find.byType(VideoSurfaceCard), findsNothing);
 
-      expect(find.byType(VideoSurfaceCard), findsOneWidget);
-      expect(find.text('Preview'), findsOneWidget);
-      expect(
-        find.text(
-          'No music video linked to this track. Showing preview theater surface.',
-        ),
-        findsOneWidget,
-      );
-    });
+        final videoTab = find.text('Video');
+        expect(videoTab, findsOneWidget);
+        await tester.tap(videoTab);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(VideoSurfaceCard), findsOneWidget);
+        expect(find.byKey(const Key('fake_video_player')), findsOneWidget);
+        expect(find.byType(SongArtworkCard), findsNothing);
+        expect(find.text('MV 1080p'), findsNothing);
+        expect(find.textContaining('unavailable'), findsNothing);
+
+        final songTab = find.text('Song');
+        expect(songTab, findsOneWidget);
+        await tester.tap(songTab);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SongArtworkCard), findsOneWidget);
+        expect(find.byType(VideoSurfaceCard), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'VideoSurfaceCard shows resolution-free honest fallback without player',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1, contextQueue: [track1, track2]);
+
+        await tester.pumpWidget(
+          _buildVideoCardTest(track: track1, playbackController: controller),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('MV 1080p'), findsNothing);
+        expect(find.text('YouTube Music'), findsOneWidget);
+        expect(
+          find.text('Video playback unavailable. YouTube Music ID: BciS5krYL80'),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(
+          _buildVideoCardTest(track: track2, playbackController: controller),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Video unavailable'), findsOneWidget);
+        expect(
+          find.text('No video player is configured for this track.'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 
   group('NowPlayingView - UpNextTab & Queue Interactions', () {
@@ -1464,33 +1548,38 @@ void main() {
   });
 
   group('VideoSurfaceCard - Dynamic Aspect Ratios & Theater Viewport', () {
-    testWidgets('adapts to 4:3 classic MV ratio and displays MV 4:3 tag', (
-      tester,
-    ) async {
-      final controller = PlaybackQueueController(autoStartTimer: false);
-      addTearDown(controller.dispose);
-      controller.play(track1);
+    testWidgets(
+      'adapts to 4:3 classic ratio without emitting synthetic MV ratio tag',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1);
 
-      await tester.pumpWidget(
-        _buildVideoCardTest(
-          track: track1,
-          playbackController: controller,
-          aspectRatio: 4 / 3,
-        ),
-      );
-      await tester.pumpAndSettle();
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: track1,
+            playbackController: controller,
+            aspectRatio: 4 / 3,
+          ),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.byType(VideoSurfaceCard), findsOneWidget);
-      expect(find.text('MV 4:3'), findsOneWidget);
+        expect(find.byType(VideoSurfaceCard), findsOneWidget);
+        expect(find.text('MV 4:3'), findsNothing);
+        expect(find.text('YouTube Music'), findsOneWidget);
 
-      final aspectRatioFinder = find.byType(AspectRatio);
-      expect(aspectRatioFinder, findsOneWidget);
-      final AspectRatio aspectRatioWidget = tester.widget(aspectRatioFinder);
-      expect(aspectRatioWidget.aspectRatio, closeTo(4 / 3, 0.001));
-    });
+        final aspectRatioFinder = find.descendant(
+          of: find.byType(VideoSurfaceCard),
+          matching: find.byType(AspectRatio),
+        );
+        expect(aspectRatioFinder, findsOneWidget);
+        final AspectRatio aspectRatioWidget = tester.widget(aspectRatioFinder);
+        expect(aspectRatioWidget.aspectRatio, closeTo(4 / 3, 0.001));
+      },
+    );
 
     testWidgets(
-      'adapts to 21:9 cinemascope MV ratio and displays MV 21:9 tag',
+      'adapts to 21:9 cinemascope ratio without emitting synthetic MV ratio tag',
       (tester) async {
         final controller = PlaybackQueueController(autoStartTimer: false);
         addTearDown(controller.dispose);
@@ -1506,57 +1595,63 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(VideoSurfaceCard), findsOneWidget);
-        expect(find.text('MV 21:9'), findsOneWidget);
+        expect(find.text('MV 21:9'), findsNothing);
+        expect(find.text('YouTube Music'), findsOneWidget);
 
-        final aspectRatioFinder = find.byType(AspectRatio);
+        final aspectRatioFinder = find.descendant(
+          of: find.byType(VideoSurfaceCard),
+          matching: find.byType(AspectRatio),
+        );
         expect(aspectRatioFinder, findsOneWidget);
         final AspectRatio aspectRatioWidget = tester.widget(aspectRatioFinder);
         expect(aspectRatioWidget.aspectRatio, closeTo(21 / 9, 0.001));
       },
     );
 
-    testWidgets('adapts to 9:16 vertical MV ratio and displays MV 9:16 tag', (
-      tester,
-    ) async {
-      final controller = PlaybackQueueController(autoStartTimer: false);
-      addTearDown(controller.dispose);
-      controller.play(track1);
-
-      await tester.pumpWidget(
-        _buildVideoCardTest(
-          track: track1,
-          playbackController: controller,
-          aspectRatio: 9 / 16,
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(VideoSurfaceCard), findsOneWidget);
-      expect(find.text('MV 9:16'), findsOneWidget);
-
-      final aspectRatioFinder = find.byType(AspectRatio);
-      expect(aspectRatioFinder, findsOneWidget);
-      final AspectRatio aspectRatioWidget = tester.widget(aspectRatioFinder);
-      expect(aspectRatioWidget.aspectRatio, closeTo(9 / 16, 0.001));
-
-      // Check rendered constraints do not exceed maxHeight 460
-      final Size cardSize = tester.getSize(aspectRatioFinder);
-      expect(cardSize.height, lessThanOrEqualTo(460.0));
-      expect(cardSize.width, closeTo(cardSize.height * (9 / 16), 0.5));
-    });
-
     testWidgets(
-      'renders customVideoPlayer fitted inside letterboxed canvas with BoxFit.contain',
+      'adapts to 9:16 vertical ratio without emitting synthetic MV ratio tag',
       (tester) async {
         final controller = PlaybackQueueController(autoStartTimer: false);
         addTearDown(controller.dispose);
         controller.play(track1);
 
-        const customPlayer = SizedBox(
-          key: ValueKey('custom_player_surface'),
-          width: 640,
-          height: 480,
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: track1,
+            playbackController: controller,
+            aspectRatio: 9 / 16,
+          ),
         );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(VideoSurfaceCard), findsOneWidget);
+        expect(find.text('MV 9:16'), findsNothing);
+        expect(find.text('YouTube Music'), findsOneWidget);
+
+        final aspectRatioFinder = find.descendant(
+          of: find.byType(VideoSurfaceCard),
+          matching: find.byType(AspectRatio),
+        );
+        expect(aspectRatioFinder, findsOneWidget);
+        final AspectRatio aspectRatioWidget = tester.widget(aspectRatioFinder);
+        expect(aspectRatioWidget.aspectRatio, closeTo(9 / 16, 0.001));
+
+        // Check rendered constraints do not exceed maxHeight 460
+        final Size cardSize = tester.getSize(aspectRatioFinder);
+        expect(cardSize.height, lessThanOrEqualTo(460.0));
+        expect(cardSize.width, closeTo(cardSize.height * (9 / 16), 0.5));
+      },
+    );
+
+    testWidgets(
+      'expands customVideoPlayer inside bounded theater surface without FittedBox',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1);
+
+        const playerKey = ValueKey('custom_player_surface');
+        const customPlayer = SizedBox(key: playerKey, width: 640, height: 480);
 
         await tester.pumpWidget(
           _buildVideoCardTest(
@@ -1567,17 +1662,457 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        final playerFinder = find.byKey(playerKey);
+        expect(playerFinder, findsOneWidget);
         expect(
-          find.byKey(const ValueKey('custom_player_surface')),
+          find.ancestor(of: playerFinder, matching: find.byType(FittedBox)),
+          findsNothing,
+        );
+        final expandBox = tester.widget<SizedBox>(
+          find.ancestor(of: playerFinder, matching: find.byType(SizedBox)).first,
+        );
+        expect(expandBox.width, equals(double.infinity));
+        expect(expandBox.height, equals(double.infinity));
+
+        final aspectSize = tester.getSize(
+          find.descendant(
+            of: find.byType(VideoSurfaceCard),
+            matching: find.byType(AspectRatio),
+          ),
+        );
+        final playerSize = tester.getSize(playerFinder);
+        expect(playerSize.width, closeTo(aspectSize.width - 2.0, 0.5));
+        expect(playerSize.height, closeTo(aspectSize.height - 2.0, 0.5));
+      },
+    );
+
+    testWidgets(
+      'hides unavailable banner when customVideoPlayer is supplied and shows metadata row only for non-empty trimmed values',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        const blankYtmTrack = Track(
+          id: 'trk-blank-ytm',
+          title: 'Studio Session',
+          artistName: 'Trio',
+          ytmId: '   ',
+        );
+        const paddedYtmTrack = Track(
+          id: 'trk-padded-ytm',
+          title: 'Live Session',
+          artistName: 'Quartet',
+          ytmId: '  BciS5krYL80  ',
+        );
+        const player = SizedBox(
+          key: ValueKey('active_player'),
+          width: 320,
+          height: 180,
+        );
+
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: blankYtmTrack,
+            playbackController: controller,
+            customVideoPlayer: player,
+            videoTag: '   ',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('active_player')), findsOneWidget);
+        expect(find.textContaining('unavailable'), findsNothing);
+        expect(find.textContaining('No video player'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(VideoSurfaceCard),
+            matching: find.byType(LyraBadge),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(VideoSurfaceCard),
+            matching: find.byType(Wrap),
+          ),
+          findsNothing,
+        );
+
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: paddedYtmTrack,
+            playbackController: controller,
+            customVideoPlayer: player,
+            videoTag: '  4K HDR  ',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('unavailable'), findsNothing);
+        expect(find.textContaining('No video player'), findsNothing);
+        final badgeFinder = find.descendant(
+          of: find.byType(VideoSurfaceCard),
+          matching: find.byType(LyraBadge),
+        );
+        expect(badgeFinder, findsOneWidget);
+        expect(
+          tester.widget<LyraBadge>(badgeFinder).variant,
+          equals(LyraBadgeVariant.secondary),
+        );
+        expect(find.text('4K HDR'), findsOneWidget);
+        expect(find.text('YouTube Music: BciS5krYL80'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'fallback without customVideoPlayer never emits synthetic ratio tags and trims metadata',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        const paddedYtmTrack = Track(
+          id: 'trk-fallback-ytm',
+          title: 'Concert Film',
+          artistName: 'Ensemble',
+          ytmId: '  BciS5krYL80  ',
+        );
+        const blankYtmTrack = Track(
+          id: 'trk-fallback-local',
+          title: 'Local Audio',
+          artistName: 'Soloist',
+          ytmId: '   ',
+        );
+
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: paddedYtmTrack,
+            playbackController: controller,
+            aspectRatio: 16 / 9,
+            videoTag: '  Director Cut  ',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Director Cut'), findsOneWidget);
+        expect(find.text('MV 16:9'), findsNothing);
+        expect(find.text('Preview 16:9'), findsNothing);
+
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: paddedYtmTrack,
+            playbackController: controller,
+            aspectRatio: 1.85,
+            videoTag: '   ',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('YouTube Music'), findsOneWidget);
+        expect(find.text('MV 1.85:1'), findsNothing);
+        expect(
+          find.text('Video playback unavailable. YouTube Music ID: BciS5krYL80'),
           findsOneWidget,
         );
-        final fittedBoxFinder = find.ancestor(
-          of: find.byKey(const ValueKey('custom_player_surface')),
-          matching: find.byType(FittedBox),
+
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: blankYtmTrack,
+            playbackController: controller,
+            aspectRatio: 4 / 3,
+          ),
         );
-        expect(fittedBoxFinder, findsOneWidget);
-        final FittedBox fittedBox = tester.widget(fittedBoxFinder);
-        expect(fittedBox.fit, equals(BoxFit.contain));
+        await tester.pumpAndSettle();
+        expect(find.text('Video unavailable'), findsOneWidget);
+        expect(find.text('Preview 4:3'), findsNothing);
+        expect(find.text('MV 4:3'), findsNothing);
+        expect(
+          find.text('No video player is configured for this track.'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'falls back to 16:9 without layout error for invalid aspectRatio values',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1);
+
+        for (final invalidRatio in [
+          0.0,
+          -1.0,
+          double.nan,
+          double.infinity,
+          double.negativeInfinity,
+        ]) {
+          await tester.pumpWidget(
+            _buildVideoCardTest(
+              track: track1,
+              playbackController: controller,
+              aspectRatio: invalidRatio,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(tester.takeException(), isNull);
+          final aspectRatioWidget = tester.widget<AspectRatio>(
+            find.descendant(
+              of: find.byType(VideoSurfaceCard),
+              matching: find.byType(AspectRatio),
+            ),
+          );
+          expect(aspectRatioWidget.aspectRatio, closeTo(16 / 9, 0.001));
+        }
+      },
+    );
+
+    testWidgets(
+      'MediaViewport invokes onModeChanged(song) once after frame when revoking video mode',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1, contextQueue: [track1, track2, track3]);
+        final reportedModes = <MediaViewportMode>[];
+        const player = SizedBox(
+          key: ValueKey('viewport_player'),
+          width: 320,
+          height: 180,
+        );
+
+        await tester.pumpWidget(
+          _buildMediaViewportTest(
+            track: track1,
+            playbackController: controller,
+            initialMode: MediaViewportMode.video,
+            customVideoPlayer: player,
+            onModeChanged: reportedModes.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(VideoSurfaceCard), findsOneWidget);
+        expect(reportedModes, isEmpty);
+
+        await tester.pumpWidget(
+          _buildMediaViewportTest(
+            track: track2,
+            playbackController: controller,
+            initialMode: MediaViewportMode.video,
+            customVideoPlayer: null,
+            onModeChanged: reportedModes.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SongArtworkCard), findsOneWidget);
+        expect(find.byType(VideoSurfaceCard), findsNothing);
+        expect(reportedModes, equals([MediaViewportMode.song]));
+
+        // Subsequent update with video still unavailable does not emit duplicates.
+        await tester.pumpWidget(
+          _buildMediaViewportTest(
+            track: track3,
+            playbackController: controller,
+            initialMode: MediaViewportMode.video,
+            customVideoPlayer: null,
+            onModeChanged: reportedModes.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(reportedModes, equals([MediaViewportMode.song]));
+      },
+    );
+
+    testWidgets(
+      'fallback Play button pins high-contrast dark-on-light styling, semantics, tooltip, and disables when track is null',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1);
+        controller.pause();
+
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: track1,
+            playbackController: controller,
+            themeMode: ThemeMode.light,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final playIconFinder = find.descendant(
+          of: find.byType(VideoSurfaceCard),
+          matching: find.byIcon(LucideIcons.play),
+        );
+        expect(playIconFinder, findsOneWidget);
+        expect(
+          tester.widget<Icon>(playIconFinder).color,
+          equals(LyraColors.charcoal950),
+        );
+
+        final buttonContainer = tester.widget<Container>(
+          find
+              .ancestor(of: playIconFinder, matching: find.byType(Container))
+              .first,
+        );
+        final decoration = buttonContainer.decoration! as BoxDecoration;
+        expect(decoration.color, equals(LyraColors.softWhite));
+
+        final tooltipFinder = find.descendant(
+          of: find.byType(VideoSurfaceCard),
+          matching: find.byType(LyraTooltip),
+        );
+        expect(tooltipFinder, findsOneWidget);
+        expect(
+          tester.widget<LyraTooltip>(tooltipFinder).message,
+          equals('Play'),
+        );
+
+        final semanticsFinder = find.descendant(
+          of: find.byType(VideoSurfaceCard),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Semantics && widget.properties.button == true,
+          ),
+        );
+        expect(semanticsFinder, findsOneWidget);
+        final playSemantics = tester.widget<Semantics>(semanticsFinder);
+        expect(playSemantics.properties.label, equals('Play'));
+        expect(playSemantics.properties.enabled, isTrue);
+
+        await tester.tap(playIconFinder);
+        await tester.pump();
+        expect(controller.isPlaying, isTrue);
+        expect(
+          find.descendant(
+            of: find.byType(VideoSurfaceCard),
+            matching: find.byIcon(LucideIcons.pause),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester.widget<LyraTooltip>(tooltipFinder).message,
+          equals('Pause'),
+        );
+        expect(
+          tester.widget<Semantics>(semanticsFinder).properties.label,
+          equals('Pause'),
+        );
+
+        controller.pause();
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: null,
+            playbackController: controller,
+            themeMode: ThemeMode.light,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(playIconFinder, findsOneWidget);
+        expect(
+          tester.widget<Semantics>(semanticsFinder).properties.enabled,
+          isFalse,
+        );
+        expect(
+          tester.widget<LyraTooltip>(tooltipFinder).message,
+          equals('No track selected'),
+        );
+        await tester.tap(playIconFinder);
+        await tester.pump();
+        expect(controller.isPlaying, isFalse);
+      },
+    );
+
+    testWidgets(
+      'long videoTag on a narrow fallback surface truncates without overflow',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1);
+
+        const longTag =
+            'Ultra High Definition Remastered Live Concert Extended Edition 2026';
+
+        await tester.pumpWidget(
+          _buildVideoCardTest(
+            track: track1,
+            playbackController: controller,
+            videoTag: longTag,
+            maxWidth: 240.0,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final tagFinder = find.text(longTag);
+        expect(tagFinder, findsOneWidget);
+        expect(
+          tester.widget<Text>(tagFinder).overflow,
+          equals(TextOverflow.ellipsis),
+        );
+        expect(
+          find.ancestor(of: tagFinder, matching: find.byType(Flexible)),
+          findsWidgets,
+        );
+      },
+    );
+
+    testWidgets(
+      'MediaViewport segmented toggle aligns track and active thumb tokens with LyraSegmentedViewToggle',
+      (tester) async {
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        const player = SizedBox(width: 320, height: 180);
+
+        for (final entry in [
+          (
+            mode: ThemeMode.dark,
+            trackColor: LyraColors.charcoal950,
+            thumbColor: LyraColors.charcoal750,
+            thumbBorder: LyraColors.charcoal700,
+          ),
+          (
+            mode: ThemeMode.light,
+            trackColor: LyraColors.zinc100,
+            thumbColor: const Color(0xFFFFFFFF),
+            thumbBorder: LyraColors.zinc200,
+          ),
+        ]) {
+          await tester.pumpWidget(
+            _buildMediaViewportTest(
+              track: track1,
+              playbackController: controller,
+              customVideoPlayer: player,
+              themeMode: entry.mode,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final songSegmentFinder = find
+              .ancestor(
+                of: find.text('Song'),
+                matching: find.byType(AnimatedContainer),
+              )
+              .first;
+          final thumbDecoration =
+              tester.widget<AnimatedContainer>(songSegmentFinder).decoration!
+                  as BoxDecoration;
+          expect(thumbDecoration.color, equals(entry.thumbColor));
+          expect(thumbDecoration.boxShadow, isNull);
+          expect(
+            (thumbDecoration.border! as Border).top.color,
+            equals(entry.thumbBorder),
+          );
+
+          final trackBox = tester.widget<DecoratedBox>(
+            find
+                .ancestor(
+                  of: songSegmentFinder,
+                  matching: find.byType(DecoratedBox),
+                )
+                .first,
+          );
+          final trackDecoration = trackBox.decoration as BoxDecoration;
+          expect(trackDecoration.color, equals(entry.trackColor));
+        }
       },
     );
 
@@ -1610,6 +2145,7 @@ void main() {
           _buildNowPlayingTest(
             playbackController: controller,
             videoAspectRatio: 4 / 3,
+            customVideoPlayer: const SizedBox(width: 320, height: 240),
           ),
         );
         await tester.pumpAndSettle();
@@ -1619,7 +2155,6 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(VideoSurfaceCard), findsOneWidget);
-        expect(find.text('MV 4:3'), findsOneWidget);
 
         final AspectRatio aspectRatioWidget = tester.widget(
           find.byType(AspectRatio),
@@ -2059,6 +2594,145 @@ void main() {
 
         inspectorWidget.onActiveAudioChanged!('new-pcm-hash-123');
         expect(propagatedPcmHash, 'new-pcm-hash-123');
+      },
+    );
+
+    testWidgets(
+      'NowPlayingView preserves lyric variants and shows destructive toast when initial getText fails',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+        bridge.registerMockHandler('text.get_entity_texts', (_) {
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': [
+              {
+                'text_hash': 'hash_broken_lrc',
+                'file_hash': 'file_1',
+                'role': 'lyrics',
+                'format': 'lrc',
+                'language': 'ja',
+              },
+              {
+                'text_hash': 'hash_healthy_txt',
+                'file_hash': 'file_2',
+                'role': 'lyrics_translation',
+                'format': 'txt',
+                'language': 'en',
+              },
+            ],
+          };
+        });
+        bridge.registerMockHandler('text.get', (params) {
+          if (params['text_hash'] == 'hash_broken_lrc') {
+            return {
+              'code': 500,
+              'status': 'error',
+              'error_type': 'InternalError',
+              'message': 'Corrupt blob payload',
+            };
+          }
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'text_hash': 'hash_healthy_txt',
+              'file_hash': 'file_2',
+              'role': 'lyrics_translation',
+              'format': 'txt',
+              'language': 'en',
+              'content': '[Verse 1]\nHealthy fallback line',
+            },
+          };
+        });
+
+        final service = CoreMusicService(bridge: bridge);
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1, contextQueue: [track1]);
+
+        final tabNotifier = ValueNotifier<int>(1);
+        addTearDown(tabNotifier.dispose);
+        final toastController = LyraToastController(autoDismiss: false);
+        addTearDown(toastController.dispose);
+
+        await tester.pumpWidget(
+          LyraToastScope(
+            controller: toastController,
+            child: _buildNowPlayingTest(
+              playbackController: controller,
+              track: track1,
+              musicService: service,
+              selectedTabNotifier: tabNotifier,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('lyrics_variant_selector')), findsOneWidget);
+        expect(
+          find.byKey(const Key('lyrics_variant_chip_hash_broken_lrc')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('lyrics_variant_chip_hash_healthy_txt')),
+          findsOneWidget,
+        );
+        expect(toastController.toasts.length, 1);
+        expect(
+          toastController.toasts.single.variant,
+          LyraToastVariant.destructive,
+        );
+        expect(toastController.toasts.single.message, 'Corrupt blob payload');
+
+        await tester.tap(
+          find.byKey(const Key('lyrics_variant_chip_hash_healthy_txt')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('[Verse 1]'), findsOneWidget);
+        expect(find.text('Healthy fallback line'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'NowPlayingView skips redundant getTrackLyrics RPC when getEntityTexts succeeds empty',
+      (tester) async {
+        var getEntityTextsCalls = 0;
+        final bridge = MockLyraBridge();
+        await bridge.initialize(forceMock: true);
+        addTearDown(bridge.dispose);
+        bridge.registerMockHandler('text.get_entity_texts', (_) {
+          getEntityTextsCalls++;
+          return {'code': 200, 'status': 'success', 'data': <dynamic>[]};
+        });
+
+        final service = CoreMusicService(bridge: bridge);
+        final controller = PlaybackQueueController(autoStartTimer: false);
+        addTearDown(controller.dispose);
+        controller.play(track1, contextQueue: [track1]);
+
+        final tabNotifier = ValueNotifier<int>(1);
+        addTearDown(tabNotifier.dispose);
+
+        await tester.pumpWidget(
+          _buildNowPlayingTest(
+            playbackController: controller,
+            track: track1,
+            musicService: service,
+            selectedTabNotifier: tabNotifier,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('No lyrics available'), findsOneWidget);
+        expect(getEntityTextsCalls, 1);
       },
     );
   });

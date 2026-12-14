@@ -5,6 +5,8 @@
 #include <SQLiteCpp/SQLiteCpp.h>
 #include <iostream>
 #include <sqlite3.h>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../../../utils/sqlite_mappers.h"
@@ -13,6 +15,15 @@
 namespace lyra {
 
 namespace {
+
+std::string trim_whitespace(std::string_view raw) {
+    const size_t start = raw.find_first_not_of(" \t\r\n");
+    if (start == std::string_view::npos) {
+        return {};
+    }
+    const size_t end = raw.find_last_not_of(" \t\r\n");
+    return std::string(raw.substr(start, end - start + 1));
+}
 
 tl::expected<void, std::string> validate_star_topology(
     SQLite::Database &db,
@@ -28,14 +39,22 @@ tl::expected<void, std::string> validate_star_topology(
     {
         SQLite::Statement parent_stmt(db, "SELECT parent_hash FROM Audio WHERE pcm_hash = ?");
         parent_stmt.bind(1, parent_hash);
-        if (parent_stmt.executeStep()) {
+        if (!parent_stmt.executeStep()) {
+            parent_stmt.reset();
+            SQLite::Statement fk_stmt(db, "PRAGMA foreign_keys");
+            const bool fk_enabled = fk_stmt.executeStep() && fk_stmt.getColumn(0).getInt() != 0;
+            fk_stmt.reset();
+            if (fk_enabled) {
+                return tl::unexpected("Parent Audio not found: " + parent_hash);
+            }
+        } else {
             if (!parent_stmt.isColumnNull(0) && !parent_stmt.getColumn(0).getString().empty()) {
                 parent_stmt.reset();
                 return tl::unexpected(
                     "Star topology violation: parent Audio is already a derived version.");
             }
+            parent_stmt.reset();
         }
-        parent_stmt.reset();
     }
 
     {
@@ -59,11 +78,14 @@ SqliteAudioRepository::SqliteAudioRepository(IDatabaseContext &context)
 
 tl::expected<void, std::string> SqliteAudioRepository::insert(const Audio &audio) {
     try {
+        const std::string pcm_hash = trim_whitespace(audio.pcm_hash);
+        const std::string parent_hash = trim_whitespace(audio.parent_hash);
+
         auto transaction = m_context.begin_transaction();
         auto &db = m_context.get_db();
 
-        if (!audio.parent_hash.empty()) {
-            if (auto star_res = validate_star_topology(db, audio.pcm_hash, audio.parent_hash);
+        if (!parent_hash.empty()) {
+            if (auto star_res = validate_star_topology(db, pcm_hash, parent_hash);
                 !star_res) {
                 return star_res;
             }
@@ -72,11 +94,11 @@ tl::expected<void, std::string> SqliteAudioRepository::insert(const Audio &audio
         SQLite::Statement query(db,
                                 "INSERT INTO Audio (pcm_hash, parent_hash, quality_score, bit_depth, sample_rate, channels, duration, integrated_loudness, true_peak) "
                                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        query.bind(1, audio.pcm_hash);
-        if (audio.parent_hash.empty()) {
+        query.bind(1, pcm_hash);
+        if (parent_hash.empty()) {
             query.bind(2);
         } else {
-            query.bind(2, audio.parent_hash);
+            query.bind(2, parent_hash);
         }
         query.bind(3, audio.quality_score);
         query.bind(4, audio.bit_depth);
@@ -97,13 +119,47 @@ tl::expected<void, std::string> SqliteAudioRepository::insert(const Audio &audio
 
 tl::expected<void, std::string> SqliteAudioRepository::update(const AudioUpdate &data) {
     try {
+        const std::string pcm_hash = trim_whitespace(data.pcm_hash);
+        std::optional<std::string> normalized_parent;
+        if (data.parent_hash.has_value()) {
+            normalized_parent = trim_whitespace(*data.parent_hash);
+        }
+
         auto transaction = m_context.begin_transaction();
         auto &db = m_context.get_db();
 
-        if (data.parent_hash.has_value() && !data.parent_hash->empty()) {
-            if (auto star_res = validate_star_topology(db, data.pcm_hash, *data.parent_hash);
+        std::string current_parent;
+        {
+            SQLite::Statement exists_stmt(db, "SELECT parent_hash FROM Audio WHERE pcm_hash = ? LIMIT 1");
+            exists_stmt.bind(1, pcm_hash);
+            if (!exists_stmt.executeStep()) {
+                exists_stmt.reset();
+                return tl::unexpected("Audio not found.");
+            }
+            if (!exists_stmt.isColumnNull(0)) {
+                current_parent = trim_whitespace(exists_stmt.getColumn(0).getString());
+            }
+            exists_stmt.reset();
+        }
+
+        if (normalized_parent.has_value() && !normalized_parent->empty()) {
+            if (auto star_res = validate_star_topology(db, pcm_hash, *normalized_parent);
                 !star_res) {
                 return star_res;
+            }
+            if (*normalized_parent != current_parent) {
+                if (!current_parent.empty()) {
+                    return tl::unexpected(
+                        "Audio conflict: Audio stream already belongs to another family. Detach it first.");
+                }
+                SQLite::Statement track_stmt(db, "SELECT 1 FROM Track WHERE pcm_hash = ? LIMIT 1");
+                track_stmt.bind(1, pcm_hash);
+                const bool referenced_by_track = track_stmt.executeStep();
+                track_stmt.reset();
+                if (referenced_by_track) {
+                    return tl::unexpected(
+                        "Audio conflict: Audio stream is currently referenced by another track and cannot be linked as a derived version.");
+                }
             }
         }
 
@@ -128,11 +184,11 @@ tl::expected<void, std::string> SqliteAudioRepository::update(const AudioUpdate 
 
         SQLite::Statement query(db, sql);
         int bind_idx = 1;
-        if (data.parent_hash) {
-            if (data.parent_hash->empty()) {
+        if (normalized_parent) {
+            if (normalized_parent->empty()) {
                 query.bind(bind_idx++);
             } else {
-                query.bind(bind_idx++, *data.parent_hash);
+                query.bind(bind_idx++, *normalized_parent);
             }
         }
         if (data.quality_score) query.bind(bind_idx++, *data.quality_score);
@@ -142,7 +198,7 @@ tl::expected<void, std::string> SqliteAudioRepository::update(const AudioUpdate 
         if (data.duration) query.bind(bind_idx++, *data.duration);
         if (data.integrated_loudness) query.bind(bind_idx++, *data.integrated_loudness);
         if (data.true_peak) query.bind(bind_idx++, *data.true_peak);
-        query.bind(bind_idx, data.pcm_hash);
+        query.bind(bind_idx, pcm_hash);
 
         const int affected = query.exec();
         query.reset();
@@ -313,6 +369,180 @@ tl::expected<std::vector<Audio>, std::string> SqliteAudioRepository::get_related
         }
 
         return results;
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
+}
+
+tl::expected<SetFamilyRootResult, std::string> SqliteAudioRepository::set_family_root(
+    const std::string &new_root_hash) {
+    try {
+        auto transaction = m_context.begin_transaction();
+        auto &db = m_context.get_db();
+
+        auto finish = [&](std::string previous_root)
+            -> tl::expected<SetFamilyRootResult, std::string> {
+            auto versions_res = get_related_versions(new_root_hash);
+            if (!versions_res) {
+                return tl::unexpected(versions_res.error());
+            }
+            transaction->commit();
+            return SetFamilyRootResult{
+                .previous_root_pcm_hash = std::move(previous_root),
+                .versions = std::move(versions_res.value()),
+            };
+        };
+
+        std::string old_root;
+        {
+            SQLite::Statement query(db, "SELECT parent_hash FROM Audio WHERE pcm_hash = ?");
+            query.bind(1, new_root_hash);
+            if (!query.executeStep()) {
+                query.reset();
+                return tl::unexpected("Audio not found.");
+            }
+            if (!query.isColumnNull(0)) {
+                old_root = query.getColumn(0).getString();
+            }
+            query.reset();
+        }
+
+        if (old_root.empty()) {
+            return finish(std::string{});
+        }
+
+        if (old_root == new_root_hash) {
+            SQLite::Statement clear_self(db, "UPDATE Audio SET parent_hash = NULL WHERE pcm_hash = ?");
+            clear_self.bind(1, new_root_hash);
+            const int affected = clear_self.exec();
+            clear_self.reset();
+            if (affected == 0) {
+                return tl::unexpected("Audio not found.");
+            }
+            return finish(std::string{});
+        }
+
+        bool old_root_exists = false;
+        {
+            SQLite::Statement check_stmt(db, "SELECT 1 FROM Audio WHERE pcm_hash = ? LIMIT 1");
+            check_stmt.bind(1, old_root);
+            old_root_exists = check_stmt.executeStep();
+            check_stmt.reset();
+        }
+
+        if (!old_root_exists) {
+            SQLite::Statement heal_stmt(db, "UPDATE Audio SET parent_hash = NULL WHERE pcm_hash = ?");
+            heal_stmt.bind(1, new_root_hash);
+            const int affected = heal_stmt.exec();
+            heal_stmt.reset();
+            if (affected == 0) {
+                return tl::unexpected("Audio not found.");
+            }
+            SQLite::Statement heal_siblings(
+                db, "UPDATE Audio SET parent_hash = NULL WHERE parent_hash = ? AND pcm_hash != ?");
+            heal_siblings.bind(1, old_root);
+            heal_siblings.bind(2, new_root_hash);
+            (void)heal_siblings.exec();
+            heal_siblings.reset();
+            return finish(std::string{});
+        }
+
+        std::vector<std::string> members;
+        {
+            SQLite::Statement sibling_stmt(
+                db,
+                "SELECT pcm_hash FROM Audio WHERE parent_hash = ? AND pcm_hash != ? "
+                "ORDER BY pcm_hash ASC");
+            sibling_stmt.bind(1, old_root);
+            sibling_stmt.bind(2, new_root_hash);
+            while (sibling_stmt.executeStep()) {
+                members.push_back(sibling_stmt.getColumn(0).getString());
+            }
+            sibling_stmt.reset();
+        }
+        members.push_back(old_root);
+
+        // Detach all current children first so trg_Audio_star_update never observes depth > 1.
+        {
+            SQLite::Statement detach_stmt(db, "UPDATE Audio SET parent_hash = NULL WHERE parent_hash = ?");
+            detach_stmt.bind(1, old_root);
+            detach_stmt.exec();
+            detach_stmt.reset();
+        }
+
+        {
+            SQLite::Statement attach_stmt(db, "UPDATE Audio SET parent_hash = ? WHERE pcm_hash = ?");
+            for (const auto &member : members) {
+                attach_stmt.bind(1, new_root_hash);
+                attach_stmt.bind(2, member);
+                const int affected = attach_stmt.exec();
+                attach_stmt.reset();
+                attach_stmt.clearBindings();
+                if (affected == 0) {
+                    return tl::unexpected("Audio not found.");
+                }
+            }
+        }
+
+        return finish(std::move(old_root));
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
+}
+
+tl::expected<void, std::string> SqliteAudioRepository::delete_audio(const std::string &pcm_hash) {
+    try {
+        return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
+            auto &db = m_context.get_db();
+            {
+                SQLite::Statement check_stmt(db, "SELECT 1 FROM Audio WHERE pcm_hash = ?");
+                check_stmt.bind(1, pcm_hash);
+                const bool exists = check_stmt.executeStep();
+                check_stmt.reset();
+                if (!exists) {
+                    return tl::unexpected("Audio not found.");
+                }
+            }
+            {
+                SQLite::Statement track_ref(db, "SELECT COUNT(*) FROM Track WHERE pcm_hash = ?");
+                track_ref.bind(1, pcm_hash);
+                int64_t count = 0;
+                if (track_ref.executeStep()) {
+                    count = track_ref.getColumn(0).getInt64();
+                }
+                track_ref.reset();
+                if (count > 0) {
+                    return tl::unexpected(
+                        "Audio conflict: audio stream is still referenced by " +
+                        std::to_string(count) + " track(s).");
+                }
+            }
+            {
+                SQLite::Statement child_ref(db, "SELECT COUNT(*) FROM Audio WHERE parent_hash = ?");
+                child_ref.bind(1, pcm_hash);
+                int64_t count = 0;
+                if (child_ref.executeStep()) {
+                    count = child_ref.getColumn(0).getInt64();
+                }
+                child_ref.reset();
+                if (count > 0) {
+                    return tl::unexpected(
+                        "Audio conflict: audio stream is the parent root of " +
+                        std::to_string(count) +
+                        " child version(s). Promote another root or detach children first.");
+                }
+            }
+            {
+                SQLite::Statement del_stmt(db, "DELETE FROM Audio WHERE pcm_hash = ?");
+                del_stmt.bind(1, pcm_hash);
+                const int affected = del_stmt.exec();
+                del_stmt.reset();
+                if (affected == 0) {
+                    return tl::unexpected("Audio not found.");
+                }
+            }
+            return {};
+        });
     } catch (const std::exception &e) {
         return tl::unexpected(e.what());
     }

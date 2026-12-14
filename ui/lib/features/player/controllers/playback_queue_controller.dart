@@ -66,9 +66,11 @@ class PlaybackQueueController extends ChangeNotifier {
   bool _isPollingState = false;
   StreamSubscription<Map<String, dynamic>>? _eventSubscription;
   String _backendState = 'STOPPED';
+  Duration? _pendingResumeSeek;
   String? _lastError;
   int _playSequence = 0;
   int _transportGeneration = 0;
+  int _userSeekGeneration = 0;
   bool _isPlayDispatchInFlight = false;
   String? _lastQueuedNextKey;
   final Map<String, String> _filePathToTrackKey = {};
@@ -285,10 +287,13 @@ class PlaybackQueueController extends ChangeNotifier {
     _isPlaying = true;
     if (_bridge != null) {
       if (_backendState == 'PAUSED') {
+        _pendingResumeSeek = null;
         _backendState = 'PLAYING';
         _fireAndForget('audio.resume');
       } else {
-        _dispatchPlay(currentTrack!);
+        final pendingSeek = _pendingResumeSeek;
+        _pendingResumeSeek = null;
+        _dispatchPlay(currentTrack!, seekAfterStart: pendingSeek);
       }
       _startPositionPollTimer();
     } else {
@@ -457,13 +462,17 @@ class PlaybackQueueController extends ChangeNotifier {
       target = trackDuration;
     }
     _transportGeneration++;
+    _userSeekGeneration++;
     _positionNotifier.value = target;
-    if (_bridge != null &&
-        _backendState != 'STOPPED' &&
-        _backendState != 'ERROR') {
-      _fireAndForget('audio.seek', {
-        'position': target.inMilliseconds / 1000.0,
-      });
+    if (_bridge != null) {
+      if (_backendState != 'STOPPED' && _backendState != 'ERROR') {
+        _pendingResumeSeek = null;
+        _fireAndForget('audio.seek', {
+          'position': target.inMilliseconds / 1000.0,
+        });
+      } else if (_pendingResumeSeek != null) {
+        _pendingResumeSeek = target;
+      }
     }
   }
 
@@ -684,18 +693,76 @@ class PlaybackQueueController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Duration _clampToTrackDuration(Duration position, Duration trackDuration) {
+    if (position < Duration.zero) return Duration.zero;
+    if (trackDuration > Duration.zero && position > trackDuration) {
+      return trackDuration;
+    }
+    return position;
+  }
+
   /// Updates a track's metadata in the playback queue if present.
+  ///
+  /// When [updatedTrack.pcmHash] changes for the currently loaded track, reloads
+  /// active playback at the clamped position (preserving play/pause state so a
+  /// paused switch never auto-plays) and refreshes any preloaded next-track buffer.
   void updateTrack(Track updatedTrack) {
+    final previousCurrent = currentTrack;
+    final previousNext = _computeNextTrack();
     bool changed = false;
+    bool anyPcmChanged = false;
     for (int i = 0; i < _queue.length; i++) {
       if (_queue[i].id == updatedTrack.id) {
+        if (_queue[i].pcmHash.trim() != updatedTrack.pcmHash.trim()) {
+          anyPcmChanged = true;
+        }
         _queue[i] = updatedTrack;
         changed = true;
       }
     }
-    if (changed) {
-      notifyListeners();
+    if (!changed) return;
+    if (anyPcmChanged) {
+      _evictTrackFilePaths(updatedTrack);
     }
+
+    final currentPcmChanged =
+        previousCurrent != null &&
+        previousCurrent.id == updatedTrack.id &&
+        previousCurrent.pcmHash.trim() != updatedTrack.pcmHash.trim();
+
+    if (currentPcmChanged) {
+      final clamped = _clampToTrackDuration(
+        _positionNotifier.value,
+        updatedTrack.duration,
+      );
+      _positionNotifier.value = clamped;
+      if (_bridge != null) {
+        if (_isPlaying) {
+          _pendingResumeSeek = null;
+          _dispatchPlay(updatedTrack, seekAfterStart: clamped);
+        } else if (_backendState != 'STOPPED' && _backendState != 'ERROR') {
+          _invalidateInFlightPlay();
+          _backendState = 'STOPPED';
+          _lastQueuedNextKey = null;
+          _pendingResumeSeek = clamped;
+          _fireAndForget('audio.stop');
+        } else {
+          _pendingResumeSeek = clamped;
+        }
+      }
+    } else {
+      final nextTrack = _computeNextTrack();
+      final nextPcmChanged =
+          previousNext != null &&
+          nextTrack != null &&
+          previousNext.id == nextTrack.id &&
+          previousNext.pcmHash.trim() != nextTrack.pcmHash.trim();
+      if (nextPcmChanged) {
+        _syncQueueNext(force: true);
+      }
+    }
+
+    notifyListeners();
   }
 
   /// Clears the queue and resets all playback state.
@@ -711,6 +778,7 @@ class PlaybackQueueController extends ChangeNotifier {
     _positionNotifier.value = Duration.zero;
     _shuffledOrder.clear();
     _shuffledCurrentIndex = 0;
+    _filePathToTrackKey.clear();
     if (_bridge != null) {
       _backendState = 'STOPPED';
       _lastQueuedNextKey = null;
@@ -804,13 +872,26 @@ class PlaybackQueueController extends ChangeNotifier {
   Map<String, dynamic>? _buildTrackPayload(Track track) {
     final trackId = track.id.trim();
     if (trackId.isNotEmpty) {
-      return {'track_id': trackId};
+      return {'track_id': trackId, 'pin_version': true};
     }
     final pcmHash = track.pcmHash.trim();
     if (pcmHash.isNotEmpty) {
       return {'pcm_hash': pcmHash};
     }
     return null;
+  }
+
+  String _extractResponseError(Map<String, dynamic> response) {
+    final error = response['error'];
+    if (error is Map) {
+      final msg = error['message']?.toString().trim();
+      if (msg != null && msg.isNotEmpty) return msg;
+    } else if (error is String && error.trim().isNotEmpty) {
+      return error.trim();
+    }
+    final msg = response['message']?.toString().trim();
+    if (msg != null && msg.isNotEmpty) return msg;
+    return 'Audio playback failed.';
   }
 
   bool _isErrorResponse(Map<String, dynamic> response) {
@@ -822,23 +903,43 @@ class PlaybackQueueController extends ChangeNotifier {
   void _invalidateInFlightPlay() {
     _playSequence++;
     _isPlayDispatchInFlight = false;
+    _pendingResumeSeek = null;
     _transportGeneration++;
   }
 
-  void _revertFailedPlay() {
+  void _revertFailedPlay([Object? error]) {
+    final formatted = error != null ? formatBridgeError(error).trim() : '';
+    final message = formatted.isNotEmpty ? formatted : 'Audio playback failed.';
     _isPlayDispatchInFlight = false;
     _transportGeneration++;
     _isPlaying = false;
     _backendState = 'STOPPED';
     _lastQueuedNextKey = null;
+    _lastError = message;
     _stopPositionPollTimer();
+    onPlaybackError?.call(message);
     notifyListeners();
   }
 
   String _trackKey(Track track) {
     final trackId = track.id.trim();
-    if (trackId.isNotEmpty) return 't:$trackId';
-    return 'p:${track.pcmHash.trim()}';
+    final pcmHash = track.pcmHash.trim();
+    if (trackId.isNotEmpty) return 't:$trackId@$pcmHash';
+    return 'p:$pcmHash';
+  }
+
+  void _evictTrackFilePaths(Track track) {
+    final trackId = track.id.trim();
+    if (trackId.isNotEmpty) {
+      final prefix = 't:$trackId';
+      _filePathToTrackKey.removeWhere(
+        (_, mappedKey) =>
+            mappedKey == prefix || mappedKey.startsWith('$prefix@'),
+      );
+      return;
+    }
+    final key = _trackKey(track);
+    _filePathToTrackKey.removeWhere((_, mappedKey) => mappedKey == key);
   }
 
   void _recordTrackFilePath(String? filePath, Track track) {
@@ -884,16 +985,26 @@ class PlaybackQueueController extends ChangeNotifier {
     return null;
   }
 
-  void _dispatchPlay(Track track) {
+  void _dispatchPlay(Track track, {Duration? seekAfterStart}) {
     final bridge = _bridge;
     if (bridge == null || _isDisposed) return;
     final payload = _buildTrackPayload(track);
     if (payload == null) return;
 
+    final clampedStart =
+        (seekAfterStart != null && seekAfterStart > Duration.zero)
+        ? _clampToTrackDuration(seekAfterStart, track.duration)
+        : null;
+    if (clampedStart != null && clampedStart > Duration.zero) {
+      payload['start_position'] = clampedStart.inMilliseconds / 1000.0;
+    }
+
+    _pendingResumeSeek = null;
     _backendState = 'PLAYING';
     _isPlayDispatchInFlight = true;
     _lastQueuedNextKey = null;
     _transportGeneration++;
+    final playSeekGen = _userSeekGeneration;
     final seq = ++_playSequence;
 
     bridge
@@ -901,16 +1012,40 @@ class PlaybackQueueController extends ChangeNotifier {
         .then((response) {
           if (_isDisposed || seq != _playSequence) return;
           if (_isErrorResponse(response)) {
-            _revertFailedPlay();
+            _revertFailedPlay(_extractResponseError(response));
             return;
           }
+          final userSeekedInFlight = _userSeekGeneration != playSeekGen;
           _isPlayDispatchInFlight = false;
           _transportGeneration++;
           final data = response['data'];
           if (data is Map) {
             final map = Map<String, dynamic>.from(data);
             _recordTrackFilePath(map['file_path']?.toString(), track);
-            _syncPositionFromPayload(map);
+            if (userSeekedInFlight) {
+              final target = _clampToTrackDuration(
+                _positionNotifier.value,
+                track.duration,
+              );
+              _positionNotifier.value = target;
+              _fireAndForget('audio.seek', {
+                'position': target.inMilliseconds / 1000.0,
+              });
+            } else if (clampedStart != null && clampedStart > Duration.zero) {
+              final targetSeconds = clampedStart.inMilliseconds / 1000.0;
+              final rawPos = map['position'];
+              final startedAtTarget =
+                  rawPos is num &&
+                  rawPos.isFinite &&
+                  rawPos > 0 &&
+                  (rawPos.toDouble() - targetSeconds).abs() <= 0.25;
+              _positionNotifier.value = clampedStart;
+              if (!startedAtTarget) {
+                _fireAndForget('audio.seek', {'position': targetSeconds});
+              }
+            } else {
+              _syncPositionFromPayload(map);
+            }
             final state = map['state']?.toString().toUpperCase();
             if (state != null && state.isNotEmpty) {
               _applyBackendPlayingState(state);
@@ -920,9 +1055,9 @@ class PlaybackQueueController extends ChangeNotifier {
             _syncQueueNext(force: true);
           }
         })
-        .catchError((_) {
+        .catchError((Object error) {
           if (_isDisposed || seq != _playSequence) return;
-          _revertFailedPlay();
+          _revertFailedPlay(error);
         });
   }
 
@@ -986,7 +1121,11 @@ class PlaybackQueueController extends ChangeNotifier {
     bridge
         .executeCommand('audio.queue_next', payload)
         .then((response) {
-          if (_isDisposed || _isErrorResponse(response)) return;
+          if (_isDisposed ||
+              key != _lastQueuedNextKey ||
+              _isErrorResponse(response)) {
+            return;
+          }
           final data = response['data'];
           if (data is Map) {
             _recordTrackFilePath(data['next_file_path']?.toString(), nextTrack);
@@ -1031,6 +1170,12 @@ class PlaybackQueueController extends ChangeNotifier {
         final state = data['state']?.toString().toUpperCase();
         if (state != null && state.isNotEmpty) {
           if (_isPlayDispatchInFlight && state == 'STOPPED') {
+            break;
+          }
+          if (!_isPlaying &&
+              _backendState == 'STOPPED' &&
+              _pendingResumeSeek != null &&
+              state == 'PAUSED') {
             break;
           }
           _transportGeneration++;

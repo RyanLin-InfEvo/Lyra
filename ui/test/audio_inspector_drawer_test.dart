@@ -29,6 +29,7 @@ import 'package:ui/features/services/music_service.dart';
 
 Widget _buildAudioInspectorTestWidget({
   Track? track,
+  String? albumId,
   Asset? asset,
   Audio? initialAudio,
   MusicService? musicService,
@@ -36,6 +37,7 @@ Widget _buildAudioInspectorTestWidget({
   VoidCallback? onClose,
   void Function(String newPcmHash)? onActiveAudioChanged,
   void Function(Track updatedTrack)? onTrackUpdated,
+  void Function(Track updatedTrack, String? albumId)? onTrackUpdatedForAlbum,
   ValueNotifier<ThemeMode>? themeNotifier,
   double? width,
 }) {
@@ -74,6 +76,7 @@ Widget _buildAudioInspectorTestWidget({
                       const Expanded(child: SizedBox()),
                       AudioInspectorDrawer(
                         track: track,
+                        albumId: albumId,
                         asset: asset,
                         initialAudio: initialAudio,
                         musicService: musicService,
@@ -81,6 +84,7 @@ Widget _buildAudioInspectorTestWidget({
                         onClose: onClose ?? () {},
                         onActiveAudioChanged: onActiveAudioChanged,
                         onTrackUpdated: onTrackUpdated,
+                        onTrackUpdatedForAlbum: onTrackUpdatedForAlbum,
                         width: width,
                       ),
                     ],
@@ -3619,7 +3623,368 @@ void main() {
         expect(find.textContaining('•'), findsNothing);
       },
     );
+
+    testWidgets(
+      'validates, updates, and clears optional disc number via updateTrackAlbum',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _RecordingTrackAlbumMusicService();
+        Track currentTrack = const Track(
+          id: 'trk-disc-edit',
+          title: 'Goldberg Aria',
+          albumTitle: 'Goldberg Box',
+          trackNumber: 1,
+          discNumber: 2,
+        );
+        Track? lastUpdated;
+
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (context, setHostState) => _buildAudioInspectorTestWidget(
+              track: currentTrack,
+              albumId: 'alb-goldberg',
+              musicService: service,
+              onTrackUpdated: (t) {
+                lastUpdated = t;
+                setHostState(() => currentTrack = t);
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Edit').first);
+        await tester.pumpAndSettle();
+
+        final discFinder = find.byKey(
+          const Key('inspector_edit_disc_number_input'),
+        );
+        expect(discFinder, findsAtLeastNWidgets(1));
+        expect(tester.widget<LyraInput>(discFinder.first).controller?.text, '2');
+
+        // Reject invalid disc number (< 1) without opening confirmation dialog.
+        await tester.enterText(discFinder.first, '0');
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(LyraButton, 'Save').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(
+          find.byKey(const Key('inspector_edit_disc_number_error')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('metadata_diff_dialog')), findsNothing);
+        expect(service.calls, isEmpty);
+
+        // Save valid positive disc number.
+        await tester.enterText(discFinder.first, '3');
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(LyraButton, 'Save').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byKey(const Key('metadata_diff_dialog')), findsOneWidget);
+        await tester.tap(
+          find.widgetWithText(LyraButton, 'Confirm & Save').first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(service.calls.length, 1);
+        expect(service.calls.last, (
+          trackId: 'trk-disc-edit',
+          albumId: 'alb-goldberg',
+          position: null,
+          discNumber: 3,
+          clearDiscNumber: false,
+        ));
+        expect(lastUpdated?.discNumber, 3);
+
+        // Clear disc number to blank -> calls updateTrackAlbum with clearDiscNumber: true.
+        await tester.tap(find.widgetWithText(LyraButton, 'Edit').first);
+        await tester.pumpAndSettle();
+        await tester.enterText(discFinder.first, '');
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(LyraButton, 'Save').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(
+          find.widgetWithText(LyraButton, 'Confirm & Save').first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(service.calls.length, 2);
+        expect(service.calls.last, (
+          trackId: 'trk-disc-edit',
+          albumId: 'alb-goldberg',
+          position: null,
+          discNumber: null,
+          clearDiscNumber: true,
+        ));
+        expect(lastUpdated?.discNumber, isNull);
+      },
+    );
+
+    testWidgets(
+      're-syncs discNumber when saving trackNumber change and updateTrack returns null discNumber',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _RecordingTrackAlbumMusicService(
+          onUpdateTrack: (t) => t.copyWith(clearDiscNumber: true),
+        );
+        const initialTrack = Track(
+          id: 'trk-disc-keep',
+          title: 'Goldberg Aria',
+          albumTitle: 'Goldberg Box',
+          trackNumber: 1,
+          discNumber: 2,
+        );
+        Track? lastUpdated;
+
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(
+            track: initialTrack,
+            albumId: 'alb-goldberg',
+            musicService: service,
+            onTrackUpdated: (t) => lastUpdated = t,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Edit').first);
+        await tester.pumpAndSettle();
+
+        final trackNumFinder = find.byKey(
+          const Key('inspector_edit_track_number_input'),
+        );
+        expect(trackNumFinder, findsAtLeastNWidgets(1));
+        await tester.enterText(trackNumFinder.first, '4');
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Save').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byKey(const Key('metadata_diff_dialog')), findsOneWidget);
+        await tester.tap(
+          find.widgetWithText(LyraButton, 'Confirm & Save').first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(service.syncAlbumRelationFlags, [false]);
+        expect(service.calls.length, 1);
+        expect(service.calls.last, (
+          trackId: 'trk-disc-keep',
+          albumId: 'alb-goldberg',
+          position: 4,
+          discNumber: 2,
+          clearDiscNumber: false,
+        ));
+        expect(lastUpdated?.trackNumber, 4);
+        expect(lastUpdated?.discNumber, 2);
+      },
+    );
+
+    testWidgets(
+      'reports target albumId via onTrackUpdatedForAlbum and preserves secondary trackNumber on disc edit',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _RecordingTrackAlbumMusicService(
+          onUpdateTrack: (t) => t.copyWith(trackNumber: 1, discNumber: 1),
+        );
+        const secondaryTrack = Track(
+          id: 'trk-multi-album',
+          title: 'Shared Track',
+          albumTitle: 'Primary Album',
+          trackNumber: 7,
+          discNumber: 2,
+        );
+        Track? callbackTrack;
+        String? callbackAlbumId;
+
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(
+            track: secondaryTrack,
+            albumId: 'alb-secondary',
+            musicService: service,
+            onTrackUpdatedForAlbum: (t, albumId) {
+              callbackTrack = t;
+              callbackAlbumId = albumId;
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Edit').first);
+        await tester.pumpAndSettle();
+
+        final discFinder = find.byKey(
+          const Key('inspector_edit_disc_number_input'),
+        );
+        expect(discFinder, findsAtLeastNWidgets(1));
+        await tester.enterText(discFinder.first, '3');
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Save').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byKey(const Key('metadata_diff_dialog')), findsOneWidget);
+        await tester.tap(
+          find.widgetWithText(LyraButton, 'Confirm & Save').first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(service.syncAlbumRelationFlags, [false]);
+        expect(service.calls.length, 1);
+        expect(service.calls.last, (
+          trackId: 'trk-multi-album',
+          albumId: 'alb-secondary',
+          position: null,
+          discNumber: 3,
+          clearDiscNumber: false,
+        ));
+        expect(callbackAlbumId, 'alb-secondary');
+        expect(callbackTrack?.trackNumber, 7);
+        expect(callbackTrack?.discNumber, 3);
+      },
+    );
+
+    testWidgets(
+      'passes targeted secondary album and prior position when clearing trackNumber to blank',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _RecordingTrackAlbumMusicService(
+          onUpdateTrack: (t) => t.copyWith(trackNumber: 1, discNumber: 1),
+        );
+        const secondaryTrack = Track(
+          id: 'trk-multi-clear',
+          title: 'Shared Track',
+          albumTitle: 'Primary Album',
+          trackNumber: 7,
+          discNumber: 2,
+        );
+        Track? callbackTrack;
+        String? callbackAlbumId;
+
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(
+            track: secondaryTrack,
+            albumId: 'alb-secondary',
+            musicService: service,
+            onTrackUpdatedForAlbum: (t, albumId) {
+              callbackTrack = t;
+              callbackAlbumId = albumId;
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Edit').first);
+        await tester.pumpAndSettle();
+
+        final trackNumFinder = find.byKey(
+          const Key('inspector_edit_track_number_input'),
+        );
+        expect(trackNumFinder, findsAtLeastNWidgets(1));
+        await tester.enterText(trackNumFinder.first, '');
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Save').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byKey(const Key('metadata_diff_dialog')), findsOneWidget);
+        await tester.tap(
+          find.widgetWithText(LyraButton, 'Confirm & Save').first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(service.updateTrackCalls.length, 1);
+        final call = service.updateTrackCalls.single;
+        expect(call.syncAlbumRelation, isTrue);
+        expect(call.targetAlbumId, 'alb-secondary');
+        expect(call.previousTrackNumber, 7);
+        expect(call.previousDiscNumber, 2);
+        expect(call.track.trackNumber, isNull);
+        expect(call.track.discNumber, 2);
+        expect(callbackAlbumId, 'alb-secondary');
+        expect(callbackTrack?.trackNumber, isNull);
+        expect(callbackTrack?.discNumber, 2);
+      },
+    );
   });
+}
+
+class _RecordingTrackAlbumMusicService extends CoreMusicService {
+  final Track Function(Track track)? onUpdateTrack;
+  final List<bool> syncAlbumRelationFlags = [];
+  final List<
+    ({
+      Track track,
+      bool syncAlbumRelation,
+      String? targetAlbumId,
+      int? previousTrackNumber,
+      int? previousDiscNumber,
+    })
+  >
+  updateTrackCalls = [];
+  final List<
+    ({
+      String trackId,
+      String albumId,
+      int? position,
+      int? discNumber,
+      bool clearDiscNumber,
+    })
+  >
+  calls = [];
+
+  _RecordingTrackAlbumMusicService({this.onUpdateTrack})
+    : super(bridge: MockLyraBridge());
+
+  @override
+  Future<Track> updateTrack(
+    Track track, {
+    bool clearWork = false,
+    bool syncAlbumRelation = true,
+    String? targetAlbumId,
+    int? previousTrackNumber,
+    int? previousDiscNumber,
+  }) async {
+    syncAlbumRelationFlags.add(syncAlbumRelation);
+    updateTrackCalls.add((
+      track: track,
+      syncAlbumRelation: syncAlbumRelation,
+      targetAlbumId: targetAlbumId,
+      previousTrackNumber: previousTrackNumber,
+      previousDiscNumber: previousDiscNumber,
+    ));
+    return onUpdateTrack?.call(track) ?? track;
+  }
+
+  @override
+  Future<void> updateTrackAlbum(
+    String trackId,
+    String albumId, {
+    int? position,
+    int? discNumber,
+    bool clearDiscNumber = false,
+  }) async {
+    calls.add((
+      trackId: trackId,
+      albumId: albumId,
+      position: position,
+      discNumber: discNumber,
+      clearDiscNumber: clearDiscNumber,
+    ));
+  }
 }
 
 class _CoverCountingMusicService extends CoreMusicService {
@@ -3662,7 +4027,14 @@ class _ControllableInspectorLoadingMusicService extends CoreMusicService {
   }
 
   @override
-  Future<Track> updateTrack(Track track, {bool clearWork = false}) async {
+  Future<Track> updateTrack(
+    Track track, {
+    bool clearWork = false,
+    bool syncAlbumRelation = true,
+    String? targetAlbumId,
+    int? previousTrackNumber,
+    int? previousDiscNumber,
+  }) async {
     if (failUpdateTrack) {
       throw Exception('Database update failed');
     }
@@ -3672,7 +4044,14 @@ class _ControllableInspectorLoadingMusicService extends CoreMusicService {
     if (updateTrackCompleter != null) {
       return updateTrackCompleter!.future;
     }
-    return super.updateTrack(track, clearWork: clearWork);
+    return super.updateTrack(
+      track,
+      clearWork: clearWork,
+      syncAlbumRelation: syncAlbumRelation,
+      targetAlbumId: targetAlbumId,
+      previousTrackNumber: previousTrackNumber,
+      previousDiscNumber: previousDiscNumber,
+    );
   }
 
   @override

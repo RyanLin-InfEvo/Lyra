@@ -441,6 +441,8 @@ class MockLyraState {
     Map<String, dynamic> rawTrack, {
     String? anchorAlbumId,
     int? anchorTrackNumber,
+    int? anchorDiscNumber,
+    bool hasAnchorDisc = false,
   }) {
     final track = _cloneMap(rawTrack);
     final trackId = track['id'] as String;
@@ -481,6 +483,7 @@ class MockLyraState {
 
     String? albumTitle = track['album_title'] as String?;
     int? trackNumber = track['track_number'] as int?;
+    int? discNumber = track['disc_number'] as int?;
     final albumOverridden = track['_album_overridden'] == true;
     if (anchorAlbumId != null) {
       final album = _findById(_albums, anchorAlbumId);
@@ -490,8 +493,15 @@ class MockLyraState {
       if (anchorTrackNumber != null) {
         trackNumber = anchorTrackNumber;
       }
+      if (hasAnchorDisc) {
+        discNumber = anchorDiscNumber;
+      } else if (anchorDiscNumber != null) {
+        discNumber = anchorDiscNumber;
+      }
     } else if (!albumOverridden) {
-      final albumLinks = _trackAlbums.where((l) => l['track_id'] == trackId);
+      final albumLinks =
+          _trackAlbums.where((l) => l['track_id'] == trackId).toList()
+            ..sort(_compareTrackAlbumPrimary);
       if (albumLinks.isNotEmpty) {
         final firstLink = albumLinks.first;
         final album = _findById(_albums, firstLink['album_id'] as String);
@@ -499,6 +509,9 @@ class MockLyraState {
           albumTitle = album['title'] as String?;
         }
         trackNumber = (firstLink['position'] as int?) ?? trackNumber;
+        if (firstLink.containsKey('disc_number')) {
+          discNumber = firstLink['disc_number'] as int?;
+        }
       }
     }
 
@@ -539,7 +552,7 @@ class MockLyraState {
       'track_number': trackNumber,
       if (track['iswc'] != null) 'iswc': track['iswc'],
       if (track['genre'] != null) 'genre': track['genre'],
-      if (track['disc_number'] != null) 'disc_number': track['disc_number'],
+      'disc_number': discNumber,
       'verified': track['verified'] ?? true,
     };
   }
@@ -850,6 +863,30 @@ class MockLyraState {
     return ok(matches);
   }
 
+  Map<String, dynamic> getTracksByPcmHash(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'pcm_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final target = hashRes.value!.trim();
+    if (target.isEmpty) {
+      return err(
+        400,
+        'InvalidValue',
+        "Value of key 'pcm_hash' should not be blank.",
+      );
+    }
+    final matches =
+        _tracks
+            .where((t) => ((t['pcm_hash'] as String?) ?? '').trim() == target)
+            .map(_hydrateTrack)
+            .toList()
+          ..sort(
+            (a, b) => ((a['id'] as String?) ?? '').compareTo(
+              (b['id'] as String?) ?? '',
+            ),
+          );
+    return ok({'tracks': matches});
+  }
+
   Map<String, dynamic>? _validateTrackFields(Map<String, dynamic> params) {
     for (final key in [
       'id',
@@ -985,6 +1022,10 @@ class MockLyraState {
     if (track == null) {
       return err(404, 'TrackNotFound', 'Track not found: ${idRes.value}');
     }
+    final previousPcmHash = (track['pcm_hash'] as String?) ?? '';
+    final hasExplicitDuration =
+        (params.containsKey('duration') && params['duration'] != null) ||
+        (params.containsKey('duration_ms') && params['duration_ms'] != null);
     const editableKeys = [
       'pcm_hash',
       'work_id',
@@ -1037,11 +1078,22 @@ class MockLyraState {
       return err(400, 'InvalidValue', 'No update fields provided');
     }
     if (params.containsKey('pcm_hash') && params['pcm_hash'] != null) {
-      final audio = _findAudio(track['pcm_hash'] as String? ?? '');
+      final newPcmHash = (track['pcm_hash'] as String?) ?? '';
+      final audio = _findAudio(newPcmHash);
       if (audio != null) {
         track.remove('format');
         track.remove('sample_rate');
         track.remove('bit_depth');
+        if (newPcmHash != previousPcmHash && !hasExplicitDuration) {
+          final rawDuration = audio['duration'];
+          if (rawDuration is num && rawDuration.isFinite && rawDuration >= 0) {
+            track['duration'] = (rawDuration.toDouble() * 1000.0)
+                .round()
+                .clamp(0, 0xFFFFFFFF);
+          } else {
+            track['duration'] = null;
+          }
+        }
       }
     }
     return ok(_hydrateTrack(track), message: 'Update Track success.');
@@ -1734,11 +1786,28 @@ class MockLyraState {
       return err(404, 'AlbumNotFound', 'Album not found: $albumId');
     }
     final links = _trackAlbums.where((l) => l['album_id'] == albumId).toList()
-      ..sort(
-        (a, b) => ((a['position'] as int?) ?? 0).compareTo(
-          (b['position'] as int?) ?? 0,
-        ),
-      );
+      ..sort((a, b) {
+        final discCmp = ((a['disc_number'] as int?) ?? 1).compareTo(
+          (b['disc_number'] as int?) ?? 1,
+        );
+        if (discCmp != 0) return discCmp;
+        final aPos = a['position'] as int?;
+        final bPos = b['position'] as int?;
+        if (aPos == null && bPos != null) return 1;
+        if (aPos != null && bPos == null) return -1;
+        if (aPos != null && bPos != null && aPos != bPos) {
+          return aPos.compareTo(bPos);
+        }
+        final aTitle =
+            (_findById(_tracks, a['track_id'] as String)?['title'] as String?) ??
+            '';
+        final bTitle =
+            (_findById(_tracks, b['track_id'] as String)?['title'] as String?) ??
+            '';
+        final titleCmp = aTitle.compareTo(bTitle);
+        if (titleCmp != 0) return titleCmp;
+        return (a['track_id'] as String).compareTo(b['track_id'] as String);
+      });
 
     final result = <Map<String, dynamic>>[];
     for (final link in links) {
@@ -1749,6 +1818,8 @@ class MockLyraState {
             track,
             anchorAlbumId: albumId,
             anchorTrackNumber: link['position'] as int?,
+            anchorDiscNumber: link['disc_number'] as int?,
+            hasAnchorDisc: true,
           ),
         );
       }
@@ -1889,6 +1960,15 @@ class MockLyraState {
     if (albumRes.error != null) return albumRes.error!;
     final posOpt = _optInt(params, 'position');
     if (posOpt.error != null) return posOpt.error!;
+    final discOpt = _optInt(params, 'disc_number');
+    if (discOpt.error != null) return discOpt.error!;
+    if (discOpt.value != null && discOpt.value! < 1) {
+      return err(
+        400,
+        'InvalidValue',
+        "Parameter 'disc_number' must be >= 1",
+      );
+    }
 
     final trackId = trackRes.value!;
     final albumId = albumRes.value!;
@@ -1904,14 +1984,14 @@ class MockLyraState {
         .where((l) => l['track_id'] == trackId && l['album_id'] == albumId)
         .firstOrNull;
     if (existing != null) {
-      if (posOpt.value != null) {
-        existing['position'] = posOpt.value;
-      }
+      existing['position'] = posOpt.value;
+      existing['disc_number'] = discOpt.value;
     } else {
       _trackAlbums.add({
         'track_id': trackId,
         'album_id': albumId,
         if (posOpt.value != null) 'position': posOpt.value,
+        'disc_number': discOpt.value,
       });
     }
     track['_album_overridden'] = false;
@@ -1921,6 +2001,7 @@ class MockLyraState {
         'track_id': trackId,
         'album_id': albumId,
         if (posOpt.value != null) 'position': posOpt.value,
+        if (discOpt.value != null) 'disc_number': discOpt.value,
       },
       code: 201,
       message: 'Add Track_Album success.',
@@ -1932,20 +2013,57 @@ class MockLyraState {
     if (trackRes.error != null) return trackRes.error!;
     final albumRes = _reqString(params, 'album_id');
     if (albumRes.error != null) return albumRes.error!;
-    if (!params.containsKey('position') || params['position'] == null) {
+    final hasPosition = params.containsKey('position');
+    final hasDisc = params.containsKey('disc_number');
+    if (!hasPosition && !hasDisc) {
       return err(
         400,
         'MissingParameter',
-        "Missing required parameter 'position'",
+        "At least one of 'position' or 'disc_number' must be provided",
       );
     }
-    final posOpt = _optInt(params, 'position');
-    if (posOpt.error != null || posOpt.value == null) {
-      return err(
-        400,
-        'InvalidValue',
-        "Parameter 'position' must be an integer",
-      );
+    int? nextPosition;
+    if (hasPosition) {
+      if (params['position'] == null) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'position' cannot be null",
+        );
+      }
+      final posOpt = _optInt(params, 'position');
+      if (posOpt.error != null || posOpt.value == null) {
+        return err(
+          400,
+          'InvalidValue',
+          "Parameter 'position' must be an integer",
+        );
+      }
+      nextPosition = posOpt.value;
+    }
+    bool clearDisc = false;
+    int? nextDisc;
+    if (hasDisc) {
+      if (params['disc_number'] == null) {
+        clearDisc = true;
+      } else {
+        final discOpt = _optInt(params, 'disc_number');
+        if (discOpt.error != null || discOpt.value == null) {
+          return err(
+            400,
+            'InvalidValue',
+            "Parameter 'disc_number' must be an integer",
+          );
+        }
+        if (discOpt.value! < 1) {
+          return err(
+            400,
+            'InvalidValue',
+            "Parameter 'disc_number' must be >= 1",
+          );
+        }
+        nextDisc = discOpt.value;
+      }
     }
 
     final link = _trackAlbums
@@ -1962,11 +2080,19 @@ class MockLyraState {
         'Relation between Track and Album not found.',
       );
     }
-    link['position'] = posOpt.value;
+    if (nextPosition != null) {
+      link['position'] = nextPosition;
+    }
+    if (clearDisc) {
+      link['disc_number'] = null;
+    } else if (nextDisc != null) {
+      link['disc_number'] = nextDisc;
+    }
     return ok({
       'track_id': trackRes.value,
       'album_id': albumRes.value,
-      'position': posOpt.value,
+      'position': ?nextPosition,
+      if (clearDisc) 'disc_number': null else 'disc_number': ?nextDisc,
     }, message: 'Update Track_Album success.');
   }
 
@@ -2194,7 +2320,15 @@ class MockLyraState {
       }
     }
 
-    final projections = <({Map<String, dynamic> json, int? playlistPos})>[];
+    final projections =
+        <
+          ({
+            Map<String, dynamic> json,
+            int? playlistPos,
+            int? albumDisc,
+            int? albumPos,
+          })
+        >[];
 
     for (final rawTrack in _tracks) {
       final trackId = rawTrack['id'] as String;
@@ -2226,15 +2360,7 @@ class MockLyraState {
 
       final albumLinks =
           _trackAlbums.where((l) => l['track_id'] == trackId).toList()
-            ..sort((a, b) {
-              final posCmp = ((a['position'] as int?) ?? 0).compareTo(
-                (b['position'] as int?) ?? 0,
-              );
-              if (posCmp != 0) return posCmp;
-              return ((a['album_id'] as String?) ?? '').compareTo(
-                (b['album_id'] as String?) ?? '',
-              );
-            });
+            ..sort(_compareTrackAlbumPrimary);
 
       Map<String, dynamic>? matchedAlbumLink;
       if (filterAlbumId != null) {
@@ -2262,10 +2388,13 @@ class MockLyraState {
 
       final anchorAlbumId = matchedAlbumLink?['album_id'] as String?;
       final anchorTrackNumber = matchedAlbumLink?['position'] as int?;
+      final anchorDiscNumber = matchedAlbumLink?['disc_number'] as int?;
       final hydrated = _hydrateTrack(
         rawTrack,
         anchorAlbumId: anchorAlbumId,
         anchorTrackNumber: anchorTrackNumber,
+        anchorDiscNumber: anchorDiscNumber,
+        hasAnchorDisc: matchedAlbumLink != null,
       );
 
       final artistsArr = <Map<String, dynamic>>[];
@@ -2326,6 +2455,8 @@ class MockLyraState {
       projections.add((
         json: itemJson,
         playlistPos: playlistIndexByTrackId[trackId],
+        albumDisc: matchedAlbumLink != null ? (anchorDiscNumber ?? 1) : null,
+        albumPos: matchedAlbumLink != null ? anchorTrackNumber : null,
       ));
     }
 
@@ -2395,11 +2526,14 @@ class MockLyraState {
           );
           break;
         case 'position':
-          cmp = compareNullable(
-            a.playlistPos ?? a.json['track_number'] as int?,
-            b.playlistPos ?? b.json['track_number'] as int?,
-            desc: isDesc,
-          );
+          if (filterPlaylistId != null) {
+            cmp = compareNullable(a.playlistPos, b.playlistPos, desc: isDesc);
+          } else {
+            cmp = compareNullable(a.albumDisc, b.albumDisc, desc: isDesc);
+            if (cmp == 0) {
+              cmp = compareNullable(a.albumPos, b.albumPos, desc: isDesc);
+            }
+          }
           break;
         case 'sample_rate':
           cmp = compareNullable(
@@ -2892,6 +3026,7 @@ class MockLyraState {
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
     var asset = _findAsset(fileHash);
+    final alreadyExisted = asset != null;
     if (asset == null) {
       asset = {
         'file_hash': fileHash,
@@ -2933,8 +3068,12 @@ class MockLyraState {
       _audioAssets.add({'pcm_hash': pcmHash, 'file_hash': fileHash});
     }
 
-    // Matches Core router.cpp:931-943 -> HTTP 200 with {asset, <asset_type>}
-    return ok({'asset': _cloneMap(asset), 'audio': _hydrateAudio(audio)});
+    // Matches Core asset_handlers.cpp -> HTTP 200 with {asset, <asset_type>, already_existed}
+    return ok({
+      'asset': _cloneMap(asset),
+      'audio': _hydrateAudio(audio),
+      'already_existed': alreadyExisted,
+    });
   }
 
   Map<String, dynamic> getResourcePath(Map<String, dynamic> params) {
@@ -2946,6 +3085,11 @@ class MockLyraState {
     if (pcmOpt.error != null) return pcmOpt.error!;
     final pinOpt = _optBool(params, 'pin_version');
     if (pinOpt.error != null) return pinOpt.error!;
+    final prefFmtOpt = _optString(params, 'preferred_format');
+    if (prefFmtOpt.error != null) return prefFmtOpt.error!;
+    final fmtOpt = _optString(params, 'format');
+    if (fmtOpt.error != null) return fmtOpt.error!;
+    final preferredFormat = (prefFmtOpt.value ?? fmtOpt.value)?.trim();
 
     final fileHash = fileOpt.value?.trim();
     final trackId = trackOpt.value?.trim();
@@ -2964,9 +3108,17 @@ class MockLyraState {
       if (_findAudio(trackPcm) == null) {
         return err(404, 'AudioNotFound', 'Audio not found: $trackPcm');
       }
-      final list = _assetsForAudio(trackPcm);
-      if (list.isNotEmpty) {
-        resolvedFileHash = list.first['file_hash'] as String;
+      final selectedPcm = _selectTrackPlaybackPcm(
+        trackPcm,
+        pinVersion: pinOpt.value == true,
+        preferredFormat: preferredFormat,
+        requireAsset: true,
+      );
+      if (selectedPcm != null) {
+        final list = _assetsForAudio(selectedPcm);
+        if (list.isNotEmpty) {
+          resolvedFileHash = list.first['file_hash'] as String;
+        }
       }
     } else if (pcmHash != null && pcmHash.isNotEmpty) {
       if (_findAudio(pcmHash) == null) {
@@ -3049,11 +3201,12 @@ class MockLyraState {
     final trimmed = hashRes.value!;
     final existing = _findAudio(trimmed);
     if (existing != null) {
-      return ok(
-        _hydrateAudio(existing),
-        code: 201,
-        message: 'Create Audio success.',
-      );
+      return err(409, 'Conflict', 'UNIQUE constraint failed: Audio.pcm_hash');
+    }
+    final parentHash = (parentOpt.value ?? '').trim();
+    if (parentHash.isNotEmpty) {
+      final starErr = _validateStarTopology(trimmed, parentHash);
+      if (starErr != null) return starErr;
     }
 
     double durationSec = 0.0;
@@ -3106,9 +3259,44 @@ class MockLyraState {
     final peakOpt = _optDouble(params, 'true_peak');
     if (peakOpt.error != null) return peakOpt.error!;
 
-    final audio = _findAudio(hashRes.value!);
+    final pcmHash = hashRes.value!.trim();
+    if (pcmHash.isEmpty) {
+      return err(
+        400,
+        'InvalidValue',
+        "Value of key 'pcm_hash' should not be blank.",
+      );
+    }
+    final audio = _findAudio(pcmHash);
     if (audio == null) {
-      return err(404, 'AudioNotFound', 'Audio not found: ${hashRes.value}');
+      return err(404, 'AudioNotFound', 'Audio not found: $pcmHash');
+    }
+    final currentParent = ((audio['parent_hash'] as String?) ?? '').trim();
+    if (params.containsKey('parent_hash') && params['parent_hash'] != null) {
+      final newParent = parentOpt.value!.trim();
+      if (newParent.isNotEmpty) {
+        final starErr = _validateStarTopology(pcmHash, newParent);
+        if (starErr != null) return starErr;
+        if (newParent != currentParent) {
+          if (currentParent.isNotEmpty) {
+            return err(
+              409,
+              'Conflict',
+              'Audio conflict: Audio stream already belongs to another family. Detach it first.',
+            );
+          }
+          final referencedByTrack = _tracks.any(
+            (t) => ((t['pcm_hash'] as String?) ?? '').trim() == pcmHash,
+          );
+          if (referencedByTrack) {
+            return err(
+              409,
+              'Conflict',
+              'Audio conflict: Audio stream is currently referenced by another track and cannot be linked as a derived version.',
+            );
+          }
+        }
+      }
     }
     bool updated = false;
     for (final k in [
@@ -3122,7 +3310,7 @@ class MockLyraState {
       'true_peak',
     ]) {
       if (params.containsKey(k) && params[k] != null) {
-        audio[k] = params[k];
+        audio[k] = k == 'parent_hash' ? parentOpt.value!.trim() : params[k];
         updated = true;
       }
     }
@@ -3220,6 +3408,84 @@ class MockLyraState {
   }
 
   // ---------------------------------------------------------------------------
+  Map<String, dynamic>? _validateStarTopology(
+    String pcmHash,
+    String parentHash,
+  ) {
+    if (parentHash.isEmpty) return null;
+    if (parentHash == pcmHash) {
+      return err(
+        409,
+        'Conflict',
+        'Star topology violation: Audio cannot be its own parent.',
+      );
+    }
+    final parent = _findAudio(parentHash);
+    if (parent == null) {
+      return err(404, 'AudioNotFound', 'Parent Audio not found: $parentHash');
+    }
+    final grandParent = ((parent['parent_hash'] as String?) ?? '').trim();
+    if (grandParent.isNotEmpty) {
+      return err(
+        409,
+        'Conflict',
+        'Star topology violation: parent Audio is already a derived version.',
+      );
+    }
+    final hasChildren = _audios.any(
+      (a) => a['pcm_hash'] != pcmHash && a['parent_hash'] == pcmHash,
+    );
+    if (hasChildren) {
+      return err(
+        409,
+        'Conflict',
+        'Star topology violation: Audio with existing children cannot become a child.',
+      );
+    }
+    return null;
+  }
+
+  Map<String, dynamic> setFamilyRoot(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'pcm_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final newRootHash = hashRes.value!;
+    final target = _findAudio(newRootHash);
+    if (target == null) {
+      return err(404, 'AudioNotFound', 'Audio not found: $newRootHash');
+    }
+    final oldRootHash = ((target['parent_hash'] as String?) ?? '').trim();
+    var previousRoot = '';
+    if (oldRootHash.isNotEmpty && oldRootHash != newRootHash) {
+      final oldRoot = _findAudio(oldRootHash);
+      if (oldRoot != null) {
+        previousRoot = oldRootHash;
+        final siblings = _audios
+            .where(
+              (a) =>
+                  a['parent_hash'] == oldRootHash &&
+                  a['pcm_hash'] != newRootHash,
+            )
+            .toList();
+        target['parent_hash'] = '';
+        for (final sibling in siblings) {
+          sibling['parent_hash'] = newRootHash;
+        }
+        oldRoot['parent_hash'] = newRootHash;
+      } else {
+        target['parent_hash'] = '';
+      }
+    } else if (oldRootHash == newRootHash) {
+      target['parent_hash'] = '';
+    }
+    final versionsRes = getAudioVersions({'pcm_hash': newRootHash});
+    if (versionsRes['code'] != 200) return versionsRes;
+    return ok({
+      'root_pcm_hash': newRootHash,
+      'previous_root_pcm_hash': previousRoot,
+      'versions': versionsRes['data'],
+    });
+  }
+
   // Domain: Cover Art
   // ---------------------------------------------------------------------------
 
@@ -3969,15 +4235,36 @@ class MockLyraState {
     return null;
   }
 
+  static int _compareTrackAlbumPrimary(
+    Map<String, dynamic> a,
+    Map<String, dynamic> b,
+  ) {
+    final discCmp = ((a['disc_number'] as int?) ?? 1).compareTo(
+      (b['disc_number'] as int?) ?? 1,
+    );
+    if (discCmp != 0) return discCmp;
+    final aPos = a['position'] as int?;
+    final bPos = b['position'] as int?;
+    if (aPos == null && bPos != null) return 1;
+    if (aPos != null && bPos == null) return -1;
+    if (aPos != null && bPos != null && aPos != bPos) {
+      return aPos.compareTo(bPos);
+    }
+    return ((a['album_id'] as String?) ?? '').compareTo(
+      (b['album_id'] as String?) ?? '',
+    );
+  }
+
   Map<String, dynamic>? _resolveTrackCoverRaw(
     String trackId, {
     bool markCustom = true,
   }) {
     final direct = _resolveDirectImage(trackId, isCustom: markCustom);
     if (direct != null) return direct;
-    final albumLink = _trackAlbums
-        .where((l) => l['track_id'] == trackId)
-        .firstOrNull;
+    final albumLinks =
+        _trackAlbums.where((l) => l['track_id'] == trackId).toList()
+          ..sort(_compareTrackAlbumPrimary);
+    final albumLink = albumLinks.firstOrNull;
     if (albumLink != null) {
       return _resolveDirectImage(
         albumLink['album_id'] as String,
@@ -4503,7 +4790,7 @@ class MockLyraState {
     if (_findAsset(hash) == null) {
       return err(404, 'AssetNotFound', 'Asset not found: $hash');
     }
-    final record = _sourceData.where((s) => s['file_hash'] == hash).firstOrNull;
+    final record = _sourceData.where((s) => s['file_hash'] == hash).lastOrNull;
     if (record == null) {
       return err(404, 'NotFound', 'No Source_Data found for asset: $hash');
     }
@@ -5175,10 +5462,117 @@ class MockLyraState {
     });
   }
 
-  Map<String, dynamic> pruneCasOrphans(Map<String, dynamic> params) {
-    if (params.containsKey('dry_run') && params['dry_run'] is! bool) {
-      return err(400, 'InvalidValue', "Parameter 'dry_run' must be a boolean");
+  Map<String, dynamic> deleteTrack(Map<String, dynamic> params) {
+    final idRes = _reqString(params, 'id');
+    if (idRes.error != null) return idRes.error!;
+    final targetId = idRes.value!;
+    final idx = _tracks.indexWhere((t) => t['id'] == targetId);
+    if (idx == -1) {
+      return err(404, 'TrackNotFound', 'Track not found.');
     }
+    _tracks.removeAt(idx);
+    _trackArtists.removeWhere((l) => l['track_id'] == targetId);
+    _trackAlbums.removeWhere((l) => l['track_id'] == targetId);
+    for (final list in _playlistTracks.values) {
+      list.removeWhere((id) => id == targetId);
+    }
+    _entityTags.removeWhere((e) => e['entity_id'] == targetId);
+    _entityImages.removeWhere((e) => e['entity_id'] == targetId);
+    _entityTexts.removeWhere((e) => e['entity_id'] == targetId);
+    return ok({'id': targetId}, message: 'Delete Track success.');
+  }
+
+  Map<String, dynamic> deleteAudio(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'pcm_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final pcmHash = hashRes.value!.trim();
+    if (pcmHash.isEmpty) {
+      return err(400, 'InvalidValue', "Parameter 'pcm_hash' cannot be empty.");
+    }
+    final idx = _audios.indexWhere((a) => a['pcm_hash'] == pcmHash);
+    if (idx == -1) {
+      return err(404, 'AudioNotFound', 'Audio not found.');
+    }
+    final trackCount = _tracks.where((t) => t['pcm_hash'] == pcmHash).length;
+    if (trackCount > 0) {
+      return err(
+        409,
+        'Conflict',
+        'Audio conflict: audio stream is still referenced by $trackCount track(s).',
+      );
+    }
+    final childCount = _audios.where((a) => a['parent_hash'] == pcmHash).length;
+    if (childCount > 0) {
+      return err(
+        409,
+        'Conflict',
+        'Audio conflict: audio stream is the parent root of $childCount child version(s). Promote another root or detach children first.',
+      );
+    }
+    _audios.removeAt(idx);
+    _audioAssets.removeWhere((l) => l['pcm_hash'] == pcmHash);
+    return ok({'pcm_hash': pcmHash}, message: 'Delete Audio success.');
+  }
+
+  Map<String, dynamic> deleteAsset(Map<String, dynamic> params) {
+    final hashRes = _reqString(params, 'file_hash');
+    if (hashRes.error != null) return hashRes.error!;
+    final fileHash = hashRes.value!.trim();
+    if (fileHash.isEmpty) {
+      return err(400, 'InvalidValue', "Parameter 'file_hash' cannot be empty.");
+    }
+    final idx = _assets.indexWhere((a) => a['file_hash'] == fileHash);
+    if (idx == -1) {
+      return err(404, 'AssetNotFound', 'Asset not found.');
+    }
+    if (_images.any((i) => i['file_hash'] == fileHash)) {
+      return err(
+        409,
+        'Conflict',
+        'Asset conflict: asset is referenced by an image record.',
+      );
+    }
+    if (_texts.any((t) => t['file_hash'] == fileHash)) {
+      return err(
+        409,
+        'Conflict',
+        'Asset conflict: asset is referenced by a text record.',
+      );
+    }
+    final linkedPcms = _audioAssets
+        .where((l) => l['file_hash'] == fileHash)
+        .map((l) => l['pcm_hash']!)
+        .toSet();
+    for (final pcm in linkedPcms) {
+      final count = _audioAssets.where((l) => l['pcm_hash'] == pcm).length;
+      if (count <= 1) {
+        return err(
+          409,
+          'Conflict',
+          "Asset conflict: asset is the sole remaining physical container backing audio stream '$pcm'.",
+        );
+      }
+    }
+    _assets.removeAt(idx);
+    _audioAssets.removeWhere((l) => l['file_hash'] == fileHash);
+    _sourceData.removeWhere((s) => s['file_hash'] == fileHash);
+    return ok({'file_hash': fileHash}, message: 'Delete Asset success.');
+  }
+
+  Map<String, dynamic> pruneCasOrphans(Map<String, dynamic> params) {
+    for (final key in const [
+      'dry_run',
+      'prune_unreferenced_audio',
+      'prune_unreferenced_images',
+      'prune_unreferenced_texts',
+    ]) {
+      if (params.containsKey(key) && params[key] is! bool) {
+        return err(400, 'InvalidValue', "Parameter '$key' must be a boolean");
+      }
+    }
+    final pruneAudio = (params['prune_unreferenced_audio'] as bool?) ?? false;
+    final pruneImages = (params['prune_unreferenced_images'] as bool?) ?? false;
+    final pruneTexts = (params['prune_unreferenced_texts'] as bool?) ?? false;
     Set<String>? filterHashes;
     if (params.containsKey('file_hashes')) {
       final rawHashes = params['file_hashes'];
@@ -5203,12 +5597,208 @@ class MockLyraState {
     }
 
     final dryRun = (params['dry_run'] as bool?) ?? false;
-    final allOrphans = _collectCurrentOrphans();
+    final filterLower = filterHashes?.map((h) => h.toLowerCase()).toSet();
+    void expandAudioParents(
+      Map<String, String> parents,
+      Set<String> keptSet,
+    ) {
+      var expanded = true;
+      while (expanded) {
+        expanded = false;
+        for (final pcm in keptSet.toList()) {
+          final parent = parents[pcm] ?? '';
+          if (parent.isNotEmpty &&
+              parents.containsKey(parent) &&
+              keptSet.add(parent)) {
+            expanded = true;
+          }
+        }
+      }
+    }
+
+    final parentByAudio = <String, String>{};
+    final uncondKeptAudio = <String>{};
+    if (pruneAudio) {
+      for (final a in _audios) {
+        final pcm = a['pcm_hash'] as String;
+        parentByAudio[pcm] = ((a['parent_hash'] as String?) ?? '');
+      }
+      for (final t in _tracks) {
+        final pcm = t['pcm_hash'] as String?;
+        if (pcm != null && pcm.isNotEmpty) {
+          uncondKeptAudio.add(pcm);
+        }
+      }
+      expandAudioParents(parentByAudio, uncondKeptAudio);
+    }
+
+    final linkedImages = pruneImages
+        ? _entityImages
+              .map((e) => e['image_hash'] as String?)
+              .whereType<String>()
+              .toSet()
+        : null;
+    final linkedTexts = pruneTexts
+        ? _entityTexts
+              .map((e) => e['text_hash'] ?? '')
+              .where((h) => h.isNotEmpty)
+              .toSet()
+        : null;
+
+    final assetHashes = filterHashes == null
+        ? null
+        : _assets.map((a) => a['file_hash'] as String).toSet();
+    final pinnedAssets = filterHashes == null ? null : <String>{};
+    if (pinnedAssets != null) {
+      for (final link in _audioAssets) {
+        final pcm = link['pcm_hash'];
+        final fh = link['file_hash'];
+        if (fh == null || fh.isEmpty) continue;
+        if (!pruneAudio || (pcm != null && uncondKeptAudio.contains(pcm))) {
+          pinnedAssets.add(fh);
+        }
+      }
+      for (final img in _images) {
+        final ih = img['image_hash'] as String;
+        final fh = img['file_hash'] as String?;
+        if (fh == null || fh.isEmpty) continue;
+        if (!pruneImages || linkedImages!.contains(ih)) {
+          pinnedAssets.add(fh);
+        }
+      }
+      for (final txt in _texts) {
+        final th = txt['text_hash'] as String;
+        final fh = txt['file_hash'] as String?;
+        if (fh == null || fh.isEmpty) continue;
+        if (!pruneTexts || linkedTexts!.contains(th)) {
+          pinnedAssets.add(fh);
+        }
+      }
+    }
+
+    bool matchesFilter(String hash) =>
+        filterHashes == null ||
+        filterHashes.contains(hash) ||
+        filterLower!.contains(hash.toLowerCase());
+    bool requiresUnselectedBlob(String? hash) =>
+        filterHashes != null &&
+        hash != null &&
+        hash.isNotEmpty &&
+        assetHashes!.contains(hash) &&
+        !pinnedAssets!.contains(hash) &&
+        !matchesFilter(hash);
+
+    final candidateAudioSet = <String>{};
+    if (pruneAudio) {
+      final kept = Set<String>.from(uncondKeptAudio);
+      if (filterHashes != null) {
+        for (final pcm in parentByAudio.keys) {
+          if (kept.contains(pcm)) continue;
+          final linked = _audioAssets
+              .where((l) => l['pcm_hash'] == pcm)
+              .map((l) => l['file_hash']!)
+              .toList();
+          if (linked.any(requiresUnselectedBlob)) {
+            kept.add(pcm);
+          }
+        }
+        expandAudioParents(parentByAudio, kept);
+      }
+      for (final pcm in parentByAudio.keys) {
+        if (!kept.contains(pcm)) {
+          candidateAudioSet.add(pcm);
+        }
+      }
+    }
+
+    final candidateImageSet = <String>{};
+    if (pruneImages) {
+      for (final img in _images) {
+        final ih = img['image_hash'] as String;
+        final fh = img['file_hash'] as String?;
+        if (!linkedImages!.contains(ih) && !requiresUnselectedBlob(fh)) {
+          candidateImageSet.add(ih);
+        }
+      }
+    }
+
+    final candidateTextSet = <String>{};
+    if (pruneTexts) {
+      for (final txt in _texts) {
+        final th = txt['text_hash'] as String;
+        final fh = txt['file_hash'] as String?;
+        if (!linkedTexts!.contains(th) && !requiresUnselectedBlob(fh)) {
+          candidateTextSet.add(th);
+        }
+      }
+    }
+
+    final prunedAudioHashes = candidateAudioSet.toList()..sort();
+    final prunedImageHashes = candidateImageSet.toList()..sort();
+    final prunedTextHashes = candidateTextSet.toList()..sort();
+
+    final survivingReferenced = <String>{
+      for (final link in _audioAssets)
+        if (!candidateAudioSet.contains(link['pcm_hash'])) link['file_hash']!,
+      for (final img in _images)
+        if (!candidateImageSet.contains(img['image_hash']) &&
+            img['file_hash'] is String)
+          img['file_hash'] as String,
+      for (final txt in _texts)
+        if (!candidateTextSet.contains(txt['text_hash']) &&
+            txt['file_hash'] is String)
+          txt['file_hash'] as String,
+    };
+
+    final allOrphans = <Map<String, dynamic>>[];
+    if (candidateAudioSet.isEmpty &&
+        candidateImageSet.isEmpty &&
+        candidateTextSet.isEmpty) {
+      allOrphans.addAll(_collectCurrentOrphans());
+    } else {
+      for (final asset in _assets) {
+        final hash = asset['file_hash'] as String;
+        if (survivingReferenced.contains(hash)) continue;
+        final mime =
+            (asset['mime_type'] as String?) ?? 'application/octet-stream';
+        final assetType = (asset['asset_type'] as String?) ?? 'other';
+        final sdList = _sourceData
+            .where((s) => s['file_hash'] == hash)
+            .map(
+              (s) => {
+                'id': s['id'],
+                'source_type': s['source_type'],
+                'original_path': s['original_path'],
+                'created_at': s['created_at'],
+                'note': s['note'],
+              },
+            )
+            .toList();
+        final inspection = _orphanInspections[hash] != null
+            ? _cloneMap(_orphanInspections[hash]!)
+            : _defaultInspectionFor(assetType, mime);
+        allOrphans.add({
+          'file_hash': hash,
+          'source': 'db_orphan',
+          'path': MockLyraSeed.buildCasObjectPath(hash, mime),
+          'file_exists': true,
+          'file_size': (asset['file_size'] as int?) ?? 0,
+          'mime_type': mime,
+          'asset_type': assetType,
+          'created_at': asset['created_at'],
+          'source_data': sdList,
+          'inspection': inspection,
+        });
+      }
+      for (final o in _collectCurrentOrphans()) {
+        if (o['source'] != 'db_orphan') {
+          allOrphans.add(o);
+        }
+      }
+    }
     final matched = filterHashes == null
         ? allOrphans
-        : allOrphans
-              .where((o) => filterHashes!.contains(o['file_hash']))
-              .toList();
+        : allOrphans.where((o) => matchesFilter(o['file_hash'] as String)).toList();
 
     if (dryRun) {
       int dryRunBytes = 0;
@@ -5219,9 +5809,28 @@ class MockLyraState {
         'dry_run': true,
         'deleted_count': matched.length,
         'freed_bytes': dryRunBytes,
+        'pruned_audio_count': prunedAudioHashes.length,
+        'pruned_image_count': prunedImageHashes.length,
+        'pruned_text_count': prunedTextHashes.length,
+        'pruned_audio_hashes': prunedAudioHashes,
+        'pruned_image_hashes': prunedImageHashes,
+        'pruned_text_hashes': prunedTextHashes,
         'orphans': matched,
         'failed_files': <Map<String, dynamic>>[],
       });
+    }
+
+    if (candidateTextSet.isNotEmpty) {
+      _texts.removeWhere((t) => candidateTextSet.contains(t['text_hash']));
+    }
+    if (candidateImageSet.isNotEmpty) {
+      _images.removeWhere((i) => candidateImageSet.contains(i['image_hash']));
+    }
+    if (candidateAudioSet.isNotEmpty) {
+      _audios.removeWhere((a) => candidateAudioSet.contains(a['pcm_hash']));
+      _audioAssets.removeWhere(
+        (l) => candidateAudioSet.contains(l['pcm_hash']),
+      );
     }
 
     final deleted = <Map<String, dynamic>>[];
@@ -5266,6 +5875,12 @@ class MockLyraState {
       'dry_run': false,
       'deleted_count': deleted.length,
       'freed_bytes': freedBytes,
+      'pruned_audio_count': prunedAudioHashes.length,
+      'pruned_image_count': prunedImageHashes.length,
+      'pruned_text_count': prunedTextHashes.length,
+      'pruned_audio_hashes': prunedAudioHashes,
+      'pruned_image_hashes': prunedImageHashes,
+      'pruned_text_hashes': prunedTextHashes,
       'orphans': deleted,
       'failed_files': failedFiles,
     });
@@ -5771,6 +6386,21 @@ class MockLyraState {
       }
     }
 
+    final pinOpt = _optBool(params, 'pin_version');
+    if (pinOpt.error != null) {
+      return (target: null, error: pinOpt.error);
+    }
+    final prefFmtOpt = _optString(params, 'preferred_format');
+    if (prefFmtOpt.error != null) {
+      return (target: null, error: prefFmtOpt.error);
+    }
+    final fmtOpt = _optString(params, 'format');
+    if (fmtOpt.error != null) {
+      return (target: null, error: fmtOpt.error);
+    }
+    final pinVersion = pinOpt.value == true;
+    final preferredFormat = (prefFmtOpt.value ?? fmtOpt.value)?.trim();
+
     final filePath = (params['file_path'] as String?)?.trim();
     final fileHash = ((params['file_hash'] ?? params['asset_id']) as String?)
         ?.trim();
@@ -5852,15 +6482,28 @@ class MockLyraState {
         );
       }
       final trackPcm = (track['pcm_hash'] as String?) ?? '';
+      if (_findAudio(trackPcm) == null) {
+        return (
+          target: null,
+          error: err(404, 'AudioNotFound', 'Audio not found: $trackPcm'),
+        );
+      }
+      final selectedPcm =
+          _selectTrackPlaybackPcm(
+            trackPcm,
+            pinVersion: pinVersion,
+            preferredFormat: preferredFormat,
+          ) ??
+          trackPcm;
       final resolved = _resolveTargetByPcmHash(
-        trackPcm,
+        selectedPcm,
         fallbackDurationSec:
             ((track['duration'] as num?)?.toDouble() ?? 180000.0) / 1000.0,
       );
       if (resolved == null) {
         return (
           target: null,
-          error: err(404, 'AudioNotFound', 'Audio not found: $trackPcm'),
+          error: err(404, 'AudioNotFound', 'Audio not found: $selectedPcm'),
         );
       }
       return (target: resolved, error: null);
@@ -5874,6 +6517,143 @@ class MockLyraState {
       );
     }
     return (target: resolved, error: null);
+  }
+
+  static ({String format, bool isLossless, int rank}) _mockContainerInfo(
+    String mime,
+  ) {
+    final lower = mime.toLowerCase();
+    if (lower.contains('wav') || lower.contains('wave')) {
+      return (format: 'wav', isLossless: true, rank: 60);
+    }
+    if (lower.contains('aiff') || lower.contains('aif')) {
+      return (format: 'aiff', isLossless: true, rank: 50);
+    }
+    if (lower.contains('flac')) {
+      return (format: 'flac', isLossless: true, rank: 40);
+    }
+    if (lower.contains('alac')) {
+      return (format: 'alac', isLossless: true, rank: 35);
+    }
+    if (lower.contains('dff') || lower.contains('dsdiff')) {
+      return (format: 'dff', isLossless: true, rank: 30);
+    }
+    if (lower.contains('dsf')) {
+      return (format: 'dsf', isLossless: true, rank: 30);
+    }
+    if (lower.contains('dsd')) {
+      return (format: 'dsd', isLossless: true, rank: 30);
+    }
+    if (lower.contains('opus')) {
+      return (format: 'opus', isLossless: false, rank: 20);
+    }
+    if (lower.contains('aac') ||
+        lower.contains('m4a') ||
+        lower.contains('mp4')) {
+      return (format: 'm4a', isLossless: false, rank: 15);
+    }
+    if (lower.contains('ogg') || lower.contains('vorbis')) {
+      return (format: 'ogg', isLossless: false, rank: 12);
+    }
+    if (lower.contains('mpeg') || lower.contains('mp3')) {
+      return (format: 'mp3', isLossless: false, rank: 10);
+    }
+    return (format: '', isLossless: false, rank: 0);
+  }
+
+  Map<String, dynamic>? _selectPreferredAssetMap(
+    List<Map<String, dynamic>> assets,
+  ) {
+    if (assets.isEmpty) return null;
+    final sorted = List<Map<String, dynamic>>.from(assets)
+      ..sort((a, b) {
+        final aInfo = _mockContainerInfo((a['mime_type'] as String?) ?? '');
+        final bInfo = _mockContainerInfo((b['mime_type'] as String?) ?? '');
+        final rankCmp = bInfo.rank.compareTo(aInfo.rank);
+        if (rankCmp != 0) return rankCmp;
+        final aSize = (a['file_size'] as num?)?.toInt() ?? 0;
+        final bSize = (b['file_size'] as num?)?.toInt() ?? 0;
+        final sizeCmp = bSize.compareTo(aSize);
+        if (sizeCmp != 0) return sizeCmp;
+        return ((a['file_hash'] as String?) ?? '').compareTo(
+          (b['file_hash'] as String?) ?? '',
+        );
+      });
+    return sorted.first;
+  }
+
+  /// Mirrors Core `PlaybackService::resolve_track`: returns exact [trackPcm]
+  /// only when [pinVersion] is `true`; otherwise arbitrates the audio family
+  /// using AudioScorer precedence (`score DESC -> isLossless DESC -> fileSize DESC -> pcmHash ASC`).
+  String? _selectTrackPlaybackPcm(
+    String trackPcm, {
+    required bool pinVersion,
+    String? preferredFormat,
+    bool requireAsset = false,
+  }) {
+    final anchor = _findAudio(trackPcm);
+    if (anchor == null) return null;
+    if (pinVersion) {
+      if (requireAsset && _assetsForAudio(trackPcm).isEmpty) return null;
+      return trackPcm;
+    }
+
+    var parentHash = (anchor['parent_hash'] as String?) ?? '';
+    if (parentHash.isNotEmpty &&
+        parentHash != trackPcm &&
+        _findAudio(parentHash) == null) {
+      parentHash = '';
+    }
+    final masterHash = (parentHash.isEmpty || parentHash == trackPcm)
+        ? trackPcm
+        : parentHash;
+    final master = _findAudio(masterHash);
+    final family = <Map<String, dynamic>>[
+      ?master,
+      ..._audios.where(
+        (a) => a['pcm_hash'] != masterHash && a['parent_hash'] == masterHash,
+      ),
+    ];
+    if (family.isEmpty) return trackPcm;
+
+    final playable = family
+        .where(
+          (a) => _assetsForAudio((a['pcm_hash'] as String?) ?? '').isNotEmpty,
+        )
+        .toList();
+    if (playable.isEmpty) {
+      return requireAsset ? null : trackPcm;
+    }
+
+    final prefNorm = (preferredFormat ?? '').trim().toLowerCase();
+    final ranked = playable
+        .map((audio) {
+          final pcm = (audio['pcm_hash'] as String?) ?? '';
+          final bestAsset = _selectPreferredAssetMap(_assetsForAudio(pcm));
+          final info = _mockContainerInfo(
+            (bestAsset?['mime_type'] as String?) ?? '',
+          );
+          var score = (audio['quality_score'] as num?)?.toInt() ?? 0;
+          if (info.isLossless) score += 500;
+          if (prefNorm.isNotEmpty && info.format == prefNorm) score += 1000;
+          return (
+            pcm: pcm,
+            score: score,
+            isLossless: info.isLossless ? 1 : 0,
+            fileSize: (bestAsset?['file_size'] as num?)?.toInt() ?? 0,
+          );
+        })
+        .toList()
+      ..sort((a, b) {
+        final sCmp = b.score.compareTo(a.score);
+        if (sCmp != 0) return sCmp;
+        final lCmp = b.isLossless.compareTo(a.isLossless);
+        if (lCmp != 0) return lCmp;
+        final fCmp = b.fileSize.compareTo(a.fileSize);
+        if (fCmp != 0) return fCmp;
+        return a.pcm.compareTo(b.pcm);
+      });
+    return ranked.first.pcm;
   }
 
   MockResolvedAudioTarget? _resolveTargetByPcmHash(

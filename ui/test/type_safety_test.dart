@@ -19,10 +19,12 @@ import 'package:ui/core/repositories/work_repository.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
+import 'package:ui/core/repositories/text_repository.dart' show TextAssetRecord;
 import 'package:ui/features/models/album.dart';
 import 'package:ui/features/models/artist.dart';
 import 'package:ui/features/models/audio.dart';
 import 'package:ui/features/albums/album_detail_view.dart';
+import 'package:ui/features/works/work_detail_view.dart';
 import 'package:ui/features/artists/artist_detail_view.dart';
 import 'package:ui/features/cas_pool/cas_view.dart';
 import 'package:ui/features/models/cas_object.dart';
@@ -34,13 +36,13 @@ import 'package:ui/features/models/track_probe.dart';
 import 'package:ui/features/models/tag.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/models/work.dart';
+import 'package:ui/core/models/audio_version_comparison.dart';
 import 'package:ui/core/models/waveform_data.dart';
 import 'package:ui/features/player/models/lyrics.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 import 'package:ui/features/shell/app_shell.dart';
 import 'package:ui/features/shell/sidebar.dart';
-import 'package:ui/features/tracks/tracks_view.dart';
 
 Widget buildTestApp({MusicService? musicService}) {
   final service = musicService ?? CoreMusicService(bridge: MockLyraBridge());
@@ -262,6 +264,10 @@ class EmptyMusicService implements MusicService {
   Future<SourceData?> getSourceData(String fileHash) async => null;
 
   @override
+  Future<SourceData> createSourceData(SourceData sourceData) async =>
+      sourceData;
+
+  @override
   Future<Asset?> getAsset(String fileHash) async => null;
 
   @override
@@ -271,7 +277,40 @@ class EmptyMusicService implements MusicService {
   Future<List<Audio>> getAudioVersions(String pcmHash) async => [];
 
   @override
+  Future<List<Track>> getTracksByPcmHash(String pcmHash) async => [];
+
+  @override
   Future<void> switchTrackAudio(String trackId, String newPcmHash) async {}
+
+  @override
+  Future<void> updateAudioParent(String pcmHash, String? parentHash) async {}
+
+  @override
+  Future<List<Audio>> setFamilyRoot(String pcmHash) async => const [];
+
+  @override
+  Future<AudioVersionComparison> compareAudioVersions({
+    String? trackId,
+    List<String>? pcmHashes,
+    String? preferredFormat,
+  }) async => const AudioVersionComparison(
+    recommendedMaster: '',
+    versions: [],
+  );
+
+  @override
+  Future<IngestAssetResult> ingestAsset(
+    String sourcePath, {
+    String? sourceType,
+    String? note,
+  }) async => const IngestAssetResult(
+    fileHash: '',
+    assetType: 'audio',
+    mimeType: '',
+    fileSize: 0,
+    pcmHash: '',
+    raw: {},
+  );
 
   @override
   Future<void> addTrackToPlaylist(String playlistId, String trackId) async {}
@@ -291,12 +330,36 @@ class EmptyMusicService implements MusicService {
   ) async {}
 
   @override
-  Future<Track> updateTrack(Track track, {bool clearWork = false}) async =>
-      track;
+  Future<Track> updateTrack(
+    Track track, {
+    bool clearWork = false,
+    bool syncAlbumRelation = true,
+    String? targetAlbumId,
+    int? previousTrackNumber,
+    int? previousDiscNumber,
+  }) async => track;
 
   @override
   Future<Track> updateTrackWork(String trackId, String? workId) async =>
       Track(id: trackId, workId: workId);
+
+  @override
+  Future<void> deleteTrack(String trackId) async {}
+
+  @override
+  Future<void> deleteAudio(String pcmHash) async {}
+
+  @override
+  Future<void> deleteAsset(String fileHash) async {}
+
+  @override
+  Future<void> updateTrackAlbum(
+    String trackId,
+    String albumId, {
+    int? position,
+    int? discNumber,
+    bool clearDiscNumber = false,
+  }) async {}
 
   @override
   Future<WaveformData> getWaveform(
@@ -309,6 +372,44 @@ class EmptyMusicService implements MusicService {
     String trackId, {
     String? language,
   }) async => null;
+
+  @override
+  Future<List<TextAssetRecord>> getEntityTexts(
+    String entityId, {
+    String? role,
+    String? language,
+  }) async => const [];
+
+  @override
+  Future<TextAssetRecord> getText({
+    String? textHash,
+    String? entityId,
+    String? role,
+    String? language,
+  }) async => TextAssetRecord(textHash: textHash ?? '', fileHash: '');
+
+  @override
+  Future<TextAssetRecord> saveText({
+    required String entityId,
+    required String role,
+    String? content,
+    String? format,
+    String? language,
+    String? textHash,
+  }) async => TextAssetRecord(
+    textHash: textHash ?? 'mock-text',
+    fileHash: 'mock-file',
+    role: role,
+    format: format ?? 'txt',
+    language: language ?? '',
+    content: content,
+  );
+
+  @override
+  Future<void> unlinkText({
+    required String entityId,
+    required String textHash,
+  }) async {}
 
   @override
   Future<ImageAsset?> getTrackCover(String trackId) async => null;
@@ -908,28 +1009,22 @@ void main() {
           findsOneWidget,
         );
 
-        // 3. Click a work row to scope tracks
+        // 3. Click a work row to open independent WorkDetailView
         await tester.tap(find.text('Hotel California').first);
         await tester.pumpAndSettle();
-        expect(find.text('Tracks Library'), findsOneWidget);
+        expect(find.byType(WorkDetailView), findsOneWidget);
         expect(
           find.descendant(
-            of: find.byType(TracksView),
-            matching: find.text('Work: Hotel California'),
+            of: find.byType(WorkDetailView),
+            matching: find.text('Hotel California'),
           ),
-          findsOneWidget,
+          findsWidgets,
         );
 
-        // 4. Click clear filter (X icon)
-        await tester.tap(find.byIcon(LucideIcons.x).first);
+        // 4. Navigate back to WorksView
+        await tester.tap(find.byIcon(LucideIcons.arrowLeft).first);
         await tester.pumpAndSettle();
-        expect(
-          find.descendant(
-            of: find.byType(TracksView),
-            matching: find.text('Work: Hotel California'),
-          ),
-          findsNothing,
-        );
+        expect(find.text('Musical Works'), findsOneWidget);
 
         // 5. Click on Albums tab
         await tester.tap(find.text('Albums').first);

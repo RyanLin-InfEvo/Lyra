@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../../core/bridge/lyra_bridge.dart' show formatBridgeError;
 import '../../../design_system/contracts/lyra_contracts.dart';
 import '../../../design_system/factory/lyra_design_system_scope.dart';
 import '../../../design_system/tokens/lyra_tokens.dart';
@@ -43,6 +44,8 @@ class OrphanInspectionDialog extends StatefulWidget {
 }
 
 class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
+  static const double _dialogMaxWidth = 680.0;
+
   late final ScrollController _scrollController;
   List<CasOrphanItem> _orphans = const [];
   List<CasPruneFailedFile> _failedFiles = const [];
@@ -50,8 +53,51 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
   final Set<String> _selectedHashes = {};
   final Set<String> _expandedHashes = {};
   bool _isLoading = true;
+  bool _isRefreshingPreview = false;
   bool _isDeleting = false;
+  bool _pruneUnreferencedAudio = false;
+  bool _pruneUnreferencedImages = false;
+  bool _pruneUnreferencedTexts = false;
+  int _prunedAudioCount = 0;
+  int _prunedImageCount = 0;
+  int _prunedTextCount = 0;
+  int _inspectSeq = 0;
   String? _errorMessage;
+
+  int get _totalEntityGcCount =>
+      _prunedAudioCount + _prunedImageCount + _prunedTextCount;
+
+  bool get _canConfirmEntityOnly =>
+      _selectedHashes.isEmpty &&
+      _totalEntityGcCount > 0 &&
+      !_isLoading &&
+      !_isRefreshingPreview &&
+      !_isDeleting &&
+      _errorMessage == null;
+
+  bool get _canConfirmDelete =>
+      !_isLoading &&
+      !_isRefreshingPreview &&
+      !_isDeleting &&
+      (_selectedHashes.isNotEmpty || _canConfirmEntityOnly);
+
+  Widget _wrapActions(BuildContext context, List<Widget> actions) {
+    const maxInnerWidth = _dialogMaxWidth - 48.0;
+    final viewportWidth = MediaQuery.maybeSizeOf(context)?.width;
+    final maxRowWidth = viewportWidth != null
+        ? (viewportWidth - 48.0).clamp(0.0, maxInnerWidth)
+        : maxInnerWidth;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxRowWidth),
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: LyraSpacing.sm,
+        runSpacing: LyraSpacing.xs,
+        children: actions,
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -76,29 +122,57 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
     super.dispose();
   }
 
-  Future<void> _runDryRunInspection() async {
+  Future<void> _runDryRunInspection({bool selectionOnly = false}) async {
+    final seq = ++_inspectSeq;
+    final List<String>? requestedHashes = selectionOnly
+        ? (_selectedHashes.isEmpty
+              ? const <String>[]
+              : _selectedHashes.toList())
+        : null;
     setState(() {
-      _isLoading = true;
+      if (selectionOnly) {
+        _isRefreshingPreview = true;
+      } else {
+        _isLoading = true;
+        _isRefreshingPreview = false;
+        _failedFiles = const [];
+        _lastDeletedCount = 0;
+      }
       _errorMessage = null;
-      _failedFiles = const [];
-      _lastDeletedCount = 0;
     });
     try {
-      final result = await widget.controller.inspectOrphans();
-      if (!mounted) return;
+      final result = await widget.controller.inspectOrphans(
+        fileHashes: requestedHashes,
+        pruneUnreferencedAudio: _pruneUnreferencedAudio,
+        pruneUnreferencedImages: _pruneUnreferencedImages,
+        pruneUnreferencedTexts: _pruneUnreferencedTexts,
+      );
+      if (!mounted || seq != _inspectSeq) return;
+      final err = widget.controller.lastErrorMessage;
+      final hasError = err != null && err.isNotEmpty;
       setState(() {
-        _orphans = result.orphans;
-        _selectedHashes
-          ..clear()
-          ..addAll(result.orphans.map((o) => o.fileHash));
+        if (!selectionOnly) {
+          _orphans = result.orphans;
+          _selectedHashes
+            ..clear()
+            ..addAll(result.orphans.map((o) => o.fileHash));
+        }
+        _prunedAudioCount = hasError ? 0 : result.prunedAudioCount;
+        _prunedImageCount = hasError ? 0 : result.prunedImageCount;
+        _prunedTextCount = hasError ? 0 : result.prunedTextCount;
         _isLoading = false;
-        _errorMessage = widget.controller.lastErrorMessage;
+        _isRefreshingPreview = false;
+        _errorMessage = err;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _inspectSeq) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = e.toString();
+        _isRefreshingPreview = false;
+        _prunedAudioCount = 0;
+        _prunedImageCount = 0;
+        _prunedTextCount = 0;
+        _errorMessage = formatBridgeError(e);
       });
     }
   }
@@ -126,6 +200,12 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
           ..addAll(_orphans.map((o) => o.fileHash));
       }
     });
+    if (widget.initialOrphans == null &&
+        (_pruneUnreferencedAudio ||
+            _pruneUnreferencedImages ||
+            _pruneUnreferencedTexts)) {
+      _runDryRunInspection(selectionOnly: true);
+    }
   }
 
   void _toggleSelection(String fileHash) {
@@ -136,6 +216,12 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
         _selectedHashes.add(fileHash);
       }
     });
+    if (widget.initialOrphans == null &&
+        (_pruneUnreferencedAudio ||
+            _pruneUnreferencedImages ||
+            _pruneUnreferencedTexts)) {
+      _runDryRunInspection(selectionOnly: true);
+    }
   }
 
   void _toggleExpanded(String fileHash) {
@@ -149,17 +235,24 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
   }
 
   Future<void> _confirmDelete() async {
-    if (_isDeleting || _selectedHashes.isEmpty) return;
+    if (!_canConfirmDelete) {
+      return;
+    }
     setState(() {
       _isDeleting = true;
       _errorMessage = null;
       _failedFiles = const [];
       _lastDeletedCount = 0;
     });
-    final selected = _selectedHashes.toList();
+    final selected = _selectedHashes.isEmpty
+        ? const <String>[]
+        : _selectedHashes.toList();
     final result = await widget.controller.pruneOrphans(
       dryRun: false,
       fileHashes: selected,
+      pruneUnreferencedAudio: _pruneUnreferencedAudio,
+      pruneUnreferencedImages: _pruneUnreferencedImages,
+      pruneUnreferencedTexts: _pruneUnreferencedTexts,
     );
     if (!mounted) return;
     if (result['skipped'] == true) {
@@ -176,16 +269,58 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
       });
       return;
     }
-    final failedFiles = CasPruneResult.fromJson(result).failedFiles;
+    final parsedResult = CasPruneResult.fromJson(result);
+    final failedFiles = parsedResult.failedFiles;
+    final prunedEntityCount = parsedResult.totalPrunedEntities;
     final deletedCount = (result['deleted_count'] as int?) ?? 0;
     final hasPostCommitDbUnlinkFailure = failedFiles.any(
       (f) => f.isDbOrphan && f.stage == 'remove',
     );
     if (failedFiles.isNotEmpty) {
-      if ((deletedCount > 0 || hasPostCommitDbUnlinkFailure) &&
+      if ((deletedCount > 0 ||
+              prunedEntityCount > 0 ||
+              hasPostCommitDbUnlinkFailure) &&
           widget.onPruned != null) {
         await widget.onPruned!(result);
         if (!mounted) return;
+      }
+      if (widget.initialOrphans == null &&
+          (selected.isEmpty ||
+              _totalEntityGcCount > 0 ||
+              prunedEntityCount > 0)) {
+        final seq = ++_inspectSeq;
+        final refreshed = await widget.controller.inspectOrphans(
+          pruneUnreferencedAudio: _pruneUnreferencedAudio,
+          pruneUnreferencedImages: _pruneUnreferencedImages,
+          pruneUnreferencedTexts: _pruneUnreferencedTexts,
+        );
+        if (!mounted || seq != _inspectSeq) return;
+        final refreshError = widget.controller.lastErrorMessage;
+        if (refreshError != null && refreshError.isNotEmpty) {
+          setState(() {
+            _isDeleting = false;
+            _failedFiles = failedFiles;
+            _lastDeletedCount = deletedCount;
+            _errorMessage = refreshError;
+          });
+          return;
+        }
+        final refreshedHashes = refreshed.orphans.map((o) => o.fileHash).toSet();
+        setState(() {
+          _isDeleting = false;
+          _errorMessage = null;
+          _failedFiles = failedFiles;
+          _lastDeletedCount = deletedCount;
+          _orphans = refreshed.orphans;
+          _prunedAudioCount = refreshed.prunedAudioCount;
+          _prunedImageCount = refreshed.prunedImageCount;
+          _prunedTextCount = refreshed.prunedTextCount;
+          _expandedHashes.removeWhere((h) => !refreshedHashes.contains(h));
+          _selectedHashes
+            ..clear()
+            ..addAll(refreshedHashes);
+        });
+        return;
       }
       final failedHashesLower = failedFiles
           .map((f) => f.fileHash.toLowerCase())
@@ -244,7 +379,7 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
             padding: const EdgeInsets.all(LyraSpacing.xl),
             child: ConstrainedBox(
               constraints: const BoxConstraints(
-                maxWidth: 680.0,
+                maxWidth: _dialogMaxWidth,
                 maxHeight: 620.0,
               ),
               child: LyraDialog(
@@ -259,36 +394,145 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
                   style: LyraTypography.muted(tokens),
                 ),
                 actions: [
-                  LyraButton.ghost(
-                    key: const Key('orphan_dialog_cancel_button'),
-                    size: LyraButtonSize.sm,
-                    onPressed: _isDeleting ? null : widget.onClose,
-                    child: Text(
-                      _orphans.isEmpty && _failedFiles.isNotEmpty
-                          ? 'Close'
-                          : 'Cancel',
+                  _wrapActions(context, [
+                    LyraButton.ghost(
+                      key: const Key('orphan_dialog_cancel_button'),
+                      size: LyraButtonSize.sm,
+                      onPressed: _isDeleting ? null : widget.onClose,
+                      child: Text(
+                        !_isLoading &&
+                                _orphans.isEmpty &&
+                                (_failedFiles.isNotEmpty ||
+                                    _totalEntityGcCount == 0)
+                            ? 'Close'
+                            : 'Cancel',
+                      ),
                     ),
-                  ),
-                  LyraButton.destructive(
-                    key: const Key('orphan_dialog_confirm_button'),
-                    size: LyraButtonSize.sm,
-                    onPressed: (_isLoading || _isDeleting || selectedCount == 0)
-                        ? null
-                        : _confirmDelete,
-                    child: Text(
-                      _isDeleting
-                          ? 'Deleting...'
-                          : selectedCount > 0
-                          ? 'Delete ($selectedCount)'
-                          : 'Delete',
+                    LyraButton.destructive(
+                      key: const Key('orphan_dialog_confirm_button'),
+                      size: LyraButtonSize.sm,
+                      onPressed: _canConfirmDelete ? _confirmDelete : null,
+                      child: Text(
+                        _isDeleting
+                            ? 'Deleting...'
+                            : selectedCount > 0
+                            ? 'Delete ($selectedCount)'
+                            : _canConfirmEntityOnly
+                            ? 'Delete Records ($_totalEntityGcCount)'
+                            : 'Delete',
+                      ),
                     ),
-                  ),
+                  ]),
                 ],
-                child: _buildBody(tokens),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (widget.initialOrphans == null) ...[
+                      _buildEntityGcOptions(tokens),
+                      const SizedBox(height: LyraSpacing.sm),
+                    ],
+                    _buildBody(tokens),
+                  ],
+                ),
               ),
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildEntityGcOptions(LyraThemeTokens tokens) {
+    final disabled = _isDeleting;
+    final parts = <String>[
+      if (_prunedAudioCount > 0) '$_prunedAudioCount audio',
+      if (_prunedImageCount > 0) '$_prunedImageCount image',
+      if (_prunedTextCount > 0) '$_prunedTextCount text',
+    ];
+    return Container(
+      key: const Key('orphan_gc_options_panel'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: LyraSpacing.md,
+        vertical: LyraSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: tokens.secondary.withValues(alpha: 0.3),
+        borderRadius: LyraRadius.smRadius,
+        border: Border.all(color: tokens.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Also include unreferenced metadata records (opt-in)',
+            style: LyraTypography.small(tokens).copyWith(
+              fontWeight: FontWeight.w600,
+              color: tokens.textMuted,
+              fontSize: 11.5,
+            ),
+          ),
+          const SizedBox(height: LyraSpacing.xs),
+          Wrap(
+            spacing: LyraSpacing.md,
+            runSpacing: LyraSpacing.xs,
+            children: [
+              LyraCheckbox(
+                key: const Key('orphan_gc_audio_checkbox'),
+                value: _pruneUnreferencedAudio,
+                onChanged: disabled
+                    ? null
+                    : (v) {
+                        setState(() => _pruneUnreferencedAudio = v);
+                        _runDryRunInspection();
+                      },
+                label: Text(
+                  'Unreferenced audio',
+                  style: LyraTypography.small(tokens),
+                ),
+              ),
+              LyraCheckbox(
+                key: const Key('orphan_gc_images_checkbox'),
+                value: _pruneUnreferencedImages,
+                onChanged: disabled
+                    ? null
+                    : (v) {
+                        setState(() => _pruneUnreferencedImages = v);
+                        _runDryRunInspection();
+                      },
+                label: Text(
+                  'Unreferenced images',
+                  style: LyraTypography.small(tokens),
+                ),
+              ),
+              LyraCheckbox(
+                key: const Key('orphan_gc_texts_checkbox'),
+                value: _pruneUnreferencedTexts,
+                onChanged: disabled
+                    ? null
+                    : (v) {
+                        setState(() => _pruneUnreferencedTexts = v);
+                        _runDryRunInspection();
+                      },
+                label: Text(
+                  'Unreferenced texts',
+                  style: LyraTypography.small(tokens),
+                ),
+              ),
+            ],
+          ),
+          if (parts.isNotEmpty) ...[
+            const SizedBox(height: LyraSpacing.xs),
+            Text(
+              '${_selectedHashes.isEmpty ? 'Will remove' : 'Will also remove'} ${parts.join(', ')} record(s). Parent roots of live versions are preserved.',
+              key: const Key('orphan_gc_preview_summary'),
+              style: LyraTypography.small(
+                tokens,
+              ).copyWith(color: tokens.textMuted, fontSize: 11.5),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -331,22 +575,34 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
     }
 
     if (_orphans.isEmpty) {
+      final hasQueuedEntities = _totalEntityGcCount > 0;
+      final recordNoun = _totalEntityGcCount == 1 ? 'record' : 'records';
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: LyraSpacing.xl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(LucideIcons.circleCheck, size: 28.0, color: tokens.success),
+            Icon(
+              hasQueuedEntities
+                  ? LucideIcons.alertCircle
+                  : LucideIcons.circleCheck,
+              size: 28.0,
+              color: hasQueuedEntities ? tokens.warning : tokens.success,
+            ),
             const SizedBox(height: LyraSpacing.sm),
             Text(
-              'No orphaned blobs found.',
+              hasQueuedEntities
+                  ? 'No orphaned files on disk.'
+                  : 'No orphaned blobs found.',
               style: LyraTypography.p(
                 tokens,
               ).copyWith(fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: LyraSpacing.xs),
             Text(
-              'All physical CAS objects and database records are currently referenced.',
+              hasQueuedEntities
+                  ? '$_totalEntityGcCount unreferenced library $recordNoun queued for opt-in cleanup.'
+                  : 'All physical CAS objects and database records are currently referenced.',
               style: LyraTypography.muted(tokens),
             ),
           ],
@@ -420,6 +676,27 @@ class _OrphanInspectionDialogState extends State<OrphanInspectionDialog> {
             ],
           ),
         ),
+        if (_isRefreshingPreview) ...[
+          const SizedBox(height: LyraSpacing.xs),
+          Text(
+            'Updating cleanup preview...',
+            key: const Key('orphan_preview_refreshing_hint'),
+            style: LyraTypography.small(tokens).copyWith(
+              color: tokens.textMuted,
+            ),
+          ),
+        ] else if (_selectedHashes.isEmpty &&
+            _errorMessage == null &&
+            _totalEntityGcCount == 0) ...[
+          const SizedBox(height: LyraSpacing.xs),
+          Text(
+            'Select at least one file to prune.',
+            key: const Key('orphan_select_hint'),
+            style: LyraTypography.small(tokens).copyWith(
+              color: tokens.textMuted,
+            ),
+          ),
+        ],
         const SizedBox(height: LyraSpacing.sm),
 
         // Scrollable Orphan Rows

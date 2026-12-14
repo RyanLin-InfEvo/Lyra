@@ -8,12 +8,38 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../../../core/repositories/text_repository.dart' show TextAssetRecord;
 import '../../../../design_system/contracts/lyra_contracts.dart';
 import '../../../../design_system/factory/lyra_design_system_scope.dart';
 import '../../../../design_system/tokens/lyra_tokens.dart';
 import '../../../../design_system/widgets/lyra_button.dart';
+import '../../../common/dialogs/entity_text_manager_sheet.dart'
+    show formatTextVariantLabel;
 import '../../controllers/playback_queue_controller.dart';
 import '../../models/lyrics.dart';
+
+/// Builds display labels for lyric [variants], appending a short `text_hash`
+/// suffix only when two or more variants share the same base label.
+List<String> _buildVariantChipLabels(List<TextAssetRecord> variants) {
+  final baseLabels = [for (final v in variants) formatTextVariantLabel(v)];
+  final counts = <String, int>{};
+  for (final label in baseLabels) {
+    counts[label] = (counts[label] ?? 0) + 1;
+  }
+  return [
+    for (int i = 0; i < variants.length; i++)
+      () {
+        final base = baseLabels[i];
+        if ((counts[base] ?? 0) <= 1) return base;
+        final trimmedHash = variants[i].textHash.trim();
+        if (trimmedHash.isEmpty) return base;
+        final suffix = trimmedHash.length > 8
+            ? trimmedHash.substring(0, 8)
+            : trimmedHash;
+        return '$base ($suffix)';
+      }(),
+  ];
+}
 
 /// Lyrics tab component displaying synced or plain lyrics with auto-scrolling,
 /// active line highlighting, manual scroll detection, and empty state.
@@ -22,6 +48,9 @@ class LyricsTab extends StatefulWidget {
   final PlaybackQueueController playbackController;
   final ValueListenable<Duration>? positionNotifier;
   final VoidCallback? onReloadLyrics;
+  final List<TextAssetRecord> variants;
+  final String? selectedTextHash;
+  final ValueChanged<TextAssetRecord>? onSelectVariant;
 
   const LyricsTab({
     super.key,
@@ -29,6 +58,9 @@ class LyricsTab extends StatefulWidget {
     this.positionNotifier,
     this.lyrics,
     this.onReloadLyrics,
+    this.variants = const [],
+    this.selectedTextHash,
+    this.onSelectVariant,
   });
 
   @override
@@ -199,15 +231,87 @@ class _LyricsTabState extends State<LyricsTab> {
   Widget build(BuildContext context) {
     final tokens = LyraDesignSystemScope.of(context).tokens;
     final lyrics = widget.lyrics;
+    final chipLabels = widget.variants.length > 1
+        ? _buildVariantChipLabels(widget.variants)
+        : const <String>[];
+
+    final content = lyrics == null || lyrics.lines.isEmpty
+        ? _buildEmptyState(tokens)
+        : lyrics.isSynced
+        ? _buildSyncedLyrics(tokens, lyrics)
+        : _buildUnsyncedLyrics(tokens, lyrics);
 
     return RepaintBoundary(
       child: Container(
         color: tokens.background,
-        child: lyrics == null || lyrics.lines.isEmpty
-            ? _buildEmptyState(tokens)
-            : lyrics.isSynced
-            ? _buildSyncedLyrics(tokens, lyrics)
-            : _buildUnsyncedLyrics(tokens, lyrics),
+        child: widget.variants.length > 1
+            ? Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      LyraSpacing.md,
+                      LyraSpacing.sm,
+                      LyraSpacing.md,
+                      0.0,
+                    ),
+                    child: SingleChildScrollView(
+                      key: const Key('lyrics_variant_selector'),
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (int i = 0; i < widget.variants.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 6.0),
+                            _buildVariantChip(
+                              tokens: tokens,
+                              variant: widget.variants[i],
+                              label: chipLabels[i],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  Expanded(child: content),
+                ],
+              )
+            : content,
+      ),
+    );
+  }
+
+  Widget _buildVariantChip({
+    required LyraThemeTokens tokens,
+    required TextAssetRecord variant,
+    required String label,
+  }) {
+    final isSelected = variant.textHash == widget.selectedTextHash;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        key: Key('lyrics_variant_chip_${variant.textHash}'),
+        onTap: () => widget.onSelectVariant?.call(variant),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 3.0),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? tokens.primary
+                : tokens.secondary.withValues(alpha: 0.5),
+            borderRadius: LyraRadius.smRadius,
+            border: Border.all(
+              color: isSelected ? tokens.primary : tokens.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: LyraTypography.small(tokens).copyWith(
+              fontSize: 11.0,
+              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+              color: isSelected
+                  ? tokens.primaryForeground
+                  : tokens.text.withValues(alpha: 0.78),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -231,7 +335,7 @@ class _LyricsTabState extends State<LyricsTab> {
                 child: Icon(
                   LucideIcons.mic,
                   size: 28.0,
-                  color: tokens.textMuted,
+                  color: tokens.text.withValues(alpha: 0.78),
                 ),
               ),
             ),

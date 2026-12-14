@@ -4,7 +4,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../design_system/contracts/lyra_contracts.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
+import '../../design_system/widgets/lyra_button.dart';
 import '../../widgets/lyra_local_image.dart';
 import '../common/collection_detail_view.dart';
 import '../models/album.dart';
@@ -29,11 +31,21 @@ class AlbumDetailView extends StatelessWidget {
   final ValueChanged<Track>? onTrackSelected;
   final ValueChanged<Track>? onPlayNext;
   final ValueChanged<Track>? onAddToQueue;
+  final void Function(List<Track> orderedTracks, int oldIndex, int newIndex)?
+  onReorderTracks;
+  final void Function(
+    List<Track> orderedTracks,
+    int oldIndex,
+    int newIndex,
+    int? targetDisc,
+  )?
+  onDiscAwareReorderTracks;
   final ValueChanged<Track>? onInspectAudio;
   final ValueChanged<Track>? onManageTrackTags;
   final ValueChanged<Track>? onAssignTrackWork;
   final VoidCallback? onManageEntityTags;
   final VoidCallback? onManageArtwork;
+  final VoidCallback? onManageTexts;
   final VoidCallback? onEditEntity;
   final VoidCallback? onDeleteEntity;
   final int entityTagsRevision;
@@ -75,11 +87,14 @@ class AlbumDetailView extends StatelessWidget {
     this.onTrackSelected,
     this.onPlayNext,
     this.onAddToQueue,
+    this.onReorderTracks,
+    this.onDiscAwareReorderTracks,
     this.onInspectAudio,
     this.onManageTrackTags,
     this.onAssignTrackWork,
     this.onManageEntityTags,
     this.onManageArtwork,
+    this.onManageTexts,
     this.onEditEntity,
     this.onDeleteEntity,
     this.entityTagsRevision = 0,
@@ -100,27 +115,47 @@ class AlbumDetailView extends StatelessWidget {
     this.showHeader,
   });
 
-  List<Track> _sortedTracks() {
+  static List<Track> sortTracksCanonical(List<Track> tracks) {
     final sorted = List<Track>.from(tracks);
     sorted.sort((a, b) {
       final discCompare = (a.discNumber ?? 1).compareTo(b.discNumber ?? 1);
       if (discCompare != 0) return discCompare;
-      final trackCompare = (a.trackNumber ?? 9999).compareTo(
-        b.trackNumber ?? 9999,
-      );
-      if (trackCompare != 0) return trackCompare;
-      return a.displayTitle.compareTo(b.displayTitle);
+      final aPos = a.trackNumber;
+      final bPos = b.trackNumber;
+      if (aPos == null && bPos != null) return 1;
+      if (aPos != null && bPos == null) return -1;
+      if (aPos != null && bPos != null && aPos != bPos) {
+        return aPos.compareTo(bPos);
+      }
+      final titleCompare = (a.title ?? '').compareTo(b.title ?? '');
+      if (titleCompare != 0) return titleCompare;
+      return a.id.compareTo(b.id);
     });
     return sorted;
   }
 
+  List<Track> _sortedTracks() => sortTracksCanonical(tracks);
+
   @override
   Widget build(BuildContext context) {
     final orderedTracks = _sortedTracks();
+    final distinctDiscCount = orderedTracks
+        .map(
+          (t) =>
+              (t.discNumber != null && t.discNumber! >= 1) ? t.discNumber! : 1,
+        )
+        .toSet()
+        .length;
+    final declaredDiscs = album.totalDiscs ?? 0;
+    final discCount = orderedTracks.isEmpty
+        ? declaredDiscs
+        : (distinctDiscCount > declaredDiscs
+              ? distinctDiscCount
+              : declaredDiscs);
     final releaseDate = album.formattedReleaseDate;
     final metadataItems = <String>[
       if (releaseDate.isNotEmpty) releaseDate,
-      if ((album.totalDiscs ?? 1) > 1) '${album.totalDiscs} discs',
+      if (discCount > 1) '$discCount discs',
       '${orderedTracks.length} ${orderedTracks.length == 1 ? 'track' : 'tracks'}',
       formatCollectionDuration(orderedTracks),
       if (album.format != null && album.format!.trim().isNotEmpty)
@@ -134,6 +169,16 @@ class AlbumDetailView extends StatelessWidget {
       entityType: 'album',
       onManageEntityTags: onManageEntityTags,
       onManageArtwork: onManageArtwork,
+      extraHeaderActions: [
+        if (onManageTexts != null)
+          LyraButton.outline(
+            key: const Key('album_detail_texts_button'),
+            size: LyraButtonSize.sm,
+            onPressed: onManageTexts,
+            leading: const Icon(LucideIcons.fileText, size: 14.0),
+            child: const Text('Texts'),
+          ),
+      ],
       onEditEntity: onEditEntity,
       onDeleteEntity: onDeleteEntity,
       entityTagsRevision: entityTagsRevision,
@@ -167,7 +212,22 @@ class AlbumDetailView extends StatelessWidget {
       emptyIcon: LucideIcons.disc,
       emptyTitle: 'No tracks in this album',
       emptySubtitle: 'Tracks belonging to this album will appear here.',
-      allowReorder: false,
+      allowReorder:
+          onDiscAwareReorderTracks != null || onReorderTracks != null,
+      groupByDisc: true,
+      totalDiscs: album.totalDiscs,
+      onReorderTracks: onReorderTracks != null
+          ? (oldIndex, newIndex) =>
+                onReorderTracks!(orderedTracks, oldIndex, newIndex)
+          : null,
+      onDiscAwareReorder: onDiscAwareReorderTracks != null
+          ? (oldIndex, newIndex, targetDisc) => onDiscAwareReorderTracks!(
+              orderedTracks,
+              oldIndex,
+              newIndex,
+              targetDisc,
+            )
+          : null,
       defaultVisibleColumns: defaultVisibleColumns,
       tracks: orderedTracks,
       onBack: onBack,

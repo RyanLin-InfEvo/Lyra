@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tl/expected.hpp>
@@ -411,7 +412,7 @@ bool test_schema_indexes(const std::string &db_path) {
         {
             SQLite::Statement uv(db, "PRAGMA user_version;");
             if (!uv.executeStep() || uv.getColumn(0).getInt() != SqliteDatabaseContext::kCurrentSchemaVersion) {
-                std::cerr << "test_schema_indexes FAILED: expected user_version == 1\n";
+                std::cerr << "test_schema_indexes FAILED: expected user_version == " << SqliteDatabaseContext::kCurrentSchemaVersion << "\n";
                 return false;
             }
             uv.reset();
@@ -721,8 +722,8 @@ bool test_v0_to_v1_migration_and_star_topology(const std::string &base_path) {
         // Check user_version == 1
         {
             SQLite::Statement q(db, "PRAGMA user_version;");
-            if (!q.executeStep() || q.getColumn(0).getInt() != 1) {
-                std::cerr << "test_v0_to_v1_migration FAILED: user_version != 1\n";
+            if (!q.executeStep() || q.getColumn(0).getInt() != SqliteDatabaseContext::kCurrentSchemaVersion) {
+                std::cerr << "test_v0_to_v1_migration FAILED: user_version != kCurrentSchemaVersion\n";
                 return false;
             }
             q.reset();
@@ -928,6 +929,203 @@ bool test_invalidate_deferred_during_active_transaction(const std::string &db_pa
     return true;
 }
 
+bool test_v1_to_v2_migration_edge_cases(const std::string &base_path) {
+    auto remove_db_files = [](const std::string &path) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        std::filesystem::remove(path + "-wal", ec);
+        std::filesystem::remove(path + "-shm", ec);
+    };
+
+    // Case 1: v1 DB whose Track_Album already has disc_number column containing invalid values (0 and -1).
+    for (int bad_disc : {0, -1}) {
+        const std::string bad_path = base_path + "_v1_bad_disc_" + std::to_string(bad_disc) + ".db";
+        remove_db_files(bad_path);
+        SqliteDatabaseContext::invalidate_all_connections();
+        {
+            SQLite::Database raw(bad_path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+            raw.exec("CREATE TABLE Track_Album ("
+                     "track_id TEXT NOT NULL, "
+                     "album_id TEXT NOT NULL, "
+                     "position INTEGER, "
+                     "disc_number INTEGER, "
+                     "PRIMARY KEY (track_id, album_id));");
+            raw.exec("INSERT INTO Track_Album (track_id, album_id, position, disc_number) "
+                     "VALUES ('t1', 'a1', 1, " + std::to_string(bad_disc) + ");");
+            raw.exec("PRAGMA user_version = 1;");
+        }
+        bool threw = false;
+        try {
+            SqliteDatabaseContext ctx(bad_path);
+            (void)ctx;
+        } catch (const std::runtime_error &) {
+            threw = true;
+        }
+        SqliteDatabaseContext::invalidate_all_connections();
+        int version_after = -1;
+        {
+            SQLite::Database raw(bad_path, SQLite::OPEN_READONLY);
+            SQLite::Statement q(raw, "PRAGMA user_version;");
+            if (q.executeStep()) {
+                version_after = q.getColumn(0).getInt();
+            }
+            q.reset();
+        }
+        remove_db_files(bad_path);
+        if (!threw || version_after != 1) {
+            std::cerr << "test_v1_to_v2_migration_edge_cases FAILED for bad_disc=" << bad_disc
+                      << " (threw=" << threw << ", version_after=" << version_after << ")\n";
+            return false;
+        }
+    }
+
+    // Case 2: v0 DB containing only legacy Track_Album (no Track or Audio tables) enters migration path to v2.
+    const std::string ta_only_path = base_path + "_v0_track_album_only.db";
+    remove_db_files(ta_only_path);
+    SqliteDatabaseContext::invalidate_all_connections();
+    {
+        SQLite::Database raw(ta_only_path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+        raw.exec("CREATE TABLE Track_Album ("
+                 "track_id TEXT NOT NULL, "
+                 "album_id TEXT NOT NULL, "
+                 "position INTEGER, "
+                 "PRIMARY KEY (track_id, album_id));");
+        raw.exec("PRAGMA user_version = 0;");
+    }
+    try {
+        SqliteDatabaseContext ctx(ta_only_path);
+        auto &db = ctx.get_db();
+        int version = 0;
+        {
+            SQLite::Statement q(db, "PRAGMA user_version;");
+            if (q.executeStep()) {
+                version = q.getColumn(0).getInt();
+            }
+            q.reset();
+        }
+        bool has_disc_col = false;
+        {
+            SQLite::Statement q(db, "PRAGMA table_info(Track_Album);");
+            while (q.executeStep()) {
+                if (q.getColumn(1).getString() == "disc_number") {
+                    has_disc_col = true;
+                }
+            }
+            q.reset();
+        }
+        bool has_disc_idx = false;
+        {
+            SQLite::Statement q(
+                db,
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_TrackAlbum_album_disc_pos';");
+            has_disc_idx = q.executeStep();
+            q.reset();
+        }
+        SqliteDatabaseContext::invalidate_all_connections();
+        remove_db_files(ta_only_path);
+        if (version != 2 || !has_disc_col || !has_disc_idx) {
+            std::cerr << "test_v1_to_v2_migration_edge_cases FAILED for Track_Album-only v0 DB "
+                      << "(version=" << version << ", has_disc_col=" << has_disc_col
+                      << ", has_disc_idx=" << has_disc_idx << ")\n";
+            return false;
+        }
+    } catch (const std::exception &e) {
+        SqliteDatabaseContext::invalidate_all_connections();
+        remove_db_files(ta_only_path);
+        std::cerr << "test_v1_to_v2_migration_edge_cases threw unexpectedly: " << e.what() << "\n";
+        return false;
+    }
+
+    // Case 3: v1 DB with non-integer disc_number storage classes ('abc', 1.5) must fail cleanly at user_version 1.
+    const struct {
+        const char *label;
+        const char *sql_literal;
+    } non_int_cases[] = {{"text", "'abc'"}, {"real", "1.5"}};
+    for (const auto &tc : non_int_cases) {
+        const std::string bad_path = base_path + "_v1_non_int_disc_" + tc.label + ".db";
+        remove_db_files(bad_path);
+        SqliteDatabaseContext::invalidate_all_connections();
+        {
+            SQLite::Database raw(bad_path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+            raw.exec("CREATE TABLE Track_Album ("
+                     "track_id TEXT NOT NULL, "
+                     "album_id TEXT NOT NULL, "
+                     "position INTEGER, "
+                     "disc_number INTEGER, "
+                     "PRIMARY KEY (track_id, album_id));");
+            raw.exec(std::string("INSERT INTO Track_Album (track_id, album_id, position, disc_number) "
+                                 "VALUES ('t1', 'a1', 1, ") +
+                     tc.sql_literal + ");");
+            raw.exec("PRAGMA user_version = 1;");
+        }
+        bool threw = false;
+        try {
+            SqliteDatabaseContext ctx(bad_path);
+            (void)ctx;
+        } catch (const std::runtime_error &) {
+            threw = true;
+        }
+        SqliteDatabaseContext::invalidate_all_connections();
+        int version_after = -1;
+        {
+            SQLite::Database raw(bad_path, SQLite::OPEN_READONLY);
+            SQLite::Statement q(raw, "PRAGMA user_version;");
+            if (q.executeStep()) {
+                version_after = q.getColumn(0).getInt();
+            }
+            q.reset();
+        }
+        remove_db_files(bad_path);
+        if (!threw || version_after != 1) {
+            std::cerr << "test_v1_to_v2_migration_edge_cases FAILED for non-int disc=" << tc.label
+                      << " (threw=" << threw << ", version_after=" << version_after << ")\n";
+            return false;
+        }
+    }
+
+    // Case 4: v1 DB with valid pre-existing integer/NULL disc_number values migrates cleanly to user_version 2.
+    const std::string valid_path = base_path + "_v1_valid_disc.db";
+    remove_db_files(valid_path);
+    SqliteDatabaseContext::invalidate_all_connections();
+    {
+        SQLite::Database raw(valid_path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+        raw.exec("CREATE TABLE Track_Album ("
+                 "track_id TEXT NOT NULL, "
+                 "album_id TEXT NOT NULL, "
+                 "position INTEGER, "
+                 "disc_number INTEGER, "
+                 "PRIMARY KEY (track_id, album_id));");
+        raw.exec("INSERT INTO Track_Album (track_id, album_id, position, disc_number) "
+                 "VALUES ('t1', 'a1', 1, 2), ('t2', 'a1', 2, NULL);");
+        raw.exec("PRAGMA user_version = 1;");
+    }
+    try {
+        SqliteDatabaseContext ctx(valid_path);
+        auto &db = ctx.get_db();
+        int version_after = -1;
+        {
+            SQLite::Statement q(db, "PRAGMA user_version;");
+            if (q.executeStep()) {
+                version_after = q.getColumn(0).getInt();
+            }
+            q.reset();
+        }
+        SqliteDatabaseContext::invalidate_all_connections();
+        remove_db_files(valid_path);
+        if (version_after != 2) {
+            std::cerr << "test_v1_to_v2_migration_edge_cases FAILED for valid disc column "
+                      << "(version_after=" << version_after << ")\n";
+            return false;
+        }
+    } catch (const std::exception &e) {
+        SqliteDatabaseContext::invalidate_all_connections();
+        remove_db_files(valid_path);
+        std::cerr << "test_v1_to_v2_migration_edge_cases valid disc threw unexpectedly: " << e.what() << "\n";
+        return false;
+    }
+    return true;
+}
+
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         std::cerr << "Usage: " << argv[0] << " <db_path>\n";
@@ -998,9 +1196,15 @@ int main(int argc, char *argv[]) {
         all_passed = false;
     }
 
-    std::cout << "[11/11] Running test_invalidate_deferred_during_active_transaction..." << std::endl;
+    std::cout << "[11/12] Running test_invalidate_deferred_during_active_transaction..." << std::endl;
     if (!test_invalidate_deferred_during_active_transaction(db_path1)) {
         std::cerr << "test_invalidate_deferred_during_active_transaction FAILED\n";
+        all_passed = false;
+    }
+
+    std::cout << "[12/12] Running test_v1_to_v2_migration_edge_cases..." << std::endl;
+    if (!test_v1_to_v2_migration_edge_cases(db_path1)) {
+        std::cerr << "test_v1_to_v2_migration_edge_cases FAILED\n";
         all_passed = false;
     }
 

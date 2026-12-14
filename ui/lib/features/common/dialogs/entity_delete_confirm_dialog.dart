@@ -11,7 +11,7 @@ import '../../../design_system/widgets/lyra_button.dart';
 import '../../../design_system/widgets/lyra_dialog.dart';
 
 /// Supported domain entity types for [EntityDeleteConfirmDialog].
-enum EntityDeleteKind { playlist, album, artist, tag, work }
+enum EntityDeleteKind { playlist, album, artist, tag, work, track, audio, asset }
 
 /// Apple HIG-compliant destructive confirmation dialog with explicit verb actions
 /// and a clear non-destructive scope note confirming underlying tracks and CAS
@@ -42,6 +42,12 @@ class EntityDeleteConfirmDialog extends StatelessWidget {
         return 'Tag';
       case EntityDeleteKind.work:
         return 'Work';
+      case EntityDeleteKind.track:
+        return 'Track';
+      case EntityDeleteKind.audio:
+        return 'Audio';
+      case EntityDeleteKind.asset:
+        return 'Asset';
     }
   }
 
@@ -62,6 +68,12 @@ class EntityDeleteConfirmDialog extends StatelessWidget {
         return 'Deleting "$display" removes the composition work only. Linked tracks will be unlinked, and underlying audio files will not be deleted.';
       case EntityDeleteKind.tag:
         return 'Deleting "$display" removes the tag from all tagged items. Underlying tracks and audio files in your library will not be deleted.';
+      case EntityDeleteKind.track:
+        return 'Deleting "$display" removes the track entry and its album, artist, playlist, tag, image, and text links. The decoded audio stream and CAS blobs remain intact and can be reclaimed later in CAS orphan pruning.';
+      case EntityDeleteKind.audio:
+        return 'Deleting "$display" removes this unreferenced audio stream record only (blocked if still used by any track or serving as the master parent of other versions). Unreferenced CAS blobs remain on disk until pruned.';
+      case EntityDeleteKind.asset:
+        return 'Deleting "$display" removes this redundant container record and its provenance notes from the audio stream (blocked if it is the sole file backing an audio stream, image, or text). Reclaim the untracked blob on disk via CAS orphan pruning.';
     }
   }
 
@@ -90,32 +102,35 @@ class EntityDeleteConfirmDialog extends StatelessWidget {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
             _handleCancel(context),
       },
-      child: Center(
-        key: const Key('entity_delete_confirm_dialog'),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440.0),
-          child: LyraDialog(
-            onClose: () => _handleCancel(context),
-            title: Text(
-              '$_verbLabel?',
-              style: LyraTypography.h3(tokens),
-              overflow: TextOverflow.ellipsis,
+      child: Focus(
+        autofocus: true,
+        child: Center(
+          key: const Key('entity_delete_confirm_dialog'),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440.0),
+            child: LyraDialog(
+              onClose: () => _handleCancel(context),
+              title: Text(
+                '$_verbLabel?',
+                style: LyraTypography.h3(tokens),
+                overflow: TextOverflow.ellipsis,
+              ),
+              description: Text(_scopeNote, style: LyraTypography.muted(tokens)),
+              actions: [
+                LyraButton.outline(
+                  key: const Key('entity_delete_cancel_button'),
+                  size: LyraButtonSize.sm,
+                  onPressed: () => _handleCancel(context),
+                  child: const Text('Cancel'),
+                ),
+                LyraButton.destructive(
+                  key: const Key('entity_delete_confirm_button'),
+                  size: LyraButtonSize.sm,
+                  onPressed: () => _handleConfirm(context),
+                  child: Text(_verbLabel),
+                ),
+              ],
             ),
-            description: Text(_scopeNote, style: LyraTypography.muted(tokens)),
-            actions: [
-              LyraButton.outline(
-                key: const Key('entity_delete_cancel_button'),
-                size: LyraButtonSize.sm,
-                onPressed: () => _handleCancel(context),
-                child: const Text('Cancel'),
-              ),
-              LyraButton.destructive(
-                key: const Key('entity_delete_confirm_button'),
-                size: LyraButtonSize.sm,
-                onPressed: () => _handleConfirm(context),
-                child: Text(_verbLabel),
-              ),
-            ],
           ),
         ),
       ),

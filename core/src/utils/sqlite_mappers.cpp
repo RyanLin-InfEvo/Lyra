@@ -89,6 +89,9 @@ Track map_track(SQLite::Statement &query) {
     if (SqliteHelper::has_column(query, "track_number")) {
         track.track_number = SqliteHelper::get_optional<int>(query, "track_number");
     }
+    if (SqliteHelper::has_column(query, "disc_number")) {
+        track.disc_number = SqliteHelper::get_optional<int>(query, "disc_number");
+    }
     return track;
 }
 

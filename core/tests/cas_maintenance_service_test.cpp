@@ -1669,6 +1669,315 @@ void test_prune_rejects_nested_outer_transaction() {
     std::cout << "[PASS] test_prune_rejects_nested_outer_transaction\n";
 }
 
+void test_prune_entity_gc_filter_parity() {
+    const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_gc_filter_parity_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string db_path = (dir / "lyra.db").string();
+
+    SqliteDatabaseContext db_ctx(db_path);
+    auto &db = db_ctx.get_db();
+
+    const std::string bytes1 = "slice8-parity-blob-one";
+    const std::string bytes2 = "slice8-parity-blob-two";
+    const auto [f1, p1] = put_cas_file(dir, bytes1, ".flac");
+    const auto [f2, p2] = put_cas_file(dir, bytes2, ".flac");
+    insert_asset(db, f1, "audio/flac", "audio", static_cast<int64_t>(bytes1.size()));
+    insert_asset(db, f2, "audio/flac", "audio", static_cast<int64_t>(bytes2.size()));
+    db.exec("INSERT INTO Audio (pcm_hash, parent_hash) VALUES ('pcm_zero', NULL), ('pcm_1', NULL), ('pcm_2', NULL);");
+    {
+        SQLite::Statement s(db, "INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES (?, ?)");
+        s.bind(1, "pcm_1");
+        s.bind(2, f1);
+        s.exec();
+        s.reset();
+        s.clearBindings();
+        s.bind(1, "pcm_2");
+        s.bind(2, f2);
+        s.exec();
+        s.reset();
+    }
+
+    CasMaintenanceService svc(db_ctx, dir.string(), db_path);
+    CasPruneOptions opts;
+    opts.prune_unreferenced_audio = true;
+
+    // Explicit empty file_hashes touches zero blobs while surfacing zero-blob unreferenced audio.
+    const std::vector<std::string> empty_filter{};
+    auto dry_empty = svc.prune_orphans(true, empty_filter, opts);
+    assert(dry_empty.has_value());
+    assert(dry_empty->deleted_count == 0);
+    assert(dry_empty->orphans.empty());
+    assert(dry_empty->pruned_audio_count == 1);
+    assert(dry_empty->pruned_audio_hashes == (std::vector<std::string>{"pcm_zero"}));
+
+    // Non-empty subset admits matching blob-backed audio AND zero-blob audio without touching unselected f2 / pcm_2.
+    const std::vector<std::string> subset_filter{f1};
+    auto dry_sub = svc.prune_orphans(true, subset_filter, opts);
+    assert(dry_sub.has_value());
+    assert(dry_sub->deleted_count == 1);
+    assert(dry_sub->orphans.size() == 1 && dry_sub->orphans[0].file_hash == f1);
+    assert(dry_sub->pruned_audio_count == 2);
+    assert(dry_sub->pruned_audio_hashes == (std::vector<std::string>{"pcm_1", "pcm_zero"}));
+
+    auto live_sub = svc.prune_orphans(false, subset_filter, opts);
+    assert(live_sub.has_value());
+    assert(live_sub->deleted_count == dry_sub->deleted_count);
+    assert(live_sub->pruned_audio_count == dry_sub->pruned_audio_count);
+    assert(live_sub->pruned_audio_hashes == dry_sub->pruned_audio_hashes);
+    assert(!fs::exists(p1));
+    assert(fs::exists(p2));
+
+    // Live run with explicit empty file_hashes prunes only zero-blob audio and leaves f2 / pcm_2 intact.
+    db.exec("INSERT INTO Audio (pcm_hash, parent_hash) VALUES ('pcm_zero2', NULL);");
+    auto live_empty = svc.prune_orphans(false, empty_filter, opts);
+    assert(live_empty.has_value());
+    assert(live_empty->deleted_count == 0);
+    assert(live_empty->pruned_audio_hashes == (std::vector<std::string>{"pcm_zero2"}));
+    assert(fs::exists(p2));
+
+    {
+        SQLite::Statement q(db, "SELECT COUNT(*) FROM Audio WHERE pcm_hash = 'pcm_2'");
+        assert(q.executeStep() && q.getColumn(0).getInt() == 1);
+    }
+
+    fs::remove_all(dir);
+    std::cout << "[PASS] test_prune_entity_gc_filter_parity\n";
+}
+
+void test_prune_entity_gc_fixed_point_blocked_closure() {
+#ifndef _WIN32
+    if (::geteuid() == 0) {
+        std::cout << "[SKIP] test_prune_entity_gc_fixed_point_blocked_closure (running as root)\n";
+        return;
+    }
+    const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_gc_fixed_point_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string db_path = (dir / "lyra.db").string();
+
+    SqliteDatabaseContext db_ctx(db_path);
+    auto &db = db_ctx.get_db();
+
+    struct ShardFile {
+        std::string hash;
+        fs::path path;
+        int64_t size = 0;
+    };
+    std::vector<fs::path> used_dirs;
+    auto put_distinct_shard = [&](const std::string &seed, const std::string &ext) -> ShardFile {
+        for (int i = 0; i < 10000; ++i) {
+            const std::string payload = seed + "-" + std::to_string(i);
+            const std::string h = utils::Sha256::hash_string(payload);
+            const fs::path target = utils::StorageHelper::resolve_cas_path(dir.string(), h, ext);
+            const fs::path shard = target.parent_path();
+            if (std::find(used_dirs.begin(), used_dirs.end(), shard) == used_dirs.end()) {
+                used_dirs.push_back(shard);
+                write_bytes_file(target, payload);
+                return ShardFile{h, target, static_cast<int64_t>(payload.size())};
+            }
+        }
+        assert(false && "Failed to find distinct CAS shard directory");
+        return ShardFile{};
+    };
+
+    const auto [f_root, p_root, sz_root] = put_distinct_shard("fp-root", ".flac");
+    const auto [f_child, p_child, sz_child] = put_distinct_shard("fp-child", ".flac");
+    const auto [f_sib2, p_sib2, sz_sib2] = put_distinct_shard("fp-sib2", ".flac");
+    const auto [f_ok, p_ok, sz_ok] = put_distinct_shard("fp-ok", ".flac");
+
+    insert_asset(db, f_root, "audio/flac", "audio", sz_root);
+    insert_asset(db, f_child, "audio/flac", "audio", sz_child);
+    insert_asset(db, f_sib2, "audio/flac", "audio", sz_sib2);
+    insert_asset(db, f_ok, "audio/flac", "audio", sz_ok);
+
+    db.exec(
+        "INSERT INTO Audio (pcm_hash, parent_hash) VALUES "
+        "('pcm_root', NULL), ('pcm_child', 'pcm_root'), ('pcm_sibling', NULL), ('pcm_ok', NULL);");
+    auto link_audio = [&](const std::string &pcm, const std::string &fh) {
+        SQLite::Statement s(db, "INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES (?, ?)");
+        s.bind(1, pcm);
+        s.bind(2, fh);
+        s.exec();
+        s.reset();
+    };
+    link_audio("pcm_root", f_root);
+    link_audio("pcm_child", f_child);
+    link_audio("pcm_sibling", f_root);
+    link_audio("pcm_sibling", f_sib2);
+    link_audio("pcm_ok", f_ok);
+    {
+        SQLite::Statement s(db, "INSERT INTO Image (image_hash, file_hash) VALUES ('img_on_root', ?)");
+        s.bind(1, f_root);
+        s.exec();
+        s.reset();
+    }
+
+    const auto ro_perms = fs::perms::owner_read | fs::perms::owner_exec |
+                          fs::perms::group_read | fs::perms::group_exec |
+                          fs::perms::others_read | fs::perms::others_exec;
+    const auto rw_perms = ro_perms | fs::perms::owner_write;
+    fs::permissions(p_child.parent_path(), ro_perms, fs::perm_options::replace);
+
+    CasMaintenanceService svc(db_ctx, dir.string(), db_path);
+    CasPruneOptions opts;
+    opts.prune_unreferenced_audio = true;
+    opts.prune_unreferenced_images = true;
+    const std::vector<std::string> requested{f_root, f_child, f_sib2, f_ok};
+    auto res = svc.prune_orphans(false, requested, opts);
+
+    fs::permissions(p_child.parent_path(), rw_perms, fs::perm_options::replace);
+
+    assert(res.has_value());
+    assert(!res->failed_files.empty());
+    assert(res->pruned_audio_hashes == (std::vector<std::string>{"pcm_ok"}));
+    assert(res->pruned_image_count == 0);
+    assert(fs::exists(p_child));
+    assert(fs::exists(p_root));
+    assert(fs::exists(p_sib2));
+    assert(!fs::exists(p_ok));
+
+    fs::remove_all(dir);
+    std::cout << "[PASS] test_prune_entity_gc_fixed_point_blocked_closure\n";
+#else
+    std::cout << "[SKIP] test_prune_entity_gc_fixed_point_blocked_closure (Windows)\n";
+#endif
+}
+
+void test_prune_result_to_json_sanitizes_entity_hashes() {
+    CasPruneOrphansResult r;
+    r.dry_run = true;
+    r.pruned_audio_count = 1;
+    r.pruned_image_count = 1;
+    r.pruned_text_count = 1;
+    const char bad_byte = static_cast<char>(0xFF);
+    r.pruned_audio_hashes.push_back(std::string("aud_") + bad_byte + "_bad");
+    r.pruned_image_hashes.push_back(std::string("img_") + bad_byte + "_bad");
+    r.pruned_text_hashes.push_back(std::string("txt_") + bad_byte + "_bad");
+
+    const json j = CasMaintenanceService::to_json(r);
+    const std::string dumped = j.dump();
+    assert(!dumped.empty());
+    for (const char *field : {"pruned_audio_hashes", "pruned_image_hashes", "pruned_text_hashes"}) {
+        assert(j[field].is_array() && j[field].size() == 1);
+        const std::string val = j[field][0].get<std::string>();
+        assert(val.find(bad_byte) == std::string::npos);
+    }
+    std::cout << "[PASS] test_prune_result_to_json_sanitizes_entity_hashes\n";
+}
+
+void test_prune_entity_gc_pinned_shared_asset_parity() {
+    const fs::path dir = fs::temp_directory_path() / "lyra_cas_maint_gc_pinned_shared_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string db_path = (dir / "lyra.db").string();
+
+    SqliteDatabaseContext db_ctx(db_path);
+    auto &db = db_ctx.get_db();
+    db.exec("PRAGMA foreign_keys = ON;");
+
+    const auto [h_pinned_img, p_pinned_img] = put_cas_file(dir, "pinned-shared-img", ".png");
+    const auto [h_pinned_disabled, p_pinned_disabled] = put_cas_file(dir, "pinned-disabled-txt", ".txt");
+    const auto [h_pinned_parent, p_pinned_parent] = put_cas_file(dir, "pinned-audio-parent", ".flac");
+    const auto [h_unpinned, p_unpinned] = put_cas_file(dir, "unpinned-shared-img", ".png");
+
+    insert_asset(db, h_pinned_img, "image/png", "image", 17);
+    insert_asset(db, h_pinned_disabled, "text/plain", "text", 19);
+    insert_asset(db, h_pinned_parent, "audio/flac", "audio", 19);
+    insert_asset(db, h_unpinned, "image/png", "image", 19);
+
+    auto exec_bind2 = [&](const char *sql, const std::string &a, const std::string &b) {
+        SQLite::Statement s(db, sql);
+        s.bind(1, a);
+        s.bind(2, b);
+        s.exec();
+        s.reset();
+    };
+
+    // 1. Pinned via Entity_Images-linked sibling Image.
+    db.exec("INSERT INTO Entity (id, entity_type) VALUES ('ent-live', 'album');");
+    exec_bind2("INSERT INTO Image (image_hash, file_hash) VALUES (?, ?)", "img_live", h_pinned_img);
+    exec_bind2("INSERT INTO Image (image_hash, file_hash) VALUES (?, ?)", "img_dead_shared", h_pinned_img);
+    db.exec("INSERT INTO Entity_Images (entity_id, image_hash, role) VALUES ('ent-live', 'img_live', 'front');");
+
+    // 2. Pinned via disabled entity-GC class (prune_unreferenced_texts = false).
+    exec_bind2("INSERT INTO Text (text_hash, file_hash, format) VALUES (?, ?, 'txt')", "txt_disabled", h_pinned_disabled);
+    exec_bind2("INSERT INTO Image (image_hash, file_hash) VALUES (?, ?)", "img_dead_cross", h_pinned_disabled);
+
+    // 3. Pinned via parent_hash upward closure of a Track-referenced child Audio.
+    db.exec(
+        "INSERT INTO Audio (pcm_hash, parent_hash) VALUES "
+        "('pcm_live_root', NULL), ('pcm_live_child', 'pcm_live_root'), ('pcm_dead_shared', NULL);");
+    db.exec("INSERT INTO Entity (id, entity_type) VALUES ('00000000-0000-4000-8000-000000000101', 'track');");
+    db.exec("INSERT INTO Track (id, title, pcm_hash) VALUES ('00000000-0000-4000-8000-000000000101', 'Live', 'pcm_live_child');");
+    exec_bind2("INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES (?, ?)", "pcm_live_root", h_pinned_parent);
+    exec_bind2("INSERT INTO Audio_Asset (pcm_hash, file_hash) VALUES (?, ?)", "pcm_dead_shared", h_pinned_parent);
+
+    // 4. Control: two unreferenced Images sharing an unpinned Asset must NOT be pruned under empty file_hashes.
+    exec_bind2("INSERT INTO Image (image_hash, file_hash) VALUES (?, ?)", "img_unpinned_a", h_unpinned);
+    exec_bind2("INSERT INTO Image (image_hash, file_hash) VALUES (?, ?)", "img_unpinned_b", h_unpinned);
+
+    CasMaintenanceService svc(db_ctx, dir.string(), db_path);
+    CasPruneOptions opts;
+    opts.prune_unreferenced_audio = true;
+    opts.prune_unreferenced_images = true;
+    opts.prune_unreferenced_texts = false;
+
+    auto dry_all = svc.prune_orphans(true, std::nullopt, opts);
+    assert(dry_all.has_value());
+    assert(dry_all->orphans.size() == 1 && dry_all->orphans[0].file_hash == h_unpinned);
+    assert(dry_all->pruned_audio_hashes == (std::vector<std::string>{"pcm_dead_shared"}));
+    assert(dry_all->pruned_image_hashes ==
+           (std::vector<std::string>{"img_dead_cross", "img_dead_shared", "img_unpinned_a", "img_unpinned_b"}));
+    assert(dry_all->pruned_text_count == 0);
+
+    const std::vector<std::string> empty_filter{};
+    auto dry_empty = svc.prune_orphans(true, empty_filter, opts);
+    assert(dry_empty.has_value());
+    assert(dry_empty->deleted_count == 0);
+    assert(dry_empty->orphans.empty());
+    assert(dry_empty->pruned_audio_hashes == (std::vector<std::string>{"pcm_dead_shared"}));
+    assert(dry_empty->pruned_image_hashes == (std::vector<std::string>{"img_dead_cross", "img_dead_shared"}));
+    assert(dry_empty->pruned_text_count == 0);
+
+    auto live_empty = svc.prune_orphans(false, empty_filter, opts);
+    assert(live_empty.has_value());
+    assert(live_empty->deleted_count == 0);
+    assert(live_empty->pruned_audio_hashes == dry_empty->pruned_audio_hashes);
+    assert(live_empty->pruned_image_hashes == dry_empty->pruned_image_hashes);
+    assert(fs::exists(p_pinned_img));
+    assert(fs::exists(p_pinned_disabled));
+    assert(fs::exists(p_pinned_parent));
+    assert(fs::exists(p_unpinned));
+
+    auto count_rows = [&](const char *sql) -> int {
+        SQLite::Statement q(db, sql);
+        assert(q.executeStep());
+        const int n = q.getColumn(0).getInt();
+        q.reset();
+        return n;
+    };
+    assert(count_rows("SELECT COUNT(*) FROM Asset") == 4);
+    assert(count_rows("SELECT COUNT(*) FROM Image WHERE image_hash IN ('img_live', 'img_unpinned_a', 'img_unpinned_b')") == 3);
+    assert(count_rows("SELECT COUNT(*) FROM Image WHERE image_hash IN ('img_dead_shared', 'img_dead_cross')") == 0);
+    assert(count_rows("SELECT COUNT(*) FROM Text WHERE text_hash = 'txt_disabled'") == 1);
+    assert(count_rows("SELECT COUNT(*) FROM Audio WHERE pcm_hash IN ('pcm_live_root', 'pcm_live_child')") == 2);
+    assert(count_rows("SELECT COUNT(*) FROM Audio WHERE pcm_hash = 'pcm_dead_shared'") == 0);
+
+    const std::vector<std::string> unpinned_filter{h_unpinned};
+    auto live_unpinned = svc.prune_orphans(false, unpinned_filter, opts);
+    assert(live_unpinned.has_value());
+    assert(live_unpinned->deleted_count == 1);
+    assert(live_unpinned->pruned_image_hashes == (std::vector<std::string>{"img_unpinned_a", "img_unpinned_b"}));
+    assert(!fs::exists(p_unpinned));
+    assert(fs::exists(p_pinned_img));
+    assert(fs::exists(p_pinned_disabled));
+    assert(fs::exists(p_pinned_parent));
+
+    fs::remove_all(dir);
+    std::cout << "[PASS] test_prune_entity_gc_pinned_shared_asset_parity\n";
+}
+
 } // namespace
 
 int main() {
@@ -1686,6 +1995,10 @@ int main() {
     test_prune_reconciles_abandoned_staging_safely();
     test_prune_long_filename_and_unmapped_bare_staging_guard();
     test_prune_rejects_nested_outer_transaction();
+    test_prune_entity_gc_filter_parity();
+    test_prune_entity_gc_fixed_point_blocked_closure();
+    test_prune_result_to_json_sanitizes_entity_hashes();
+    test_prune_entity_gc_pinned_shared_asset_parity();
     std::cout << "All CasMaintenanceService tests passed!\n";
     return 0;
 }

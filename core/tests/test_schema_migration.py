@@ -227,7 +227,7 @@ class TestSchemaMigrationV0ToV1(unittest.TestCase):
         # 1. Verify schema_version == 1 and integrity_check == OK via RPC
         stats = self.dispatch("db.stats", {})
         self.assertEqual(stats["code"], 200)
-        self.assertEqual(stats["data"]["schema_version"], 1)
+        self.assertEqual(stats["data"]["schema_version"], 2)
 
         ic = self.dispatch("db.integrity_check", {})
         self.assertEqual(ic["code"], 200)
@@ -255,7 +255,9 @@ class TestSchemaMigrationV0ToV1(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         conn.execute("PRAGMA foreign_keys = ON;")
 
-        self.assertEqual(conn.execute("PRAGMA user_version;").fetchone()[0], 1)
+        self.assertEqual(conn.execute("PRAGMA user_version;").fetchone()[0], 2)
+        ta_cols = {row[1] for row in conn.execute("PRAGMA table_info(Track_Album);").fetchall()}
+        self.assertIn("disc_number", ta_cols)
         self.assertEqual(conn.execute("PRAGMA foreign_key_check;").fetchall(), [])
 
         # Duplicate index idx_Work_iswc removed
@@ -319,7 +321,7 @@ class TestSchemaMigrationV0ToV1(unittest.TestCase):
         self.assertEqual(self.lib.lyra_init(self.test_dir.encode("utf-8")), 0)
         stats_reopen = self.dispatch("db.stats", {})
         self.assertEqual(stats_reopen["code"], 200)
-        self.assertEqual(stats_reopen["data"]["schema_version"], 1)
+        self.assertEqual(stats_reopen["data"]["schema_version"], 2)
 
     def test_future_schema_version_is_rejected(self):
         conn = sqlite3.connect(self.db_path)

@@ -19,6 +19,13 @@ class LyraBridgeException implements Exception {
   String toString() => 'LyraBridgeException(code: $code, message: $message)';
 }
 
+/// Formats a bridge or generic error object into a concise user-facing message.
+String formatBridgeError(Object error) {
+  if (error is LyraBridgeException) return error.message;
+  final text = error.toString();
+  return text.startsWith('Exception: ') ? text.substring(11) : text;
+}
+
 /// Handler signature for mock command executions.
 typedef MockCommandHandler =
     FutureOr<Map<String, dynamic>> Function(Map<String, dynamic> params);

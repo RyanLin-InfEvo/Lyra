@@ -430,6 +430,12 @@ class CasPruneResult {
   final bool dryRun;
   final int deletedCount;
   final int freedBytes;
+  final int prunedAudioCount;
+  final int prunedImageCount;
+  final int prunedTextCount;
+  final List<String> prunedAudioHashes;
+  final List<String> prunedImageHashes;
+  final List<String> prunedTextHashes;
   final List<CasOrphanItem> orphans;
   final List<CasPruneFailedFile> failedFiles;
 
@@ -437,9 +443,18 @@ class CasPruneResult {
     required this.dryRun,
     this.deletedCount = 0,
     this.freedBytes = 0,
+    this.prunedAudioCount = 0,
+    this.prunedImageCount = 0,
+    this.prunedTextCount = 0,
+    this.prunedAudioHashes = const [],
+    this.prunedImageHashes = const [],
+    this.prunedTextHashes = const [],
     this.orphans = const [],
     this.failedFiles = const [],
   });
+
+  int get totalPrunedEntities =>
+      prunedAudioCount + prunedImageCount + prunedTextCount;
 
   bool get hasFailures => failedFiles.isNotEmpty;
 
@@ -463,10 +478,33 @@ class CasPruneResult {
               .toList()
         : const <CasPruneFailedFile>[];
 
+    List<String> parseHashList(dynamic raw) {
+      if (raw is! List) return const <String>[];
+      return raw.whereType<String>().toList();
+    }
+
+    final audioHashes = parseHashList(json['pruned_audio_hashes']);
+    final imageHashes = parseHashList(json['pruned_image_hashes']);
+    final textHashes = parseHashList(json['pruned_text_hashes']);
     return CasPruneResult(
       dryRun: _parseBool(json['dry_run']),
       deletedCount: _parseInt(json['deleted_count']),
       freedBytes: _parseInt(json['freed_bytes']),
+      prunedAudioCount: _parseInt(
+        json['pruned_audio_count'],
+        defaultValue: audioHashes.length,
+      ),
+      prunedImageCount: _parseInt(
+        json['pruned_image_count'],
+        defaultValue: imageHashes.length,
+      ),
+      prunedTextCount: _parseInt(
+        json['pruned_text_count'],
+        defaultValue: textHashes.length,
+      ),
+      prunedAudioHashes: audioHashes,
+      prunedImageHashes: imageHashes,
+      prunedTextHashes: textHashes,
       orphans: orphans,
       failedFiles: failedFiles,
     );

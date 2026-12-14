@@ -142,6 +142,7 @@ json handle_ingest_asset(IngestionService &ingestion_service, const json &params
         const auto &ingest_val = res.value();
         data["asset"] = ingest_val.asset;
         data[ingest_val.asset.asset_type] = ingest_val.metadata;
+        data["already_existed"] = ingest_val.already_existed;
         if (ingest_val.cover_image_hash.has_value()) {
             data["cover_image_hash"] = *ingest_val.cover_image_hash;
         }
@@ -206,6 +207,31 @@ json handle_get_resource_path(PlaybackService &playback_service, const json &par
     return ApiResponse::success(response_data);
 }
 
+json handle_delete_asset(IAssetRepository &asset_repo, const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"file_hash", Type::String, true, StringFormat::SingleLineText}});
+        err) {
+        return *err;
+    }
+    auto trimmed = handlers::trim_required_string(params["file_hash"].get_ref<const std::string &>(), "file_hash");
+    if (!trimmed) return trimmed.error();
+    const std::string file_hash = std::move(*trimmed);
+
+    auto res = asset_repo.delete_asset(file_hash);
+    if (res) {
+        json response = ApiResponse::success({{"file_hash", file_hash}});
+        response["message"] = "Delete Asset success.";
+        return response;
+    }
+    if (res.error().starts_with("Asset not found")) {
+        return ApiResponse::error({ErrorType::AssetNotFound, res.error()});
+    }
+    if (res.error().starts_with("Asset conflict:")) {
+        return ApiResponse::error({ErrorType::Conflict, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
 } // namespace
 
 void register_asset_handlers(CommandRegistry &registry,
@@ -218,6 +244,7 @@ void register_asset_handlers(CommandRegistry &registry,
     register_command(registry, "ListAssets", [&asset_repo](const json &p) { return handle_list_assets(asset_repo, p); });
     register_command(registry, "IngestAsset", [&ingestion_service](const json &p) { return handle_ingest_asset(ingestion_service, p); });
     register_command(registry, "GetResourcePath", [&playback_service](const json &p) { return handle_get_resource_path(playback_service, p); });
+    register_command(registry, "asset.delete", [&asset_repo](const json &p) { return handle_delete_asset(asset_repo, p); });
 }
 
 } // namespace lyra

@@ -16,7 +16,9 @@ import '../models/track.dart';
 import '../models/track_probe.dart';
 import '../models/work.dart';
 import '../player/models/lyrics.dart';
+import '../../core/models/audio_version_comparison.dart';
 import '../../core/models/waveform_data.dart';
+import '../../core/repositories/text_repository.dart' show TextAssetRecord;
 
 /// Abstract service interface for music catalog, CAS storage, and playback metadata.
 abstract class MusicService {
@@ -160,6 +162,9 @@ abstract class MusicService {
   /// Fetch source provenance and notarization record for a given physical file hash.
   Future<SourceData?> getSourceData(String fileHash);
 
+  /// Append a source provenance record for an existing CAS file asset.
+  Future<SourceData> createSourceData(SourceData sourceData);
+
   /// Fetch physical file asset (Tier 4) for a given file hash.
   Future<Asset?> getAsset(String fileHash);
 
@@ -169,8 +174,31 @@ abstract class MusicService {
   /// Fetch all Audio versions associated with a given PCM stream hash (Single-Level Star Topology).
   Future<List<Audio>> getAudioVersions(String pcmHash);
 
+  /// Fetch all Track records currently referencing [pcmHash].
+  Future<List<Track>> getTracksByPcmHash(String pcmHash);
+
   /// Switch the active Audio version for a given track in the catalog.
   Future<void> switchTrackAudio(String trackId, String newPcmHash);
+
+  /// Link [pcmHash] as a derived child of [parentHash], or detach it when [parentHash] is null/empty.
+  Future<void> updateAudioParent(String pcmHash, String? parentHash);
+
+  /// Atomically promote [pcmHash] to be the root master of its Star Topology version family.
+  Future<List<Audio>> setFamilyRoot(String pcmHash);
+
+  /// Compare candidate audio versions via Core `audio.compare_versions`.
+  Future<AudioVersionComparison> compareAudioVersions({
+    String? trackId,
+    List<String>? pcmHashes,
+    String? preferredFormat,
+  });
+
+  /// Ingest a physical file into CAS storage without creating a Track record.
+  Future<IngestAssetResult> ingestAsset(
+    String sourcePath, {
+    String? sourceType,
+    String? note,
+  });
 
   /// Add a track to the specified playlist if not already present.
   Future<void> addTrackToPlaylist(String playlistId, String trackId);
@@ -203,7 +231,20 @@ abstract class MusicService {
   /// Update metadata for an existing track recording in the catalog.
   ///
   /// When [clearWork] is `true`, explicitly unlinks the track's Work (`work_id: null`).
-  Future<Track> updateTrack(Track track, {bool clearWork = false});
+  /// When [syncAlbumRelation] is `false`, callers handle `Track_Album` updates
+  /// directly (for example when editing a specific album membership).
+  /// When [targetAlbumId] is supplied on a same-album update (non-empty and not
+  /// a `virtual-album:` placeholder), relation sync and clear-position rollback
+  /// target that album directly using [previousTrackNumber] and
+  /// [previousDiscNumber] instead of resolving the primary album by title.
+  Future<Track> updateTrack(
+    Track track, {
+    bool clearWork = false,
+    bool syncAlbumRelation = true,
+    String? targetAlbumId,
+    int? previousTrackNumber,
+    int? previousDiscNumber,
+  });
 
   /// Link [trackId] to [workId], or unlink its Work when [workId] is `null`.
   Future<Track> updateTrackWork(String trackId, String? workId);
@@ -213,6 +254,37 @@ abstract class MusicService {
 
   /// Fetch parsed lyrics for the specified [trackId], or null if none exist.
   Future<LyricsData?> getTrackLyrics(String trackId, {String? language});
+
+  /// List text asset metadata linked to [entityId], optionally filtered by [role] and/or [language].
+  Future<List<TextAssetRecord>> getEntityTexts(
+    String entityId, {
+    String? role,
+    String? language,
+  });
+
+  /// Retrieve a single text asset including UTF-8 content by [textHash] or by [entityId].
+  Future<TextAssetRecord> getText({
+    String? textHash,
+    String? entityId,
+    String? role,
+    String? language,
+  });
+
+  /// Save text content or attach an existing [textHash] to [entityId] under [role].
+  Future<TextAssetRecord> saveText({
+    required String entityId,
+    required String role,
+    String? content,
+    String? format,
+    String? language,
+    String? textHash,
+  });
+
+  /// Unlink a text asset identified by [textHash] from [entityId].
+  Future<void> unlinkText({
+    required String entityId,
+    required String textHash,
+  });
 
   /// Resolve cover art image asset (including local file path) for [trackId].
   Future<ImageAsset?> getTrackCover(String trackId);
@@ -276,8 +348,26 @@ abstract class MusicService {
     String? search,
   });
 
+  /// Delete a track record (and its association rows) without deleting underlying Audio or Asset records.
+  Future<void> deleteTrack(String trackId);
+
+  /// Delete an unreferenced audio stream record via `audio.delete`.
+  Future<void> deleteAudio(String pcmHash);
+
+  /// Delete a redundant physical asset record via `asset.delete`.
+  Future<void> deleteAsset(String fileHash);
+
   /// Fetch all tracks belonging to [albumId].
   Future<List<Track>> getAlbumTracks(String albumId);
+
+  /// Update track [position] and/or [discNumber] on an existing album relation.
+  Future<void> updateTrackAlbum(
+    String trackId,
+    String albumId, {
+    int? position,
+    int? discNumber,
+    bool clearDiscNumber = false,
+  });
 
   /// Fetch all tracks associated with [artistId].
   Future<List<Track>> getArtistTracks(String artistId);

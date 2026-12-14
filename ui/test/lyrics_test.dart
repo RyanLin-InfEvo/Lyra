@@ -599,4 +599,115 @@ Unsynced line 3
       expect(find.text('No lyrics available'), findsOneWidget);
     });
   });
+
+  group('LyricsData.parse format-aware parsing', () {
+    test(
+      'txt and plain-text fallback preserve headers, blank lines, and literal timestamps unsynced',
+      () {
+        const raw =
+            '[Verse 1]\nFirst line\n\n[Chorus]\nMeet at [02:30] or [00:10.50]';
+        for (final fmt in const ['txt', ' TXT ', 'unknown']) {
+          final parsed = LyricsData.parse(raw, format: fmt);
+          expect(parsed.isSynced, isFalse);
+          expect(parsed.lines.map((l) => l.text).toList(), [
+            '[Verse 1]',
+            'First line',
+            '',
+            '[Chorus]',
+            'Meet at [02:30] or [00:10.50]',
+          ]);
+          expect(
+            parsed.lines.every((l) => l.timestamp == Duration.zero),
+            isTrue,
+          );
+        }
+      },
+    );
+
+    test(
+      'lrc and elrc align with Core timestamps and strip inline enhanced timing tags',
+      () {
+        const raw = '''
+[ar:Artist Name]
+[00:10.5][00:20.125]Repeated <00:10.75>line
+[120:05:25]<120:05:30>Long track
+''';
+        for (final fmt in const ['lrc', 'elrc']) {
+          final parsed = LyricsData.parse(raw, format: fmt);
+          expect(parsed.isSynced, isTrue);
+          expect(parsed.lines, const [
+            LyricsLine(
+              timestamp: Duration(seconds: 10, milliseconds: 500),
+              text: 'Repeated line',
+            ),
+            LyricsLine(
+              timestamp: Duration(seconds: 20, milliseconds: 125),
+              text: 'Repeated line',
+            ),
+            LyricsLine(
+              timestamp: Duration(minutes: 120, seconds: 5, milliseconds: 250),
+              text: 'Long track',
+            ),
+          ]);
+        }
+
+        final invalidSec = LyricsData.parse(
+          '[00:60.00]Not a valid timestamp',
+          format: 'lrc',
+        );
+        expect(invalidSec.isSynced, isFalse);
+        expect(invalidSec.lines.single.text, '[00:60.00]Not a valid timestamp');
+      },
+    );
+
+    test(
+      'srt strips cue numbers, timecodes, and simple inline tags while keeping numeric lyrics',
+      () {
+        const raw = '''
+1
+00:00:01,000 --> 00:00:03,500
+<i>First</i> <b>line</b>
+
+2
+00:00:04.000 --> 00:00:06.250
+<font color="#ffffff"><u>42</u></font>
+1999
+''';
+        final parsed = LyricsData.parse(raw, format: 'srt');
+        expect(parsed.isSynced, isFalse);
+        expect(parsed.lines.map((l) => l.text).toList(), [
+          'First line',
+          '42',
+          '1999',
+        ]);
+      },
+    );
+
+    test(
+      'ttml and xml extract body paragraph text, convert br breaks, and decode basic entities',
+      () {
+        const raw = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<tt>
+  <head><metadata><ttm:title>Ignored header</ttm:title></metadata></head>
+  <body>
+    <div>
+      <p begin="0s">Tom &amp; Jerry<br/>&lt;Live&gt; &quot;1999&quot; &apos;Encore&apos;</p>
+      <p><span>Second</span> line</p>
+    </div>
+  </body>
+</tt>
+''';
+        for (final fmt in const ['ttml', 'xml']) {
+          final parsed = LyricsData.parse(raw, format: fmt);
+          expect(parsed.isSynced, isFalse);
+          expect(parsed.lines.map((l) => l.text).toList(), [
+            'Tom & Jerry',
+            '<Live> "1999" \'Encore\'',
+            'Second line',
+          ]);
+        }
+      },
+    );
+  });
 }

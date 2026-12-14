@@ -314,4 +314,69 @@ tl::expected<std::vector<std::string>, std::string> SqliteAssetRepository::get_a
     }
 }
 
+tl::expected<void, std::string> SqliteAssetRepository::delete_asset(const std::string &file_hash) {
+    try {
+        return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
+            auto &db = m_context.get_db();
+            {
+                SQLite::Statement check_stmt(db, "SELECT 1 FROM Asset WHERE file_hash = ?");
+                check_stmt.bind(1, file_hash);
+                const bool exists = check_stmt.executeStep();
+                check_stmt.reset();
+                if (!exists) {
+                    return tl::unexpected("Asset not found.");
+                }
+            }
+            {
+                SQLite::Statement img_ref(db, "SELECT 1 FROM Image WHERE file_hash = ? LIMIT 1");
+                img_ref.bind(1, file_hash);
+                const bool has_img = img_ref.executeStep();
+                img_ref.reset();
+                if (has_img) {
+                    return tl::unexpected("Asset conflict: asset is referenced by an image record.");
+                }
+            }
+            {
+                SQLite::Statement txt_ref(db, "SELECT 1 FROM Text WHERE file_hash = ? LIMIT 1");
+                txt_ref.bind(1, file_hash);
+                const bool has_txt = txt_ref.executeStep();
+                txt_ref.reset();
+                if (has_txt) {
+                    return tl::unexpected("Asset conflict: asset is referenced by a text record.");
+                }
+            }
+            {
+                SQLite::Statement sole_ref(
+                    db,
+                    "SELECT aa.pcm_hash "
+                    "FROM Audio_Asset aa "
+                    "WHERE aa.file_hash = ? "
+                    "  AND (SELECT COUNT(*) FROM Audio_Asset aa2 WHERE aa2.pcm_hash = aa.pcm_hash) <= 1 "
+                    "LIMIT 1");
+                sole_ref.bind(1, file_hash);
+                if (sole_ref.executeStep()) {
+                    const std::string pcm_hash = sole_ref.getColumn(0).getString();
+                    sole_ref.reset();
+                    return tl::unexpected(
+                        "Asset conflict: asset is the sole remaining physical container backing audio stream '" +
+                        pcm_hash + "'.");
+                }
+                sole_ref.reset();
+            }
+            {
+                SQLite::Statement del_stmt(db, "DELETE FROM Asset WHERE file_hash = ?");
+                del_stmt.bind(1, file_hash);
+                const int affected = del_stmt.exec();
+                del_stmt.reset();
+                if (affected == 0) {
+                    return tl::unexpected("Asset not found.");
+                }
+            }
+            return {};
+        });
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
+}
+
 } // namespace lyra

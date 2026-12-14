@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../design_system/contracts/lyra_contracts.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
+import '../../design_system/widgets/lyra_button.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
 import '../../widgets/lyra_local_image.dart';
 import '../common/collection_detail_view.dart';
@@ -47,6 +49,7 @@ class ArtistDetailView extends StatefulWidget {
   final ValueChanged<Track>? onAssignTrackWork;
   final VoidCallback? onManageEntityTags;
   final VoidCallback? onManageArtwork;
+  final VoidCallback? onManageTexts;
   final VoidCallback? onEditEntity;
   final VoidCallback? onDeleteEntity;
   final int entityTagsRevision;
@@ -99,6 +102,7 @@ class ArtistDetailView extends StatefulWidget {
     this.onAssignTrackWork,
     this.onManageEntityTags,
     this.onManageArtwork,
+    this.onManageTexts,
     this.onEditEntity,
     this.onDeleteEntity,
     this.entityTagsRevision = 0,
@@ -211,6 +215,16 @@ class _ArtistDetailViewState extends State<ArtistDetailView> {
       entityType: 'artist',
       onManageEntityTags: widget.onManageEntityTags,
       onManageArtwork: widget.onManageArtwork,
+      extraHeaderActions: [
+        if (widget.onManageTexts != null)
+          LyraButton.outline(
+            key: const Key('artist_detail_texts_button'),
+            size: LyraButtonSize.sm,
+            onPressed: widget.onManageTexts,
+            leading: const Icon(LucideIcons.fileText, size: 14.0),
+            child: const Text('Texts'),
+          ),
+      ],
       heroBannerImage: _bannerImage,
       onEditEntity: widget.onEditEntity,
       onDeleteEntity: widget.onDeleteEntity,

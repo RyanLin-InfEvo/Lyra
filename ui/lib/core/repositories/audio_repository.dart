@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import '../../features/models/audio.dart';
+import '../models/audio_version_comparison.dart';
 import '../models/waveform_data.dart';
 import 'base_repository.dart';
 import 'i_audio_repository.dart';
@@ -79,6 +80,79 @@ class AudioRepository extends BaseRepository implements IAudioRepository {
         .whereType<Map>()
         .map((item) => Audio.fromJson(Map<String, dynamic>.from(item)))
         .toList();
+  }
+
+  /// Links [pcmHash] as a derived child of [parentHash], or detaches it when [parentHash] is null/empty.
+  @override
+  Future<void> updateAudioParent(String pcmHash, String? parentHash) async {
+    final trimmed = pcmHash.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError("'pcmHash' cannot be empty.");
+    }
+    final response = await bridge.executeCommand('UpdateAudio', {
+      'pcm_hash': trimmed,
+      'parent_hash': (parentHash ?? '').trim(),
+    });
+    unpackMap(response);
+  }
+
+  /// Atomically promotes [pcmHash] to be the root master of its Star Topology version family.
+  @override
+  Future<List<Audio>> setFamilyRoot(String pcmHash) async {
+    final trimmed = pcmHash.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError("'pcmHash' cannot be empty.");
+    }
+    final response = await bridge.executeCommand('audio.set_family_root', {
+      'pcm_hash': trimmed,
+    });
+    final data = unpackMap(response);
+    final rawVersions = data['versions'];
+    if (rawVersions is! List) return const [];
+    return rawVersions
+        .whereType<Map>()
+        .map((item) => Audio.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
+  /// Deletes an unreferenced leaf/standalone Audio stream metadata row via `audio.delete`.
+  @override
+  Future<void> deleteAudio(String pcmHash) async {
+    final trimmed = pcmHash.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError("'pcmHash' cannot be empty.");
+    }
+    final response = await bridge.executeCommand('audio.delete', {
+      'pcm_hash': trimmed,
+    });
+    checkResponse(response);
+  }
+
+  /// Compares candidate audio versions using Core `audio.compare_versions`.
+  @override
+  Future<AudioVersionComparison> compareVersions({
+    String? trackId,
+    List<String>? pcmHashes,
+    String? preferredFormat,
+  }) async {
+    final cleanTrackId = trackId?.trim();
+    final cleanHashes = pcmHashes
+        ?.map((h) => h.trim())
+        .where((h) => h.isNotEmpty)
+        .toList();
+    final hasTrack = cleanTrackId != null && cleanTrackId.isNotEmpty;
+    final hasHashes = cleanHashes != null && cleanHashes.isNotEmpty;
+    if (!hasTrack && !hasHashes) {
+      throw ArgumentError("Provide either 'trackId' or non-empty 'pcmHashes'.");
+    }
+    final response = await bridge.executeCommand('audio.compare_versions', {
+      if (hasTrack) 'track_id': cleanTrackId,
+      if (!hasTrack && hasHashes) 'pcm_hashes': cleanHashes,
+      if (preferredFormat != null && preferredFormat.trim().isNotEmpty)
+        'preferred_format': preferredFormat.trim(),
+    });
+    final data = unpackMap(response);
+    return AudioVersionComparison.fromJson(data);
   }
 
   /// Retrieves downsampled or cached waveform visualization points for a track or PCM stream.

@@ -110,6 +110,7 @@ json serialize_track_projection(const LibraryTrackProjection &proj) {
         {"album_id", optional_to_json(proj.album_id)},
         {"album_title", optional_to_json(t.album_title)},
         {"track_number", optional_to_json(t.track_number)},
+        {"disc_number", optional_to_json(t.disc_number)},
         {"format", optional_to_json(t.format)},
         {"sample_rate", optional_to_json(t.sample_rate)},
         {"bit_depth", optional_to_json(t.bit_depth)},

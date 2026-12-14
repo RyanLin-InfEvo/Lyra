@@ -85,6 +85,20 @@ bool table_exists(SQLite::Database &db, const char *table_name) {
     return exists;
 }
 
+bool column_exists(SQLite::Database &db, const char *table_name, const char *column_name) {
+    // table_name is strictly passed from internal schema migration constants.
+    SQLite::Statement stmt(db, std::string("PRAGMA table_info(") + table_name + ");");
+    bool found = false;
+    while (stmt.executeStep()) {
+        if (stmt.getColumn(1).getString() == column_name) {
+            found = true;
+            break;
+        }
+    }
+    stmt.reset();
+    return found;
+}
+
 struct ForeignKeysOffGuard {
     SQLite::Database &db;
     explicit ForeignKeysOffGuard(SQLite::Database &database) : db(database) {
@@ -300,6 +314,7 @@ void create_non_rebuilt_tables(SQLite::Database &db) {
           track_id TEXT NOT NULL,
           album_id TEXT NOT NULL,
           position INTEGER NULL DEFAULT NULL,
+          disc_number INTEGER NULL DEFAULT NULL CHECK (disc_number IS NULL OR disc_number >= 1),
           PRIMARY KEY (track_id, album_id),
           CONSTRAINT fk_TrackAlbum_Track
             FOREIGN KEY (track_id)
@@ -484,6 +499,9 @@ void create_all_indexes(SQLite::Database &db) {
     db.exec("CREATE INDEX IF NOT EXISTS idx_Audio_parent_hash ON Audio (parent_hash);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_Asset_asset_type ON Asset (asset_type);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_TrackAlbum_album_position ON Track_Album (album_id, position, track_id);");
+    if (column_exists(db, "Track_Album", "disc_number")) {
+        db.exec("CREATE INDEX IF NOT EXISTS idx_TrackAlbum_album_disc_pos ON Track_Album (album_id, disc_number, position, track_id);");
+    }
     db.exec("CREATE INDEX IF NOT EXISTS idx_TrackAlbum_track_pos ON Track_Album (track_id, position, album_id);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_TrackArtist_artist_id ON Track_Artist (artist_id);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_TrackArtist_track_role_pos ON Track_Artist (track_id, role, position, artist_id);");
@@ -743,7 +761,7 @@ void migrate_v0_to_v1(SQLite::Database &db) {
     ForeignKeysOffGuard fk_guard(db);
     RawTransactionGuard tx(db);
 
-    if (query_user_version(db) >= SqliteDatabaseContext::kCurrentSchemaVersion) {
+    if (query_user_version(db) >= 1) {
         tx.commit();
         return;
     }
@@ -842,8 +860,35 @@ void migrate_v0_to_v1(SQLite::Database &db) {
     // 6. Verify referential integrity across all tables before bumping user_version.
     verify_foreign_key_check(db);
 
-    db.exec("PRAGMA user_version = " +
-            std::to_string(SqliteDatabaseContext::kCurrentSchemaVersion) + ";");
+    db.exec("PRAGMA user_version = 1;");
+    tx.commit();
+}
+
+void migrate_v1_to_v2(SQLite::Database &db) {
+    RawTransactionGuard tx(db);
+    if (query_user_version(db) >= 2) {
+        tx.commit();
+        return;
+    }
+    if (!column_exists(db, "Track_Album", "disc_number")) {
+        db.exec("ALTER TABLE Track_Album ADD COLUMN disc_number INTEGER NULL DEFAULT NULL "
+                "CHECK (disc_number IS NULL OR disc_number >= 1);");
+    } else {
+        SQLite::Statement check_stmt(
+            db,
+            "SELECT 1 FROM Track_Album WHERE disc_number IS NOT NULL "
+            "AND (typeof(disc_number) != 'integer' OR disc_number < 1) LIMIT 1;");
+        const bool has_invalid_disc = check_stmt.executeStep();
+        check_stmt.reset();
+        if (has_invalid_disc) {
+            throw std::runtime_error(
+                "Migration v1->v2 failed: Track_Album contains invalid disc_number (must be integer >= 1).");
+        }
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS idx_TrackAlbum_album_disc_pos "
+            "ON Track_Album (album_id, disc_number, position, track_id);");
+    verify_foreign_key_check(db);
+    db.exec("PRAGMA user_version = 2;");
     tx.commit();
 }
 
@@ -954,13 +999,17 @@ void SqliteDatabaseContext::init_schema() {
         return;
     }
 
-    if (table_exists(m_db, "Track") || table_exists(m_db, "Audio")) {
-        // Existing v0 database -> run transactional v0 -> v1 schema migration.
-        migrate_v0_to_v1(m_db);
+    if (current_version > 0 || table_exists(m_db, "Track") || table_exists(m_db, "Audio") || table_exists(m_db, "Track_Album")) {
+        if (current_version < 1) {
+            migrate_v0_to_v1(m_db);
+        }
+        if (query_user_version(m_db) < 2) {
+            migrate_v1_to_v2(m_db);
+        }
         return;
     }
 
-    // Fresh database -> initialize directly to v1 schema atomically.
+    // Fresh database -> initialize directly to current schema (v2) atomically.
     RawTransactionGuard tx(m_db);
     if (query_user_version(m_db) >= kCurrentSchemaVersion) {
         tx.commit();

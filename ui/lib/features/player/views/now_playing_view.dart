@@ -1,16 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'package:ui/design_system/widgets/lyra_toast.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../../core/bridge/lyra_bridge.dart' show formatBridgeError;
 import '../../../core/models/waveform_data.dart';
 import '../../../design_system/contracts/lyra_contracts.dart';
 import '../../../design_system/factory/lyra_design_system_scope.dart';
 import '../../../design_system/tokens/lyra_tokens.dart';
 import '../../../design_system/widgets/lyra_button.dart';
 import '../../inspector/audio_inspector_drawer.dart';
+import '../../../core/repositories/text_repository.dart' show TextAssetRecord;
+import '../../models/audio.dart';
 import '../../models/track.dart';
 import '../../services/music_service.dart';
 import '../../settings/services/preferences_service.dart';
@@ -44,12 +48,19 @@ class NowPlayingView extends StatefulWidget {
   final void Function(Track track)? onInspectAudio;
   final void Function(Track updatedTrack)? onTrackUpdated;
   final void Function(String newPcmHash)? onActiveAudioChanged;
+  final void Function(Audio selectedAudio)? onActiveAudioSelected;
   final VoidCallback? onTagsChanged;
   final VoidCallback? onManageArtwork;
+  final VoidCallback? onManageTexts;
+  final VoidCallback? onAudioFamilyChanged;
+  final ValueChanged<String>? onAssetDeleted;
+  final VoidCallback? onDeleteTrack;
   final void Function(Track track)? onManageTrackTags;
   final void Function(Track track)? onAssignTrackWork;
   final ValueChanged<String>? onGoToAlbum;
   final ValueChanged<String>? onGoToArtist;
+  final ValueChanged<String>? onOpenWork;
+  final int lyricsRevision;
 
   const NowPlayingView({
     super.key,
@@ -71,12 +82,19 @@ class NowPlayingView extends StatefulWidget {
     this.onInspectAudio,
     this.onTrackUpdated,
     this.onActiveAudioChanged,
+    this.onActiveAudioSelected,
     this.onTagsChanged,
     this.onManageArtwork,
+    this.onManageTexts,
+    this.onAudioFamilyChanged,
+    this.onAssetDeleted,
+    this.onDeleteTrack,
     this.onManageTrackTags,
     this.onAssignTrackWork,
     this.onGoToAlbum,
     this.onGoToArtist,
+    this.onOpenWork,
+    this.lyricsRevision = 0,
   });
 
   @override
@@ -96,6 +114,8 @@ class _NowPlayingViewState extends State<NowPlayingView> {
   int _waveformCallId = 0;
 
   LyricsData? _loadedLyrics;
+  List<TextAssetRecord> _lyricVariants = const [];
+  String? _selectedLyricHash;
   String? _lastLoadedLyricsTrackId;
   String? _inFlightLyricsTrackId;
   int _lyricsCallId = 0;
@@ -147,9 +167,11 @@ class _NowPlayingViewState extends State<NowPlayingView> {
       ++_lyricsCallId;
       _lastLoadedLyricsTrackId = null;
       _inFlightLyricsTrackId = null;
-      if (_loadedLyrics != null) {
+      if (_loadedLyrics != null || _lyricVariants.isNotEmpty) {
         setState(() {
           _loadedLyrics = null;
+          _lyricVariants = const [];
+          _selectedLyricHash = null;
         });
       }
       return;
@@ -163,8 +185,10 @@ class _NowPlayingViewState extends State<NowPlayingView> {
       return;
     }
 
-    if (trackId != _lastLoadedLyricsTrackId && _loadedLyrics != null) {
+    if (trackId != _lastLoadedLyricsTrackId) {
       _loadedLyrics = null;
+      _lyricVariants = const [];
+      _selectedLyricHash = null;
     }
 
     final service = widget.musicService;
@@ -184,22 +208,141 @@ class _NowPlayingViewState extends State<NowPlayingView> {
     _inFlightLyricsTrackId = trackId;
     final callId = ++_lyricsCallId;
 
-    service
-        .getTrackLyrics(trackId)
-        .then((lyrics) {
-          if (!mounted || callId != _lyricsCallId) return;
-          _inFlightLyricsTrackId = null;
-          setState(() {
-            _loadedLyrics = lyrics;
-          });
-        })
-        .catchError((_) {
-          if (!mounted || callId != _lyricsCallId) return;
-          _inFlightLyricsTrackId = null;
-          setState(() {
-            _loadedLyrics = null;
-          });
+    _fetchLyricsAndVariants(service, trackId, callId);
+  }
+
+  static const Set<String> _lyricRoles = {
+    'lyrics',
+    'lyrics_translation',
+    'lyrics_transliteration',
+  };
+
+  Future<void> _fetchLyricsAndVariants(
+    MusicService service,
+    String trackId,
+    int callId,
+  ) async {
+    late final List<TextAssetRecord> allTexts;
+    try {
+      allTexts = await service.getEntityTexts(trackId);
+    } catch (_) {
+      if (!mounted || callId != _lyricsCallId) return;
+      try {
+        final lyrics = await service.getTrackLyrics(trackId);
+        if (!mounted || callId != _lyricsCallId) return;
+        _inFlightLyricsTrackId = null;
+        setState(() {
+          _lyricVariants = const [];
+          _selectedLyricHash = null;
+          _loadedLyrics = lyrics;
         });
+      } catch (_) {
+        if (!mounted || callId != _lyricsCallId) return;
+        _inFlightLyricsTrackId = null;
+        setState(() {
+          _lyricVariants = const [];
+          _selectedLyricHash = null;
+          _loadedLyrics = null;
+        });
+      }
+      return;
+    }
+
+    if (!mounted || callId != _lyricsCallId) return;
+    final variants = allTexts
+        .where((r) => _lyricRoles.contains(r.role ?? ''))
+        .toList();
+    if (variants.isEmpty) {
+      _inFlightLyricsTrackId = null;
+      setState(() {
+        _lyricVariants = const [];
+        _selectedLyricHash = null;
+        _loadedLyrics = null;
+      });
+      return;
+    }
+
+    final chosen =
+        variants
+            .where((r) => r.textHash == _selectedLyricHash)
+            .firstOrNull ??
+        variants
+            .where(
+              (r) => r.role == 'lyrics' && r.format.toLowerCase() == 'lrc',
+            )
+            .firstOrNull ??
+        variants.where((r) => r.role == 'lyrics').firstOrNull ??
+        variants.first;
+
+    try {
+      final full = await service.getText(textHash: chosen.textHash);
+      if (!mounted || callId != _lyricsCallId) return;
+      final raw = full.content ?? '';
+      final format = chosen.format.trim().isNotEmpty
+          ? chosen.format
+          : full.format;
+      final parsed = raw.trim().isEmpty
+          ? null
+          : LyricsData.parse(raw, format: format);
+      _inFlightLyricsTrackId = null;
+      setState(() {
+        _lyricVariants = variants;
+        _selectedLyricHash = chosen.textHash;
+        _loadedLyrics = (parsed != null && parsed.lines.isNotEmpty)
+            ? parsed
+            : null;
+      });
+    } catch (e) {
+      if (!mounted || callId != _lyricsCallId) return;
+      _inFlightLyricsTrackId = null;
+      setState(() {
+        _lyricVariants = variants;
+        _selectedLyricHash = chosen.textHash;
+        _loadedLyrics = null;
+      });
+      LyraToaster.maybeOf(context)?.show(
+        LyraToast(
+          title: 'Could not load lyrics',
+          message: formatBridgeError(e),
+          variant: LyraToastVariant.destructive,
+        ),
+      );
+    }
+  }
+
+  Future<void> _selectLyricVariant(TextAssetRecord variant) async {
+    final service = widget.musicService;
+    if (service == null || variant.textHash == _selectedLyricHash) return;
+    final previousHash = _selectedLyricHash;
+    final callId = ++_lyricsCallId;
+    _inFlightLyricsTrackId = null;
+    setState(() => _selectedLyricHash = variant.textHash);
+    try {
+      final full = await service.getText(textHash: variant.textHash);
+      if (!mounted || callId != _lyricsCallId) return;
+      final raw = full.content ?? '';
+      final format = variant.format.trim().isNotEmpty
+          ? variant.format
+          : full.format;
+      final parsed = raw.trim().isEmpty
+          ? null
+          : LyricsData.parse(raw, format: format);
+      setState(() {
+        _loadedLyrics = (parsed != null && parsed.lines.isNotEmpty)
+            ? parsed
+            : null;
+      });
+    } catch (e) {
+      if (!mounted || callId != _lyricsCallId) return;
+      setState(() => _selectedLyricHash = previousHash);
+      LyraToaster.maybeOf(context)?.show(
+        LyraToast(
+          title: 'Could not load lyrics variant',
+          message: formatBridgeError(e),
+          variant: LyraToastVariant.destructive,
+        ),
+      );
+    }
   }
 
   void _loadWaveformIfNeeded() {
@@ -338,11 +481,17 @@ class _NowPlayingViewState extends State<NowPlayingView> {
     if (oldWidget.track != widget.track ||
         oldWidget.playbackController != widget.playbackController ||
         oldWidget.musicService != widget.musicService ||
-        oldWidget.lyrics != widget.lyrics) {
-      _loadWaveformIfNeeded();
+        oldWidget.lyrics != widget.lyrics ||
+        oldWidget.lyricsRevision != widget.lyricsRevision) {
+      if (oldWidget.lyricsRevision == widget.lyricsRevision ||
+          oldWidget.track != widget.track ||
+          oldWidget.musicService != widget.musicService) {
+        _loadWaveformIfNeeded();
+      }
       _loadLyricsIfNeeded(
         force:
             oldWidget.musicService != widget.musicService ||
+            oldWidget.lyricsRevision != widget.lyricsRevision ||
             (oldWidget.lyrics != null && widget.lyrics == null),
       );
     }
@@ -621,6 +770,9 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                     child: LyricsTab(
                       lyrics: effectiveLyrics,
                       playbackController: widget.playbackController,
+                      variants: widget.lyrics == null ? _lyricVariants : const [],
+                      selectedTextHash: _selectedLyricHash,
+                      onSelectVariant: _selectLyricVariant,
                       onReloadLyrics: widget.lyrics == null
                           ? () => _loadLyricsIfNeeded(force: true)
                           : null,
@@ -634,9 +786,15 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                       playbackController: widget.playbackController,
                       preferencesService: widget.preferencesService,
                       onTrackUpdated: widget.onTrackUpdated,
+                      onOpenWork: widget.onOpenWork,
                       onActiveAudioChanged: widget.onActiveAudioChanged,
+                      onActiveAudioSelected: widget.onActiveAudioSelected,
                       onTagsChanged: widget.onTagsChanged,
                       onManageArtwork: widget.onManageArtwork,
+                      onManageTexts: widget.onManageTexts,
+                      onAudioFamilyChanged: widget.onAudioFamilyChanged,
+                      onAssetDeleted: widget.onAssetDeleted,
+                      onDeleteTrack: widget.onDeleteTrack,
                     ),
                   ),
           ),

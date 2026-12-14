@@ -43,6 +43,7 @@ class ConfigurationService;
 struct AssetIngestResult {
     Asset asset;
     nlohmann::json metadata;
+    bool already_existed = false;
     std::optional<std::string> cover_image_hash = std::nullopt;
     std::optional<std::string> cover_file_hash = std::nullopt;
 };

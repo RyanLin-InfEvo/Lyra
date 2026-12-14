@@ -65,6 +65,14 @@ String formatCollectionDuration(List<Track> tracks) {
   return '$totalSeconds sec';
 }
 
+/// Flat list item entry used when rendering standalone disc headers alongside track rows.
+typedef DiscAwareFlatEntry = ({int? headerDisc, int? trackIndex});
+
+/// Track-index reorder mapping produced from a flattened disc-grouped list.
+///
+/// [newIndex] follows Flutter's pre-removal [ReorderableListView] convention.
+typedef MappedDiscReorder = ({int oldIndex, int newIndex, int targetDisc});
+
 /// Shared detail-page layout for playlists, artists, albums, and tags.
 ///
 /// Renders a hero metadata header (back button, artwork, eyebrow label, title,
@@ -97,7 +105,10 @@ class CollectionDetailView extends StatefulWidget {
   final IconData emptyIcon;
   final String emptyTitle;
   final String emptySubtitle;
+  final bool suppressEmptyState;
   final bool allowReorder;
+  final bool groupByDisc;
+  final int? totalDiscs;
   final bool usePlaylistColumnPreferences;
   final Set<TrackColumn> defaultVisibleColumns;
 
@@ -112,6 +123,8 @@ class CollectionDetailView extends StatefulWidget {
   final void Function(int index, Track track)? onRemoveTrack;
   final String removeTrackLabel;
   final void Function(int oldIndex, int newIndex)? onReorderTracks;
+  final void Function(int oldIndex, int newIndex, int? targetDisc)?
+  onDiscAwareReorder;
   final ValueChanged<Track>? onInspectAudio;
   final ValueChanged<Track>? onManageTrackTags;
   final ValueChanged<Track>? onAssignTrackWork;
@@ -159,7 +172,10 @@ class CollectionDetailView extends StatefulWidget {
     this.emptyIcon = LucideIcons.music,
     this.emptyTitle = 'No tracks found',
     this.emptySubtitle = 'This collection does not contain any tracks yet.',
+    this.suppressEmptyState = false,
     this.allowReorder = false,
+    this.groupByDisc = false,
+    this.totalDiscs,
     this.usePlaylistColumnPreferences = false,
     required this.defaultVisibleColumns,
     required this.tracks,
@@ -173,6 +189,7 @@ class CollectionDetailView extends StatefulWidget {
     this.onRemoveTrack,
     this.removeTrackLabel = 'Remove from Playlist',
     this.onReorderTracks,
+    this.onDiscAwareReorder,
     this.onInspectAudio,
     this.onManageTrackTags,
     this.onAssignTrackWork,
@@ -193,6 +210,77 @@ class CollectionDetailView extends StatefulWidget {
     this.viewMode,
     this.showHeader,
   });
+
+  /// Maps flat list indices containing standalone disc headers and track rows
+  /// back to track-only indices (pre-removal [newIndex]) and destination disc.
+  static MappedDiscReorder? mapFlatReorder(
+    List<DiscAwareFlatEntry> entries,
+    List<Track> tracks,
+    int oldFlatIndex,
+    int newFlatIndex,
+  ) {
+    if (oldFlatIndex < 0 || oldFlatIndex >= entries.length) return null;
+    final oldTrackIndex = entries[oldFlatIndex].trackIndex;
+    if (oldTrackIndex == null ||
+        oldTrackIndex < 0 ||
+        oldTrackIndex >= tracks.length) {
+      return null;
+    }
+    final clampedNewFlat = newFlatIndex.clamp(0, entries.length);
+    final insertFlat = clampedNewFlat > oldFlatIndex
+        ? clampedNewFlat - 1
+        : clampedNewFlat;
+
+    final remaining = List<DiscAwareFlatEntry>.from(entries)
+      ..removeAt(oldFlatIndex);
+    final safeInsertFlat = insertFlat.clamp(0, remaining.length);
+
+    var targetTrackIndex = 0;
+    for (var i = 0; i < safeInsertFlat; i++) {
+      if (remaining[i].trackIndex != null) {
+        targetTrackIndex++;
+      }
+    }
+
+    int? targetDisc;
+    for (var i = safeInsertFlat - 1; i >= 0; i--) {
+      final entry = remaining[i];
+      if (entry.headerDisc != null) {
+        targetDisc = entry.headerDisc;
+        break;
+      }
+      if (entry.trackIndex != null) {
+        targetDisc = tracks[entry.trackIndex!].discNumber ?? 1;
+        break;
+      }
+    }
+    if (targetDisc == null) {
+      for (var i = safeInsertFlat; i < remaining.length; i++) {
+        final entry = remaining[i];
+        if (entry.headerDisc != null) {
+          targetDisc = entry.headerDisc;
+          break;
+        }
+        if (entry.trackIndex != null) {
+          targetDisc = tracks[entry.trackIndex!].discNumber ?? 1;
+          break;
+        }
+      }
+    }
+    final resolvedDisc = targetDisc ?? (tracks[oldTrackIndex].discNumber ?? 1);
+    final currentDisc = tracks[oldTrackIndex].discNumber ?? 1;
+    if (targetTrackIndex == oldTrackIndex && resolvedDisc == currentDisc) {
+      return null;
+    }
+    final newTrackIndex = targetTrackIndex > oldTrackIndex
+        ? targetTrackIndex + 1
+        : targetTrackIndex;
+    return (
+      oldIndex: oldTrackIndex,
+      newIndex: newTrackIndex,
+      targetDisc: resolvedDisc,
+    );
+  }
 
   @override
   State<CollectionDetailView> createState() => _CollectionDetailViewState();
@@ -668,7 +756,9 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
             children: [
               boundedTop,
               if (widget.tracks.isEmpty)
-                _buildEmptyState(tokens)
+                widget.suppressEmptyState
+                    ? const Expanded(child: SizedBox.shrink())
+                    : _buildEmptyState(tokens)
               else
                 Expanded(
                   child: LayoutBuilder(
@@ -1302,14 +1392,85 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
       itemKeys.add(ValueKey('${prefix}_track_${id}_$count'));
     }
 
-    Widget buildRow(BuildContext context, int index) {
-      final track = widget.tracks[index];
+    final distinctDiscs = widget.groupByDisc
+        ? widget.tracks.map((t) => t.discNumber ?? 1).toSet()
+        : const <int>{};
+    final showDiscHeaders =
+        widget.groupByDisc &&
+        widget.tracks.isNotEmpty &&
+        (distinctDiscs.length > 1 || (widget.totalDiscs ?? 1) > 1);
+
+    final flatEntries = <DiscAwareFlatEntry>[];
+    if (showDiscHeaders) {
+      for (var i = 0; i < widget.tracks.length; i++) {
+        final disc = widget.tracks[i].discNumber ?? 1;
+        final startsDiscGroup =
+            i == 0 || (widget.tracks[i - 1].discNumber ?? 1) != disc;
+        if (startsDiscGroup) {
+          flatEntries.add((headerDisc: disc, trackIndex: null));
+        }
+        flatEntries.add((headerDisc: null, trackIndex: i));
+      }
+    }
+
+    Widget buildDiscHeader(int disc, int flatIndex, bool isFirst) {
+      return Container(
+        key: ValueKey('${prefix}_disc_header_${disc}_$flatIndex'),
+        padding: EdgeInsets.fromLTRB(
+          LyraSpacing.xl,
+          isFirst ? LyraSpacing.sm : LyraSpacing.md,
+          LyraSpacing.xl,
+          LyraSpacing.xs,
+        ),
+        child: Row(
+          children: [
+            Icon(
+              LucideIcons.disc,
+              size: 13.0,
+              color: tokens.textMuted,
+            ),
+            const SizedBox(width: LyraSpacing.xs),
+            Text(
+              'Disc $disc',
+              style: LyraTypography.small(tokens).copyWith(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: tokens.textMuted,
+                letterSpacing: 0.4,
+              ),
+            ),
+            const SizedBox(width: LyraSpacing.sm),
+            Expanded(
+              child: Container(
+                height: 1.0,
+                color: tokens.border.withValues(alpha: 0.6),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget buildRow(BuildContext context, int flatIndex) {
+      final int trackIndex;
+      if (showDiscHeaders) {
+        final entry = flatEntries[flatIndex];
+        if (entry.headerDisc != null) {
+          return buildDiscHeader(entry.headerDisc!, flatIndex, flatIndex == 0);
+        }
+        trackIndex = entry.trackIndex!;
+      } else {
+        trackIndex = flatIndex;
+      }
+
+      final track = widget.tracks[trackIndex];
       final isCurrent = widget.currentTrack?.id == track.id;
       final isPlaying = isCurrent && widget.isPlaying;
 
-      return _CollectionTrackRow(
-        key: itemKeys[index],
-        index: index,
+      final rowWidget = _CollectionTrackRow(
+        key: showDiscHeaders ? null : itemKeys[trackIndex],
+        index: trackIndex,
+        reorderIndex: flatIndex,
         track: track,
         musicService: widget.musicService,
         viewMode: _effectiveViewMode,
@@ -1317,14 +1478,14 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
         isPlaying: isPlaying,
         isSelected: _selectedTrackId != null
             ? track.id == _selectedTrackId
-            : _selectedTrackIndex == index,
+            : _selectedTrackIndex == trackIndex,
         columnOrder: _effectiveColumnOrder,
         visibleColumns: _effectiveVisibleColumns,
         tokens: tokens,
         canReorder: widget.allowReorder && widget.tracks.length > 1,
         useReorderListener: widget.allowReorder,
         removeLabel: widget.removeTrackLabel,
-        onTap: () => _handleTrackTap(index, track),
+        onTap: () => _handleTrackTap(trackIndex, track),
         onDoubleTap: _effectiveActivationMode == TrackActivationMode.doubleClick
             ? () => _handlePlayTrack(track)
             : null,
@@ -1332,7 +1493,7 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
         onPlayNext: () => _handlePlayNext(track),
         onAddToQueue: () => _handleAddToQueue(track),
         onRemove: widget.onRemoveTrack != null
-            ? () => widget.onRemoveTrack!(index, track)
+            ? () => widget.onRemoveTrack!(trackIndex, track)
             : null,
         onInspectAudio: widget.onInspectAudio != null
             ? () => widget.onInspectAudio!(track)
@@ -1346,7 +1507,17 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
         onGoToAlbum: widget.onGoToAlbum,
         onGoToArtist: widget.onGoToArtist,
       );
+
+      if (!showDiscHeaders) {
+        return rowWidget;
+      }
+      return KeyedSubtree(
+        key: itemKeys[trackIndex],
+        child: SizedBox(height: itemExtent, child: rowWidget),
+      );
     }
+
+    final itemCount = showDiscHeaders ? flatEntries.length : widget.tracks.length;
 
     return Expanded(
       child: NotificationListener<ScrollStartNotification>(
@@ -1358,19 +1529,45 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
             ? ReorderableListView.builder(
                 padding: const EdgeInsets.symmetric(vertical: LyraSpacing.xs),
                 buildDefaultDragHandles: false,
-                itemCount: widget.tracks.length,
-                itemExtent: itemExtent,
+                itemCount: itemCount,
+                itemExtent: showDiscHeaders ? null : itemExtent,
                 proxyDecorator: (child, index, animation) =>
                     _proxyDecorator(child, index, animation, tokens),
                 onReorder: (oldIndex, newIndex) {
-                  widget.onReorderTracks?.call(oldIndex, newIndex);
+                  if (!showDiscHeaders) {
+                    if (widget.onDiscAwareReorder != null) {
+                      widget.onDiscAwareReorder!(oldIndex, newIndex, null);
+                    } else {
+                      widget.onReorderTracks?.call(oldIndex, newIndex);
+                    }
+                    return;
+                  }
+                  final mapped = CollectionDetailView.mapFlatReorder(
+                    flatEntries,
+                    widget.tracks,
+                    oldIndex,
+                    newIndex,
+                  );
+                  if (mapped == null) return;
+                  if (widget.onDiscAwareReorder != null) {
+                    widget.onDiscAwareReorder!(
+                      mapped.oldIndex,
+                      mapped.newIndex,
+                      mapped.targetDisc,
+                    );
+                  } else if (mapped.oldIndex != mapped.newIndex) {
+                    widget.onReorderTracks?.call(
+                      mapped.oldIndex,
+                      mapped.newIndex,
+                    );
+                  }
                 },
                 itemBuilder: buildRow,
               )
             : ListView.builder(
                 padding: const EdgeInsets.symmetric(vertical: LyraSpacing.xs),
-                itemCount: widget.tracks.length,
-                itemExtent: itemExtent,
+                itemCount: itemCount,
+                itemExtent: showDiscHeaders ? null : itemExtent,
                 itemBuilder: buildRow,
               ),
       ),
@@ -1380,6 +1577,7 @@ class _CollectionDetailViewState extends State<CollectionDetailView> {
 
 class _CollectionTrackRow extends StatefulWidget {
   final int index;
+  final int? reorderIndex;
   final Track track;
   final MusicService? musicService;
   final TrackListViewMode viewMode;
@@ -1407,6 +1605,7 @@ class _CollectionTrackRow extends StatefulWidget {
   const _CollectionTrackRow({
     super.key,
     required this.index,
+    this.reorderIndex,
     required this.track,
     this.musicService,
     this.viewMode = TrackListViewMode.detail,
@@ -2003,7 +2202,7 @@ class _CollectionTrackRowState extends State<_CollectionTrackRow> {
     }
 
     return ThresholdReorderableDragStartListener(
-      index: index,
+      index: widget.reorderIndex ?? index,
       enabled: widget.canReorder,
       child: rowContent,
     );

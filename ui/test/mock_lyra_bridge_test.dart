@@ -1264,18 +1264,13 @@ void main() {
         expect(emptyAudioUpdate['code'], equals(400));
         expect(emptyAudioUpdate['error']['type'], equals('InvalidValue'));
 
-        await bridge.executeCommand('CreateAudio', {
+        final missingParentRes = await bridge.executeCommand('CreateAudio', {
           'pcm_hash':
               'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
           'parent_hash': 'dangling-nonexistent-master-hash',
         });
-        final healed = await bridge.executeCommand('GetAudioVersions', {
-          'pcm_hash':
-              'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
-        });
-        expect(healed['code'], equals(200));
-        expect((healed['data'] as List).length, equals(1));
-        expect(healed['data'][0]['parent_hash'], equals(''));
+        expect(missingParentRes['code'], equals(404));
+        expect(missingParentRes['error']['type'], equals('AudioNotFound'));
       },
     );
 

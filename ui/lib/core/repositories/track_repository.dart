@@ -201,6 +201,22 @@ class TrackRepository extends BaseRepository {
         .toList();
   }
 
+  /// Queries audio tracks currently referencing the decoded stream [pcmHash].
+  Future<List<Track>> getTracksByPcmHash(String pcmHash) async {
+    final trimmed = pcmHash.trim();
+    if (trimmed.isEmpty) return const [];
+    final response = await bridge.executeCommand('track.get_by_pcm_hash', {
+      'pcm_hash': trimmed,
+    });
+    final data = unpackMap(response);
+    final rawTracks = data['tracks'];
+    if (rawTracks is! List) return const [];
+    return rawTracks
+        .whereType<Map>()
+        .map((item) => Track.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
   /// Registers and creates a new track metadata record.
   Future<Track> createTrack(Track track) async {
     final response = await bridge.executeCommand('CreateTrack', track.toJson());
@@ -278,17 +294,54 @@ class TrackRepository extends BaseRepository {
     return getTrack(trackId);
   }
 
-  /// Links [trackId] to [albumId] with an optional track [position].
+  /// Deletes the Track row (and cascading link rows) while leaving Audio and Asset records intact.
+  Future<void> deleteTrack(String trackId) async {
+    final trimmed = trackId.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError("'trackId' cannot be empty.");
+    }
+    final response = await bridge.executeCommand('track.delete', {
+      'id': trimmed,
+    });
+    checkResponse(response);
+  }
+
+  /// Links [trackId] to [albumId] with optional [position] and 1-based [discNumber].
   Future<void> addTrackAlbum(
     String trackId,
     String albumId, {
     int? position,
+    int? discNumber,
   }) async {
     final response = await bridge.executeCommand('AddTrackAlbum', {
       'track_id': trackId,
       'album_id': albumId,
       'position': ?position,
+      'disc_number': ?discNumber,
     });
+    checkResponse(response);
+  }
+
+  /// Updates [position] and/or [discNumber] on an existing Track-Album link.
+  /// Set [clearDiscNumber] to `true` to explicitly clear `disc_number` to `null`.
+  Future<void> updateTrackAlbum(
+    String trackId,
+    String albumId, {
+    int? position,
+    int? discNumber,
+    bool clearDiscNumber = false,
+  }) async {
+    final params = <String, dynamic>{
+      'track_id': trackId,
+      'album_id': albumId,
+      'position': ?position,
+    };
+    if (clearDiscNumber) {
+      params['disc_number'] = null;
+    } else if (discNumber != null) {
+      params['disc_number'] = discNumber;
+    }
+    final response = await bridge.executeCommand('UpdateTrackAlbum', params);
     checkResponse(response);
   }
 

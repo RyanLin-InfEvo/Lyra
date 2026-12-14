@@ -134,6 +134,10 @@ json handle_update_track(ITrackRepository &track_repo, const json &params) {
     if (res.error().find("Work not found") != std::string::npos) {
         return ApiResponse::error({ErrorType::WorkNotFound, res.error()});
     }
+    if (res.error().find("Audio not found") != std::string::npos ||
+        res.error().find("FOREIGN KEY constraint failed") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AudioNotFound, res.error()});
+    }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
@@ -158,6 +162,26 @@ json handle_get_tracks_by_title(ITrackRepository &track_repo, const json &params
     auto res = track_repo.get_by_title(params["title"].get<std::string>());
     if (res) return ApiResponse::success(res.value());
 
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+}
+
+json handle_get_tracks_by_pcm_hash(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"pcm_hash", Type::String, true, StringFormat::SingleLineText}});
+        err) {
+        return *err;
+    }
+
+    auto trimmed = handlers::trim_required_string(
+        params["pcm_hash"].get_ref<const std::string &>(), "pcm_hash");
+    if (!trimmed) return trimmed.error();
+
+    auto res = track_repo.get_by_pcm_hash(*trimmed);
+    if (res) {
+        json data;
+        data["tracks"] = res.value();
+        return ApiResponse::success(data);
+    }
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
@@ -425,13 +449,15 @@ json handle_update_track_artist(ITrackRepository &track_repo, const json &params
 json handle_add_track_album(ITrackRepository &track_repo, const json &params) {
     if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
                                                     {"album_id", Type::String, true, StringFormat::UUID},
-                                                    {.key = "position", .expected_type = Type::Integer, .is_required = false, .min_int = handlers::kIntMin, .max_int = handlers::kIntMax}});
+                                                    {.key = "position", .expected_type = Type::Integer, .is_required = false, .min_int = handlers::kIntMin, .max_int = handlers::kIntMax},
+                                                    {.key = "disc_number", .expected_type = Type::Integer, .is_required = false, .min_int = 1, .max_int = handlers::kIntMax}});
         err) return *err;
 
     TrackAlbumParams track_album;
     track_album.track_id = params["track_id"].get<std::string>();
     track_album.album_id = params["album_id"].get<std::string>();
     track_album.position = JsonHelper::get_optional<int>(params, "position");
+    track_album.disc_number = JsonHelper::get_optional<int>(params, "disc_number");
     auto res = track_repo.add_album(track_album);
     if (res) {
         json response;
@@ -440,6 +466,8 @@ json handle_add_track_album(ITrackRepository &track_repo, const json &params) {
         response["data"]["album_id"] = track_album.album_id;
         if (track_album.position)
             response["data"]["position"] = *track_album.position;
+        if (track_album.disc_number)
+            response["data"]["disc_number"] = *track_album.disc_number;
         response["message"] = "Add Track_Album success.";
         return response;
     }
@@ -483,13 +511,32 @@ json handle_remove_track_album(ITrackRepository &track_repo, const json &params)
 json handle_update_track_album(ITrackRepository &track_repo, const json &params) {
     if (auto err = JsonValidator::validate(params, {{"track_id", Type::String, true, StringFormat::UUID},
                                                     {"album_id", Type::String, true, StringFormat::UUID},
-                                                    {.key = "position", .expected_type = Type::Integer, .is_required = true, .min_int = handlers::kIntMin, .max_int = handlers::kIntMax}});
+                                                    {.key = "position", .expected_type = Type::Integer, .is_required = false, .min_int = handlers::kIntMin, .max_int = handlers::kIntMax},
+                                                    {.key = "disc_number", .expected_type = Type::Integer, .is_required = false, .min_int = 1, .max_int = handlers::kIntMax}});
         err) return *err;
+
+    const bool has_position = JsonHelper::has_value(params, "position");
+    const bool has_disc_key = params.contains("disc_number");
+    const bool clear_disc = has_disc_key && params["disc_number"].is_null();
+    const bool has_disc_val = JsonHelper::has_value(params, "disc_number");
+    if (!has_position && !has_disc_key) {
+        return ApiResponse::error({ErrorType::MissingParameter, "Must provide 'position' or 'disc_number'."});
+    }
+    if (params.contains("position") && params["position"].is_null()) {
+        return ApiResponse::error({ErrorType::InvalidValue, "Key 'position' cannot be null."});
+    }
 
     TrackAlbumParams track_album;
     track_album.track_id = params["track_id"].get<std::string>();
     track_album.album_id = params["album_id"].get<std::string>();
-    track_album.position = params["position"].get<int>();
+    if (has_position) {
+        track_album.position = params["position"].get<int>();
+    }
+    if (clear_disc) {
+        track_album.clear_disc_number = true;
+    } else if (has_disc_val) {
+        track_album.disc_number = params["disc_number"].get<int>();
+    }
     auto res = track_repo.update_album(track_album);
     if (res) {
         json response;
@@ -498,6 +545,10 @@ json handle_update_track_album(ITrackRepository &track_repo, const json &params)
         response["data"]["album_id"] = track_album.album_id;
         if (track_album.position)
             response["data"]["position"] = *track_album.position;
+        if (track_album.clear_disc_number)
+            response["data"]["disc_number"] = nullptr;
+        else if (track_album.disc_number)
+            response["data"]["disc_number"] = *track_album.disc_number;
         response["message"] = "Update Track_Album success.";
         return response;
     }
@@ -506,6 +557,36 @@ json handle_update_track_album(ITrackRepository &track_repo, const json &params)
         return ApiResponse::error({ErrorType::RelationNotFound, "Relation between Track and Album not found."});
     }
     return ApiResponse::error({ErrorType::DatabaseError, err_msg});
+}
+
+json handle_delete_track(ITrackRepository &track_repo, const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"id", Type::String, true, StringFormat::SingleLineText}});
+        err) {
+        return *err;
+    }
+    auto trimmed = handlers::trim_required_string(
+        params["id"].get_ref<const std::string &>(), "id");
+    if (!trimmed) {
+        return trimmed.error();
+    }
+    const std::string track_id = std::move(*trimmed);
+    if (auto err = JsonValidator::validate(
+            json{{"id", track_id}},
+            {{"id", Type::String, true, StringFormat::UUID}});
+        err) {
+        return *err;
+    }
+    auto res = track_repo.delete_track(track_id);
+    if (res) {
+        json response = ApiResponse::success({{"id", track_id}});
+        response["message"] = "Delete Track success.";
+        return response;
+    }
+    if (res.error().starts_with("Track not found")) {
+        return ApiResponse::error({ErrorType::TrackNotFound, res.error()});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
 } // namespace
@@ -518,6 +599,7 @@ void register_track_handlers(CommandRegistry &registry,
     register_command(registry, "GetTrack", [&track_repo](const json &p) { return handle_get_track(track_repo, p); });
     register_command(registry, "ListTracks", [&track_repo](const json &p) { return handle_list_tracks(track_repo, p); });
     register_command(registry, "GetTracksByTitle", [&track_repo](const json &p) { return handle_get_tracks_by_title(track_repo, p); });
+    register_command(registry, "track.get_by_pcm_hash", [&track_repo](const json &p) { return handle_get_tracks_by_pcm_hash(track_repo, p); });
     register_command(registry, "ProbeTrackMetadata", [&ingestion_service](const json &p) { return handle_probe_track_metadata(ingestion_service, p); });
     register_command(registry, "ImportTrack", [&ingestion_service](const json &p) { return handle_import_track(ingestion_service, p); });
     register_command(registry, "AddTrackArtist", [&track_repo](const json &p) { return handle_add_track_artist(track_repo, p); });
@@ -526,6 +608,7 @@ void register_track_handlers(CommandRegistry &registry,
     register_command(registry, "AddTrackAlbum", [&track_repo](const json &p) { return handle_add_track_album(track_repo, p); });
     register_command(registry, "RemoveTrackAlbum", [&track_repo](const json &p) { return handle_remove_track_album(track_repo, p); });
     register_command(registry, "UpdateTrackAlbum", [&track_repo](const json &p) { return handle_update_track_album(track_repo, p); });
+    register_command(registry, "track.delete", [&track_repo](const json &p) { return handle_delete_track(track_repo, p); });
 }
 
 } // namespace lyra

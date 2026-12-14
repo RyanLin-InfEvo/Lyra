@@ -2155,6 +2155,68 @@ bool test_asset_reference_count() {
     return true;
 }
 
+bool test_track_list_projects_disc_number(SqliteDatabaseContext &ctx) {
+    SqliteTrackRepository track_repo(ctx);
+    SqliteAlbumRepository album_repo(ctx);
+    ctx.get_db().exec("INSERT OR IGNORE INTO Audio (pcm_hash) VALUES ('pcm-list-disc');");
+
+    Album album_a;
+    album_a.id = "alb-list-disc-a";
+    album_a.title = "List Disc Album A";
+    assert(album_repo.insert(album_a).has_value());
+
+    Album album_b;
+    album_b.id = "alb-list-disc-b";
+    album_b.title = "List Disc Album B";
+    assert(album_repo.insert(album_b).has_value());
+
+    Track t_disc2;
+    t_disc2.id = "trk-list-disc-1";
+    t_disc2.pcm_hash = "pcm-list-disc";
+    t_disc2.title = "ListDiscToken Alpha";
+    assert(track_repo.insert(t_disc2).has_value());
+    assert(track_repo.add_album({t_disc2.id, album_a.id, 3, 2}).has_value());
+
+    Track t_multi;
+    t_multi.id = "trk-list-disc-2";
+    t_multi.pcm_hash = "pcm-list-disc";
+    t_multi.title = "ListDiscToken Beta";
+    assert(track_repo.insert(t_multi).has_value());
+    assert(track_repo.add_album({t_multi.id, album_a.id, 1, 2}).has_value());
+    assert(track_repo.add_album({t_multi.id, album_b.id, 4, 1}).has_value());
+
+    Track t_null_disc;
+    t_null_disc.id = "trk-list-disc-3";
+    t_null_disc.pcm_hash = "pcm-list-disc";
+    t_null_disc.title = "ListDiscToken Gamma";
+    assert(track_repo.insert(t_null_disc).has_value());
+    assert(track_repo.add_album({t_null_disc.id, album_a.id, 2, std::nullopt}).has_value());
+
+    Track t_unlinked;
+    t_unlinked.id = "trk-list-disc-4";
+    t_unlinked.pcm_hash = "pcm-list-disc";
+    t_unlinked.title = "ListDiscToken Delta";
+    assert(track_repo.insert(t_unlinked).has_value());
+
+    auto res = track_repo.list(0, 10, std::string("ListDiscToken"));
+    assert(res.has_value());
+    assert(res->total == 4);
+    assert(res->items.size() == 4);
+    assert(res->items[0].id == t_disc2.id);
+    assert(res->items[0].track_number == 3);
+    assert(res->items[0].disc_number == 2);
+    assert(res->items[1].id == t_multi.id);
+    assert(res->items[1].track_number == 4);
+    assert(res->items[1].disc_number == 1);
+    assert(res->items[2].id == t_unlinked.id);
+    assert(!res->items[2].track_number.has_value());
+    assert(!res->items[2].disc_number.has_value());
+    assert(res->items[3].id == t_null_disc.id);
+    assert(res->items[3].track_number == 2);
+    assert(!res->items[3].disc_number.has_value());
+    return true;
+}
+
 int main() {
     std::string db_path = "test_repo.db";
     std::filesystem::remove(db_path);
@@ -2182,6 +2244,7 @@ int main() {
         if (!test_playlist_delete_and_reorder(ctx)) success = false;
         if (!test_entity_rollback_on_insert_failure(ctx)) success = false;
         if (!test_database_triggers_updated_at(ctx)) success = false;
+        if (!test_track_list_projects_disc_number(ctx)) success = false;
     } catch (const std::exception &e) {
         std::cerr << "Exception in repository tests: " << e.what() << std::endl;
         success = false;

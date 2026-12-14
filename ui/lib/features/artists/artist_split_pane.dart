@@ -1692,20 +1692,44 @@ class _SplitPopupMenuButtonState extends State<_SplitPopupMenuButton> {
       ),
     );
 
-    if (!_isMenuMounted ||
-        _controller == null ||
-        _activeItems == null ||
-        _activeItems!.isEmpty) {
-      return button;
-    }
+    final resolvedItems = _isMenuMounted
+        ? (_activeItems ?? const <Widget>[])
+        : const <Widget>[];
+    final shouldMountMenu =
+        _isMenuMounted &&
+        _controller != null &&
+        _anchorOffset != null &&
+        resolvedItems.isNotEmpty;
 
-    return ShadContextMenu(
-      controller: _controller,
-      anchor: _anchorOffset == null ? null : ShadGlobalAnchor(_anchorOffset!),
-      constraints: const BoxConstraints(minWidth: 200.0),
-      popoverReverseDuration: _resolveReverseDuration(context),
-      items: _activeItems!,
-      child: button,
+    // Mount ShadContextMenu as a positioned sibling instead of wrapping the
+    // trigger to prevent GlobalKey deactivation/reparenting of descendant
+    // Tooltip/OverlayPortal subtrees during layout callbacks.
+    return Stack(
+      alignment: Alignment.topLeft,
+      fit: StackFit.passthrough,
+      clipBehavior: Clip.none,
+      children: [
+        TapRegion(
+          enabled: shouldMountMenu,
+          groupId: shouldMountMenu ? kContextMenuGroupId : null,
+          child: button,
+        ),
+        if (shouldMountMenu)
+          Positioned(
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+            child: ShadContextMenu(
+              controller: _controller,
+              anchor: ShadGlobalAnchor(_anchorOffset!),
+              constraints: const BoxConstraints(minWidth: 200.0),
+              popoverReverseDuration: _resolveReverseDuration(context),
+              items: resolvedItems,
+              child: const SizedBox.shrink(),
+            ),
+          ),
+      ],
     );
   }
 }

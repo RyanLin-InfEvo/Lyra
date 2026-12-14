@@ -106,7 +106,7 @@ class IDatabaseContext {
 
 class SqliteDatabaseContext : public IDatabaseContext {
   public:
-    static constexpr int kCurrentSchemaVersion = 1;
+    static constexpr int kCurrentSchemaVersion = 2;
 
     explicit SqliteDatabaseContext(const std::string &db_path);
 

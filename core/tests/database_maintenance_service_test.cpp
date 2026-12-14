@@ -160,7 +160,7 @@ void test_stats_checkpoint_vacuum_and_integrity() {
         assert(stats->database_size_bytes > 0);
         assert(stats->page_size_bytes > 0);
         assert(stats->page_count > 0);
-        assert(stats->schema_version == 1);
+        assert(stats->schema_version == 2);
         assert(!stats->sqlite_version.empty());
         assert(stats->journal_mode == "WAL");
         assert(stats->integrity_status == "Unknown");

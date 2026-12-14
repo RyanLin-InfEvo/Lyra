@@ -81,10 +81,26 @@ struct CasPruneFailedFile {
     std::string reason;
 };
 
+struct CasPruneOptions {
+    bool prune_unreferenced_audio = false;
+    bool prune_unreferenced_images = false;
+    bool prune_unreferenced_texts = false;
+
+    bool any_entity_gc() const {
+        return prune_unreferenced_audio || prune_unreferenced_images || prune_unreferenced_texts;
+    }
+};
+
 struct CasPruneOrphansResult {
     bool dry_run = false;
     int64_t deleted_count = 0;
     int64_t freed_bytes = 0;
+    int64_t pruned_audio_count = 0;
+    int64_t pruned_image_count = 0;
+    int64_t pruned_text_count = 0;
+    std::vector<std::string> pruned_audio_hashes;
+    std::vector<std::string> pruned_image_hashes;
+    std::vector<std::string> pruned_text_hashes;
     std::vector<OrphanItem> orphans;
     std::vector<CasPruneFailedFile> failed_files;
 };
@@ -104,7 +120,8 @@ class CasMaintenanceService {
     tl::expected<CasVerifyAllResult, Error> verify_all();
     tl::expected<CasPruneOrphansResult, Error> prune_orphans(
         bool dry_run,
-        const std::optional<std::vector<std::string>> &file_hashes = std::nullopt);
+        const std::optional<std::vector<std::string>> &file_hashes = std::nullopt,
+        const CasPruneOptions &options = {});
     tl::expected<CasClearWaveformsResult, Error> clear_waveforms();
 
     static json to_json(const CasStatsResult &res);

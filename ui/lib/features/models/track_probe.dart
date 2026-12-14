@@ -12,6 +12,8 @@ class ImportEmbeddedFlags {
   final bool importEmbeddedDate;
   final bool importEmbeddedCover;
   final bool importEmbeddedLyrics;
+  final String? sourceType;
+  final String? note;
 
   const ImportEmbeddedFlags({
     this.importEmbeddedTitle = true,
@@ -20,6 +22,8 @@ class ImportEmbeddedFlags {
     this.importEmbeddedDate = true,
     this.importEmbeddedCover = true,
     this.importEmbeddedLyrics = true,
+    this.sourceType,
+    this.note,
   });
 
   ImportEmbeddedFlags copyWith({
@@ -29,6 +33,8 @@ class ImportEmbeddedFlags {
     bool? importEmbeddedDate,
     bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
+    String? sourceType,
+    String? note,
   }) {
     return ImportEmbeddedFlags(
       importEmbeddedTitle: importEmbeddedTitle ?? this.importEmbeddedTitle,
@@ -37,6 +43,8 @@ class ImportEmbeddedFlags {
       importEmbeddedDate: importEmbeddedDate ?? this.importEmbeddedDate,
       importEmbeddedCover: importEmbeddedCover ?? this.importEmbeddedCover,
       importEmbeddedLyrics: importEmbeddedLyrics ?? this.importEmbeddedLyrics,
+      sourceType: sourceType ?? this.sourceType,
+      note: note ?? this.note,
     );
   }
 }

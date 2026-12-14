@@ -23,6 +23,8 @@ import '../models/track.dart';
 import '../models/track_probe.dart';
 import '../settings/services/preferences_service.dart';
 
+import 'import_source_section.dart';
+
 /// Modal dialog for probing, previewing, and importing audio files into CAS storage.
 typedef LyraImportModal = ImportAudioModal;
 
@@ -248,6 +250,8 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
       _colLyricsW;
 
   late final TextEditingController _sourcePathController;
+  late final TextEditingController _sourceTypeController;
+  late final TextEditingController _sourceNoteController;
   late final TextEditingController _titleController;
   late final TextEditingController _artistController;
   late final TextEditingController _albumController;
@@ -287,6 +291,7 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
   bool _isScanningFolder = false;
   bool _isInspectingPath = false;
   bool _isVerified = false;
+  bool _lastHasProvenanceInput = false;
   String _statusMessage = '';
   String? _infoMessage;
   String? _errorMessage;
@@ -299,11 +304,30 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
       _isScanningFolder ||
       _isInspectingPath ||
       _isProbingBatch;
+  bool get _hasProvenanceInput =>
+      _sourceTypeController.text.trim().isNotEmpty ||
+      _sourceNoteController.text.trim().isNotEmpty;
+  bool get _hasAlreadyInCasItems =>
+      _items.any((item) => item.probe?.alreadyInCas == true);
+
+  void _onProvenanceInputChanged() {
+    final hasInput = _hasProvenanceInput;
+    if (hasInput != _lastHasProvenanceInput) {
+      _lastHasProvenanceInput = hasInput;
+      if (mounted && _hasAlreadyInCasItems) {
+        setState(() {});
+      }
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _sourcePathController = TextEditingController();
+    _sourceTypeController = TextEditingController()
+      ..addListener(_onProvenanceInputChanged);
+    _sourceNoteController = TextEditingController()
+      ..addListener(_onProvenanceInputChanged);
     _titleController = TextEditingController(text: 'Clair de Lune');
     _artistController = TextEditingController(text: 'Claude Debussy');
     _albumController = TextEditingController(text: 'Suite Bergamasque');
@@ -317,6 +341,10 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
     _probeEpoch++;
     _cancelImportRequested = true;
     _sourcePathController.dispose();
+    _sourceTypeController.removeListener(_onProvenanceInputChanged);
+    _sourceNoteController.removeListener(_onProvenanceInputChanged);
+    _sourceTypeController.dispose();
+    _sourceNoteController.dispose();
     _titleController.dispose();
     _artistController.dispose();
     _albumController.dispose();
@@ -925,12 +953,22 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
 
   Future<Track> _executeSingleTrackImport(
     String sourcePath,
-    ImportEmbeddedFlags flags,
-  ) {
+    ImportEmbeddedFlags flags, {
+    required String sourceTypeSnapshot,
+    required String sourceNoteSnapshot,
+  }) {
+    final effectiveFlags = flags.copyWith(
+      sourceType: (flags.sourceType?.trim().isNotEmpty == true)
+          ? flags.sourceType!.trim()
+          : (sourceTypeSnapshot.isNotEmpty ? sourceTypeSnapshot : null),
+      note: (flags.note?.trim().isNotEmpty == true)
+          ? flags.note!.trim()
+          : (sourceNoteSnapshot.isNotEmpty ? sourceNoteSnapshot : null),
+    );
     if (widget.onImportTrackWithOptions != null) {
       return widget.onImportTrackWithOptions!(
         sourcePath: sourcePath,
-        flags: flags,
+        flags: effectiveFlags,
       );
     }
     if (widget.onImportFile != null) {
@@ -945,6 +983,8 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
   Future<void> _handleRealImport({bool retryFailedOnly = false}) async {
     if (_isBusy) return;
     _hideBrowseMenu();
+    final snapshotSourceType = _sourceTypeController.text.trim();
+    final snapshotSourceNote = _sourceNoteController.text.trim();
 
     // Legacy direct single-path flow when no staged items exist yet.
     if (_items.isEmpty) {
@@ -1011,6 +1051,8 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
         final imported = await _executeSingleTrackImport(
           sourcePath,
           ImportEmbeddedFlags(importEmbeddedLyrics: _importEmbeddedLyrics),
+          sourceTypeSnapshot: snapshotSourceType,
+          sourceNoteSnapshot: snapshotSourceNote,
         );
         if (!mounted) return;
 
@@ -1103,6 +1145,8 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
           final track = await _executeSingleTrackImport(
             item.sourcePath,
             item.flags,
+            sourceTypeSnapshot: snapshotSourceType,
+            sourceNoteSnapshot: snapshotSourceNote,
           );
           if (!mounted) break;
           setState(() {
@@ -1998,6 +2042,26 @@ class _ImportAudioModalState extends State<ImportAudioModal> {
               ),
             ],
           ),
+        ],
+        if (widget.onImportTrackWithOptions != null) ...[
+          const SizedBox(height: LyraSpacing.xs),
+          ImportSourceSection(
+            sourceTypeController: _sourceTypeController,
+            noteController: _sourceNoteController,
+            enabled: !_isIngesting,
+          ),
+          if (_hasAlreadyInCasItems && _hasProvenanceInput)
+            Padding(
+              padding: const EdgeInsets.only(top: 4.0),
+              child: Text(
+                'Files already in the CAS pool will skip the entered provenance fields.',
+                key: const Key('import_source_cas_skip_hint'),
+                style: LyraTypography.small(tokens).copyWith(
+                  color: tokens.textMuted,
+                  fontSize: 11.0,
+                ),
+              ),
+            ),
         ],
       ],
     );

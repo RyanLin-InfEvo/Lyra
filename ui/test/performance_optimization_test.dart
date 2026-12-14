@@ -322,6 +322,265 @@ void main() {
         expect(find.text('Lazy Action'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'LyraPopupMenuButton keeps trigger mounted with active tooltip across LayoutBuilder resize and toggles cleanly',
+      (tester) async {
+        int initCount = 0;
+        int deactivateCount = 0;
+        int actionCalls = 0;
+        double boxWidth = 320;
+        late StateSetter outerSetState;
+
+        await tester.pumpWidget(
+          _wrapWithLyraScope(
+            StatefulBuilder(
+              builder: (context, setState) {
+                outerSetState = setState;
+                return Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: boxWidth,
+                    height: 200,
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        return SizedBox(
+                          width: constraints.maxWidth,
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: LyraPopupMenuButton(
+                              tooltip: 'Version actions',
+                              itemsBuilder: (_) => [
+                                ShadContextMenuItem(
+                                  onPressed: () => actionCalls++,
+                                  child: const Text('Set Active'),
+                                ),
+                              ],
+                              child: _LifecycleCountingChild(
+                                onInit: () => initCount++,
+                                onDeactivate: () => deactivateCount++,
+                                child: const SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Center(child: Text('...')),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(initCount, 1);
+        expect(deactivateCount, 0);
+        expect(find.byType(ShadContextMenu), findsNothing);
+
+        final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(hover.removePointer);
+        await hover.addPointer(location: const Offset(700, 500));
+        await tester.pump();
+        final triggerCenter = tester.getCenter(find.text('...'));
+        await hover.moveTo(triggerCenter);
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('Version actions'), findsOneWidget);
+
+        // Open menu and change LayoutBuilder width on the same frame.
+        final tapGesture = await tester.startGesture(triggerCenter);
+        await tapGesture.up();
+        outerSetState(() => boxWidth = 280);
+        await tester.pump();
+        outerSetState(() => boxWidth = 240);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(initCount, 1);
+        expect(deactivateCount, 0);
+        expect(find.byType(ShadContextMenu), findsWidgets);
+        expect(find.text('Set Active'), findsOneWidget);
+
+        // Selecting a menu item invokes its callback and dismisses cleanly.
+        await tester.tap(find.text('Set Active'));
+        await tester.pumpAndSettle();
+        expect(actionCalls, 1);
+        expect(find.text('Set Active'), findsNothing);
+        expect(find.byType(ShadContextMenu), findsNothing);
+        expect(deactivateCount, 0);
+
+        // Re-open, then tap trigger again while open -> closes without reopening.
+        await tester.tap(find.text('...'));
+        await tester.pumpAndSettle();
+        expect(find.text('Set Active'), findsOneWidget);
+
+        await tester.tap(find.text('...'));
+        await tester.pumpAndSettle();
+        expect(find.text('Set Active'), findsNothing);
+        expect(find.byType(ShadContextMenu), findsNothing);
+        expect(deactivateCount, 0);
+
+        // Re-open, then tap outside -> dismisses cleanly.
+        await tester.tap(find.text('...'));
+        await tester.pumpAndSettle();
+        expect(find.text('Set Active'), findsOneWidget);
+
+        await tester.tapAt(const Offset(700, 500));
+        await tester.pumpAndSettle();
+        expect(find.text('Set Active'), findsNothing);
+        expect(find.byType(ShadContextMenu), findsNothing);
+        expect(deactivateCount, 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'LyraEntityContextMenu keeps child mounted with active tooltip across LayoutBuilder resize and stays open on second secondary-click',
+      (tester) async {
+        int initCount = 0;
+        int deactivateCount = 0;
+        double boxWidth = 360;
+        late StateSetter outerSetState;
+
+        await tester.pumpWidget(
+          _wrapWithLyraScope(
+            StatefulBuilder(
+              builder: (context, setState) {
+                outerSetState = setState;
+                return Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: boxWidth,
+                    height: 200,
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        return SizedBox(
+                          width: constraints.maxWidth,
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: LyraEntityContextMenu(
+                              itemsBuilder: (_) => [
+                                ShadContextMenuItem(
+                                  onPressed: () {},
+                                  child: const Text('Inspect Track'),
+                                ),
+                              ],
+                              child: Tooltip(
+                                message: 'Track details',
+                                child: _LifecycleCountingChild(
+                                  onInit: () => initCount++,
+                                  onDeactivate: () => deactivateCount++,
+                                  child: const SizedBox(
+                                    width: 220,
+                                    height: 48,
+                                    child: Center(child: Text('Track Row')),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(initCount, 1);
+        expect(deactivateCount, 0);
+
+        final rowRect = tester.getRect(find.byType(_LifecycleCountingChild));
+        final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(hover.removePointer);
+        await hover.addPointer(location: const Offset(700, 500));
+        await tester.pump();
+        await hover.moveTo(rowRect.center);
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('Track details'), findsOneWidget);
+
+        // Secondary-click and resize LayoutBuilder on the same frame.
+        final firstClick = await tester.startGesture(
+          rowRect.centerLeft + const Offset(30, 0),
+          buttons: kSecondaryMouseButton,
+        );
+        await firstClick.up();
+        outerSetState(() => boxWidth = 300);
+        await tester.pump();
+        outerSetState(() => boxWidth = 260);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(initCount, 1);
+        expect(deactivateCount, 0);
+        expect(find.text('Inspect Track'), findsOneWidget);
+
+        // Secondary-click the same row at a second offset; TapRegion grouping keeps menu open.
+        await tester.tapAt(
+          rowRect.centerLeft + const Offset(150, 0),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Inspect Track'), findsOneWidget);
+        expect(initCount, 1);
+        expect(deactivateCount, 0);
+
+        // Tapping outside dismisses and unmounts the menu cleanly.
+        await tester.tapAt(const Offset(700, 500));
+        await tester.pumpAndSettle();
+        expect(find.text('Inspect Track'), findsNothing);
+        expect(find.byType(ShadContextMenu), findsNothing);
+        expect(deactivateCount, 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'LyraEntityContextMenu under LyraPerformanceConfig.low closes without leaving ShadContextMenu mounted',
+      (tester) async {
+        await tester.pumpWidget(
+          _wrapWithLyraScope(
+            performance: const LyraPerformanceConfig.low(),
+            Align(
+              alignment: Alignment.topLeft,
+              child: LyraEntityContextMenu(
+                itemsBuilder: (_) => [
+                  ShadContextMenuItem(
+                    onPressed: () {},
+                    child: const Text('Low Preset Action'),
+                  ),
+                ],
+                child: const SizedBox(
+                  width: 160,
+                  height: 44,
+                  child: Center(child: Text('Low Row')),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Low Row'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        expect(find.byType(ShadContextMenu), findsWidgets);
+        expect(find.text('Low Preset Action'), findsOneWidget);
+
+        await tester.tapAt(const Offset(700, 500));
+        await tester.pumpAndSettle();
+        expect(find.text('Low Preset Action'), findsNothing);
+        expect(find.byType(ShadContextMenu), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('WaveformScrubber idle CPU behavior', () {
@@ -911,4 +1170,37 @@ class _InitCountingBoxState extends State<_InitCountingBox> {
       child: Center(child: Text('Stateful Child')),
     );
   }
+}
+
+class _LifecycleCountingChild extends StatefulWidget {
+  final VoidCallback onInit;
+  final VoidCallback onDeactivate;
+  final Widget child;
+
+  const _LifecycleCountingChild({
+    required this.onInit,
+    required this.onDeactivate,
+    required this.child,
+  });
+
+  @override
+  State<_LifecycleCountingChild> createState() =>
+      _LifecycleCountingChildState();
+}
+
+class _LifecycleCountingChildState extends State<_LifecycleCountingChild> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit();
+  }
+
+  @override
+  void deactivate() {
+    widget.onDeactivate();
+    super.deactivate();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

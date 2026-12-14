@@ -500,6 +500,9 @@ void reconcile_staged_on_failure(
         const bool write_lock_still_held = (tx != nullptr) && (sqlite3_get_autocommit(db.getHandle()) == 0);
         if (write_lock_still_held) {
             for (auto it = staged_files.rbegin(); it != staged_files.rend(); ++it) {
+                if (it->staged_path.empty()) {
+                    continue;
+                }
                 (void)restore_staged_file_no_overwrite(it->staged_path, it->original_path);
             }
             return;
@@ -513,6 +516,9 @@ void reconcile_staged_on_failure(
         const AssetSnapshot snap = load_asset_snapshot(db);
         std::unordered_set<std::string> restored_db_exact;
         for (auto it = staged_files.rbegin(); it != staged_files.rend(); ++it) {
+            if (it->staged_path.empty()) {
+                continue;
+            }
             if (it->source == "db_orphan") {
                 if (snap.exact_hashes.count(it->file_hash) > 0) {
                     if (restored_db_exact.count(it->file_hash) > 0) {
@@ -1608,9 +1614,249 @@ tl::expected<CasVerifyAllResult, Error> CasMaintenanceService::verify_all() {
     }
 }
 
+namespace {
+
+struct UnreferencedEntityCandidates {
+    std::vector<std::string> audio_children;
+    std::vector<std::string> audio_roots;
+    std::vector<std::string> image_hashes;
+    std::vector<std::string> text_hashes;
+    std::unordered_set<std::string> audio_set;
+    std::unordered_set<std::string> image_set;
+    std::unordered_set<std::string> text_set;
+
+    bool empty() const {
+        return audio_children.empty() && audio_roots.empty() &&
+               image_hashes.empty() && text_hashes.empty();
+    }
+};
+
+std::string cas_ascii_lower_local(std::string s) {
+    for (char &c : s) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return s;
+}
+
+bool matches_asset_filter(
+    const std::string &file_hash,
+    const std::optional<std::unordered_set<std::string>> &filter_exact,
+    const std::optional<std::unordered_set<std::string>> &filter_lower) {
+    if (!filter_exact.has_value()) {
+        return true;
+    }
+    return filter_exact->count(file_hash) > 0 ||
+           filter_lower->count(cas_ascii_lower_local(file_hash)) > 0;
+}
+
+UnreferencedEntityCandidates compute_unreferenced_entities(
+    SQLite::Database &db,
+    const CasPruneOptions &options,
+    const std::optional<std::unordered_set<std::string>> &filter_exact,
+    const std::optional<std::unordered_set<std::string>> &filter_lower) {
+    UnreferencedEntityCandidates out;
+    if (!options.any_entity_gc()) {
+        return out;
+    }
+
+    auto expand_audio_parents = [](const std::unordered_map<std::string, std::string> &parents,
+                                   std::unordered_set<std::string> &kept_set) {
+        bool expanded = true;
+        while (expanded) {
+            expanded = false;
+            std::vector<std::string> to_add;
+            for (const auto &pcm : kept_set) {
+                auto it = parents.find(pcm);
+                if (it != parents.end() && !it->second.empty() &&
+                    kept_set.count(it->second) == 0 &&
+                    parents.count(it->second) > 0) {
+                    to_add.push_back(it->second);
+                }
+            }
+            for (auto &p : to_add) {
+                if (kept_set.insert(std::move(p)).second) {
+                    expanded = true;
+                }
+            }
+        }
+    };
+
+    std::unordered_map<std::string, std::string> parent_by_audio;
+    std::vector<std::string> all_audio;
+    std::unordered_set<std::string> uncond_kept_audio;
+    if (options.prune_unreferenced_audio) {
+        {
+            SQLite::Statement q(db, "SELECT pcm_hash, parent_hash FROM Audio ORDER BY pcm_hash ASC");
+            while (q.executeStep()) {
+                std::string pcm = q.getColumn(0).getString();
+                std::string parent = q.isColumnNull(1) ? "" : q.getColumn(1).getString();
+                parent_by_audio.emplace(pcm, std::move(parent));
+                all_audio.push_back(std::move(pcm));
+            }
+            q.reset();
+        }
+        {
+            SQLite::Statement q(db, "SELECT DISTINCT pcm_hash FROM Track WHERE pcm_hash IS NOT NULL AND pcm_hash != ''");
+            while (q.executeStep()) {
+                uncond_kept_audio.insert(q.getColumn(0).getString());
+            }
+            q.reset();
+        }
+        expand_audio_parents(parent_by_audio, uncond_kept_audio);
+    }
+
+    std::unordered_set<std::string> existing_assets;
+    std::unordered_set<std::string> pinned_assets;
+    std::unordered_map<std::string, std::vector<std::string>> assets_by_audio;
+    if (filter_exact.has_value()) {
+        {
+            SQLite::Statement q(db, "SELECT file_hash FROM Asset");
+            while (q.executeStep()) {
+                existing_assets.insert(q.getColumn(0).getString());
+            }
+            q.reset();
+        }
+        if (!options.prune_unreferenced_audio) {
+            SQLite::Statement q(
+                db,
+                "SELECT file_hash FROM Audio_Asset WHERE file_hash IS NOT NULL AND file_hash != ''");
+            while (q.executeStep()) {
+                pinned_assets.insert(q.getColumn(0).getString());
+            }
+            q.reset();
+        } else {
+            SQLite::Statement q(db, "SELECT pcm_hash, file_hash FROM Audio_Asset");
+            while (q.executeStep()) {
+                if (q.isColumnNull(1)) {
+                    continue;
+                }
+                const std::string pcm = q.getColumn(0).getString();
+                const std::string fh = q.getColumn(1).getString();
+                if (!fh.empty() && uncond_kept_audio.count(pcm) > 0) {
+                    pinned_assets.insert(fh);
+                }
+                assets_by_audio[pcm].push_back(fh);
+            }
+            q.reset();
+        }
+        {
+            const char *img_sql = options.prune_unreferenced_images
+                ? "SELECT i.file_hash FROM Image i "
+                  "WHERE i.file_hash IS NOT NULL AND i.file_hash != '' "
+                  "  AND EXISTS (SELECT 1 FROM Entity_Images ei WHERE ei.image_hash = i.image_hash)"
+                : "SELECT file_hash FROM Image WHERE file_hash IS NOT NULL AND file_hash != ''";
+            SQLite::Statement q(db, img_sql);
+            while (q.executeStep()) {
+                pinned_assets.insert(q.getColumn(0).getString());
+            }
+            q.reset();
+        }
+        {
+            const char *txt_sql = options.prune_unreferenced_texts
+                ? "SELECT t.file_hash FROM Text t "
+                  "WHERE t.file_hash IS NOT NULL AND t.file_hash != '' "
+                  "  AND EXISTS (SELECT 1 FROM Entity_Text et WHERE et.text_hash = t.text_hash)"
+                : "SELECT file_hash FROM Text WHERE file_hash IS NOT NULL AND file_hash != ''";
+            SQLite::Statement q(db, txt_sql);
+            while (q.executeStep()) {
+                pinned_assets.insert(q.getColumn(0).getString());
+            }
+            q.reset();
+        }
+    }
+
+    auto requires_unselected_blob = [&](const std::string &fh) -> bool {
+        return filter_exact.has_value() && !fh.empty() &&
+               existing_assets.count(fh) > 0 &&
+               pinned_assets.count(fh) == 0 &&
+               !matches_asset_filter(fh, filter_exact, filter_lower);
+    };
+
+    if (options.prune_unreferenced_audio) {
+        std::unordered_set<std::string> kept_audio = uncond_kept_audio;
+        if (filter_exact.has_value()) {
+            for (const auto &pcm : all_audio) {
+                if (kept_audio.count(pcm) > 0) {
+                    continue;
+                }
+                auto it = assets_by_audio.find(pcm);
+                if (it == assets_by_audio.end() || it->second.empty()) {
+                    continue;
+                }
+                for (const auto &fh : it->second) {
+                    if (requires_unselected_blob(fh)) {
+                        kept_audio.insert(pcm);
+                        break;
+                    }
+                }
+            }
+            // Preserve any parent_hash that backs a filter-kept Audio row (fixed-point closure).
+            expand_audio_parents(parent_by_audio, kept_audio);
+        }
+
+        for (const auto &pcm : all_audio) {
+            if (kept_audio.count(pcm) > 0) {
+                continue;
+            }
+            const auto &parent = parent_by_audio[pcm];
+            if (!parent.empty()) {
+                out.audio_children.push_back(pcm);
+            } else {
+                out.audio_roots.push_back(pcm);
+            }
+            out.audio_set.insert(pcm);
+        }
+    }
+
+    if (options.prune_unreferenced_images) {
+        SQLite::Statement q(
+            db,
+            "SELECT i.image_hash, i.file_hash "
+            "FROM Image i "
+            "WHERE NOT EXISTS (SELECT 1 FROM Entity_Images ei WHERE ei.image_hash = i.image_hash) "
+            "ORDER BY i.image_hash ASC");
+        while (q.executeStep()) {
+            std::string image_hash = q.getColumn(0).getString();
+            const std::string file_hash = q.isColumnNull(1) ? std::string{} : q.getColumn(1).getString();
+            if (requires_unselected_blob(file_hash)) {
+                continue;
+            }
+            out.image_set.insert(image_hash);
+            out.image_hashes.push_back(std::move(image_hash));
+        }
+        q.reset();
+    }
+
+    if (options.prune_unreferenced_texts) {
+        SQLite::Statement q(
+            db,
+            "SELECT t.text_hash, t.file_hash "
+            "FROM Text t "
+            "WHERE NOT EXISTS (SELECT 1 FROM Entity_Text et WHERE et.text_hash = t.text_hash) "
+            "ORDER BY t.text_hash ASC");
+        while (q.executeStep()) {
+            std::string text_hash = q.getColumn(0).getString();
+            const std::string file_hash = q.isColumnNull(1) ? std::string{} : q.getColumn(1).getString();
+            if (requires_unselected_blob(file_hash)) {
+                continue;
+            }
+            out.text_set.insert(text_hash);
+            out.text_hashes.push_back(std::move(text_hash));
+        }
+        q.reset();
+    }
+
+    return out;
+}
+
+} // namespace
+
 tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
     bool dry_run,
-    const std::optional<std::vector<std::string>> &file_hashes) {
+    const std::optional<std::vector<std::string>> &file_hashes,
+    const CasPruneOptions &options) {
     if (!dry_run && m_db_context.is_in_transaction()) {
         return tl::unexpected(Error{
             ErrorType::Conflict,
@@ -1654,10 +1900,67 @@ tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
         const DiskScanResult &disk_scan = disk_scan_res.value();
         const fs::path objects_dir = fs::path(m_storage_root) / "objects";
 
-        // 3. Query DB orphan Assets (unreferenced by Audio_Asset, Image, Text)
+        // 2b. Optionally compute unreferenced upper-layer Audio / Image / Text rows (read-only pre-scan)
+        const UnreferencedEntityCandidates preview_entities =
+            compute_unreferenced_entities(db, options, filter_set_exact, filter_set_lower);
+
+        // 3. Query DB orphan Assets (including those that become unreferenced after optional entity GC)
         std::vector<DbAssetRow> db_orphans;
         std::unordered_map<std::string, int64_t> selected_orphan_lower_counts;
-        {
+        if (!preview_entities.empty()) {
+            std::unordered_set<std::string> surviving_referenced_assets;
+            {
+                SQLite::Statement q(db, "SELECT pcm_hash, file_hash FROM Audio_Asset");
+                while (q.executeStep()) {
+                    if (preview_entities.audio_set.count(q.getColumn(0).getString()) == 0) {
+                        surviving_referenced_assets.insert(q.getColumn(1).getString());
+                    }
+                }
+                q.reset();
+            }
+            {
+                SQLite::Statement q(db, "SELECT image_hash, file_hash FROM Image");
+                while (q.executeStep()) {
+                    if (!q.isColumnNull(1) &&
+                        preview_entities.image_set.count(q.getColumn(0).getString()) == 0) {
+                        surviving_referenced_assets.insert(q.getColumn(1).getString());
+                    }
+                }
+                q.reset();
+            }
+            {
+                SQLite::Statement q(db, "SELECT text_hash, file_hash FROM Text");
+                while (q.executeStep()) {
+                    if (!q.isColumnNull(1) &&
+                        preview_entities.text_set.count(q.getColumn(0).getString()) == 0) {
+                        surviving_referenced_assets.insert(q.getColumn(1).getString());
+                    }
+                }
+                q.reset();
+            }
+            SQLite::Statement query(
+                db,
+                "SELECT a.file_hash, a.mime_type, a.asset_type, COALESCE(a.file_size, 0), a.created_at "
+                "FROM Asset a ORDER BY a.file_hash ASC");
+            while (query.executeStep()) {
+                DbAssetRow row;
+                row.file_hash = query.getColumn(0).getString();
+                if (surviving_referenced_assets.count(row.file_hash) > 0) {
+                    continue;
+                }
+                row.mime_type = query.getColumn(1).isNull() ? "" : query.getColumn(1).getString();
+                row.asset_type = query.getColumn(2).isNull() ? "" : query.getColumn(2).getString();
+                row.file_size = std::max<int64_t>(0, query.getColumn(3).getInt64());
+                row.created_at = query.getColumn(4).isNull() ? "" : query.getColumn(4).getString();
+                if (!filter_set_exact.has_value() ||
+                    filter_set_exact->count(row.file_hash) > 0 ||
+                    filter_set_lower->count(to_ascii_lower(row.file_hash)) > 0) {
+                    selected_orphan_lower_counts[to_ascii_lower(row.file_hash)]++;
+                    db_orphans.push_back(std::move(row));
+                }
+            }
+            query.reset();
+        } else {
             SQLite::Statement query(
                 db,
                 "SELECT a.file_hash, a.mime_type, a.asset_type, COALESCE(a.file_size, 0), a.created_at "
@@ -1824,6 +2127,23 @@ tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
 
         // 6. Dry-run path: return complete preview (including reclaimable abandoned staging files) without mutating DB or disk
         if (dry_run) {
+            result.pruned_audio_hashes.reserve(
+                preview_entities.audio_children.size() + preview_entities.audio_roots.size());
+            result.pruned_audio_hashes.insert(
+                result.pruned_audio_hashes.end(),
+                preview_entities.audio_children.begin(),
+                preview_entities.audio_children.end());
+            result.pruned_audio_hashes.insert(
+                result.pruned_audio_hashes.end(),
+                preview_entities.audio_roots.begin(),
+                preview_entities.audio_roots.end());
+            std::sort(result.pruned_audio_hashes.begin(), result.pruned_audio_hashes.end());
+            result.pruned_audio_count = static_cast<int64_t>(result.pruned_audio_hashes.size());
+            result.pruned_image_hashes = preview_entities.image_hashes;
+            result.pruned_image_count = static_cast<int64_t>(result.pruned_image_hashes.size());
+            result.pruned_text_hashes = preview_entities.text_hashes;
+            result.pruned_text_count = static_cast<int64_t>(result.pruned_text_hashes.size());
+
             std::unordered_set<std::string> surviving_db_exact = all_db_hashes_exact;
             for (auto &prep : prepared_db_orphans) {
                 surviving_db_exact.erase(prep.item.file_hash);
@@ -1860,7 +2180,7 @@ tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
 
         // 7. Real deletion path: two-phase staging rename inside BEGIN IMMEDIATE followed by
         //    post-commit unlink of unique sibling staging paths outside the write lock.
-        if (!prepared_db_orphans.empty() || !prepared_disk_orphans.empty() || !candidate_staging_files.empty()) {
+        if (!preview_entities.empty() || !prepared_db_orphans.empty() || !prepared_disk_orphans.empty() || !candidate_staging_files.empty()) {
             struct PendingDbOrphan {
                 OrphanItem item;
                 std::vector<size_t> staged_indices;
@@ -1881,6 +2201,219 @@ tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
             {
                 auto tx = m_db_context.begin_transaction();
                 try {
+                    // Phase 7.0: Recompute (intersected with pre-lock preview so backing Assets were prepared)
+                    // and delete opt-in unreferenced Audio / Image / Text rows under a savepoint so any
+                    // downstream blob stage failure rolls back the owning entity rows (and Audio ancestors).
+                    bool has_entity_savepoint = false;
+                    UnreferencedEntityCandidates live_entities;
+                    std::unordered_map<std::string, std::string> text_lower_by_hash;
+                    std::unordered_map<std::string, std::string> image_lower_by_hash;
+                    std::unordered_map<std::string, std::vector<std::string>> audio_lowers_by_hash;
+                    std::unordered_map<std::string, std::string> audio_parent_by_hash;
+                    std::unordered_set<std::string> failed_group_lowers;
+
+                    auto run_entity_gc = [&](const std::unordered_set<std::string> &blocked_lowers) {
+                        result.pruned_text_hashes.clear();
+                        result.pruned_image_hashes.clear();
+                        result.pruned_audio_hashes.clear();
+                        result.pruned_text_count = 0;
+                        result.pruned_image_count = 0;
+                        result.pruned_audio_count = 0;
+
+                        if (!live_entities.text_hashes.empty()) {
+                            SQLite::Statement del_txt(
+                                db,
+                                "DELETE FROM Text WHERE text_hash = ? "
+                                "  AND NOT EXISTS (SELECT 1 FROM Entity_Text et WHERE et.text_hash = Text.text_hash)");
+                            for (const auto &th : live_entities.text_hashes) {
+                                auto it = text_lower_by_hash.find(th);
+                                if (it != text_lower_by_hash.end() && blocked_lowers.count(it->second) > 0) {
+                                    continue;
+                                }
+                                del_txt.bind(1, th);
+                                const int affected = del_txt.exec();
+                                del_txt.reset();
+                                del_txt.clearBindings();
+                                if (affected > 0) {
+                                    result.pruned_text_hashes.push_back(th);
+                                }
+                            }
+                            result.pruned_text_count = static_cast<int64_t>(result.pruned_text_hashes.size());
+                        }
+                        if (!live_entities.image_hashes.empty()) {
+                            SQLite::Statement del_img(
+                                db,
+                                "DELETE FROM Image WHERE image_hash = ? "
+                                "  AND NOT EXISTS (SELECT 1 FROM Entity_Images ei WHERE ei.image_hash = Image.image_hash)");
+                            for (const auto &ih : live_entities.image_hashes) {
+                                auto it = image_lower_by_hash.find(ih);
+                                if (it != image_lower_by_hash.end() && blocked_lowers.count(it->second) > 0) {
+                                    continue;
+                                }
+                                del_img.bind(1, ih);
+                                const int affected = del_img.exec();
+                                del_img.reset();
+                                del_img.clearBindings();
+                                if (affected > 0) {
+                                    result.pruned_image_hashes.push_back(ih);
+                                }
+                            }
+                            result.pruned_image_count = static_cast<int64_t>(result.pruned_image_hashes.size());
+                        }
+                        if (!live_entities.audio_children.empty() || !live_entities.audio_roots.empty()) {
+                            std::unordered_set<std::string> blocked_audio;
+                            if (!blocked_lowers.empty()) {
+                                for (const auto &pcm : live_entities.audio_set) {
+                                    auto it = audio_lowers_by_hash.find(pcm);
+                                    if (it == audio_lowers_by_hash.end()) {
+                                        continue;
+                                    }
+                                    for (const auto &lh : it->second) {
+                                        if (blocked_lowers.count(lh) > 0) {
+                                            blocked_audio.insert(pcm);
+                                            break;
+                                        }
+                                    }
+                                }
+                                bool expanded = true;
+                                while (expanded) {
+                                    expanded = false;
+                                    std::vector<std::string> parents_to_block;
+                                    for (const auto &pcm : blocked_audio) {
+                                        auto pit = audio_parent_by_hash.find(pcm);
+                                        if (pit != audio_parent_by_hash.end() && !pit->second.empty() &&
+                                            blocked_audio.count(pit->second) == 0) {
+                                            parents_to_block.push_back(pit->second);
+                                        }
+                                    }
+                                    for (auto &parent : parents_to_block) {
+                                        if (blocked_audio.insert(std::move(parent)).second) {
+                                            expanded = true;
+                                        }
+                                    }
+                                }
+                            }
+                            SQLite::Statement del_aud(
+                                db,
+                                "DELETE FROM Audio WHERE pcm_hash = ? "
+                                "  AND NOT EXISTS (SELECT 1 FROM Track t WHERE t.pcm_hash = Audio.pcm_hash) "
+                                "  AND NOT EXISTS (SELECT 1 FROM Audio c WHERE c.parent_hash = Audio.pcm_hash)");
+                            auto delete_audio_pass = [&](std::vector<std::string> &remaining) {
+                                std::vector<std::string> next_remaining;
+                                size_t deleted_this_pass = 0;
+                                for (const auto &pcm : remaining) {
+                                    if (blocked_audio.count(pcm) > 0) {
+                                        continue;
+                                    }
+                                    del_aud.bind(1, pcm);
+                                    const int affected = del_aud.exec();
+                                    del_aud.reset();
+                                    del_aud.clearBindings();
+                                    if (affected > 0) {
+                                        result.pruned_audio_hashes.push_back(pcm);
+                                        deleted_this_pass++;
+                                    } else {
+                                        next_remaining.push_back(pcm);
+                                    }
+                                }
+                                remaining = std::move(next_remaining);
+                                return deleted_this_pass;
+                            };
+                            // Repeat over children until convergence so multi-hop unreferenced chains match dry_run.
+                            std::vector<std::string> remaining_children = live_entities.audio_children;
+                            while (!remaining_children.empty() && delete_audio_pass(remaining_children) > 0) {
+                            }
+                            std::vector<std::string> remaining_roots = live_entities.audio_roots;
+                            (void)delete_audio_pass(remaining_roots);
+                            std::sort(result.pruned_audio_hashes.begin(), result.pruned_audio_hashes.end());
+                            result.pruned_audio_count = static_cast<int64_t>(result.pruned_audio_hashes.size());
+                        }
+                    };
+
+                    if (options.any_entity_gc() && !preview_entities.empty()) {
+                        const UnreferencedEntityCandidates raw_live =
+                            compute_unreferenced_entities(db, options, filter_set_exact, filter_set_lower);
+                        for (const auto &th : raw_live.text_hashes) {
+                            if (preview_entities.text_set.count(th) > 0) {
+                                live_entities.text_hashes.push_back(th);
+                                live_entities.text_set.insert(th);
+                            }
+                        }
+                        for (const auto &ih : raw_live.image_hashes) {
+                            if (preview_entities.image_set.count(ih) > 0) {
+                                live_entities.image_hashes.push_back(ih);
+                                live_entities.image_set.insert(ih);
+                            }
+                        }
+                        for (const auto &pcm : raw_live.audio_children) {
+                            if (preview_entities.audio_set.count(pcm) > 0) {
+                                live_entities.audio_children.push_back(pcm);
+                                live_entities.audio_set.insert(pcm);
+                            }
+                        }
+                        for (const auto &pcm : raw_live.audio_roots) {
+                            if (preview_entities.audio_set.count(pcm) > 0) {
+                                live_entities.audio_roots.push_back(pcm);
+                                live_entities.audio_set.insert(pcm);
+                            }
+                        }
+                        if (!live_entities.text_set.empty()) {
+                            SQLite::Statement q(db, "SELECT text_hash, file_hash FROM Text");
+                            while (q.executeStep()) {
+                                const std::string th = q.getColumn(0).getString();
+                                if (!q.isColumnNull(1) && live_entities.text_set.count(th) > 0) {
+                                    const std::string fh = q.getColumn(1).getString();
+                                    if (!fh.empty()) {
+                                        text_lower_by_hash.emplace(th, to_ascii_lower(fh));
+                                    }
+                                }
+                            }
+                            q.reset();
+                        }
+                        if (!live_entities.image_set.empty()) {
+                            SQLite::Statement q(db, "SELECT image_hash, file_hash FROM Image");
+                            while (q.executeStep()) {
+                                const std::string ih = q.getColumn(0).getString();
+                                if (!q.isColumnNull(1) && live_entities.image_set.count(ih) > 0) {
+                                    const std::string fh = q.getColumn(1).getString();
+                                    if (!fh.empty()) {
+                                        image_lower_by_hash.emplace(ih, to_ascii_lower(fh));
+                                    }
+                                }
+                            }
+                            q.reset();
+                        }
+                        if (!live_entities.audio_set.empty()) {
+                            {
+                                SQLite::Statement q(db, "SELECT pcm_hash, parent_hash FROM Audio");
+                                while (q.executeStep()) {
+                                    const std::string pcm = q.getColumn(0).getString();
+                                    if (live_entities.audio_set.count(pcm) > 0) {
+                                        audio_parent_by_hash.emplace(
+                                            pcm, q.isColumnNull(1) ? std::string{} : q.getColumn(1).getString());
+                                    }
+                                }
+                                q.reset();
+                            }
+                            {
+                                SQLite::Statement q(db, "SELECT pcm_hash, file_hash FROM Audio_Asset");
+                                while (q.executeStep()) {
+                                    const std::string pcm = q.getColumn(0).getString();
+                                    if (live_entities.audio_set.count(pcm) > 0) {
+                                        audio_lowers_by_hash[pcm].push_back(
+                                            to_ascii_lower(q.getColumn(1).getString()));
+                                    }
+                                }
+                                q.reset();
+                            }
+                        }
+                        if (!live_entities.empty()) {
+                            db.exec("SAVEPOINT lyra_prune_entities;");
+                            has_entity_savepoint = true;
+                            run_entity_gc(failed_group_lowers);
+                        }
+                    }
+
                     AssetSnapshot snap = load_asset_snapshot(db);
                     std::unordered_map<std::string, size_t> path_to_staged_idx;
                     std::unordered_set<std::string> failed_path_keys;
@@ -2001,6 +2534,7 @@ tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
                             }
 
                             if (group_had_stage_failure) {
+                                failed_group_lowers.insert(group_lower);
                                 for (size_t s = staged_files.size(); s > group_staged_start; --s) {
                                     const auto &sf = staged_files[s - 1];
                                     const RestoreResult rres =
@@ -2034,6 +2568,190 @@ tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
                                 }
                             }
                         }
+                    }
+
+                    if (has_entity_savepoint) {
+                        bool entity_backed_stage_failure = false;
+                        if (!failed_group_lowers.empty()) {
+                            for (const auto &th : result.pruned_text_hashes) {
+                                auto it = text_lower_by_hash.find(th);
+                                if (it != text_lower_by_hash.end() && failed_group_lowers.count(it->second) > 0) {
+                                    entity_backed_stage_failure = true;
+                                    break;
+                                }
+                            }
+                            if (!entity_backed_stage_failure) {
+                                for (const auto &ih : result.pruned_image_hashes) {
+                                    auto it = image_lower_by_hash.find(ih);
+                                    if (it != image_lower_by_hash.end() && failed_group_lowers.count(it->second) > 0) {
+                                        entity_backed_stage_failure = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!entity_backed_stage_failure) {
+                                for (const auto &pcm : result.pruned_audio_hashes) {
+                                    auto it = audio_lowers_by_hash.find(pcm);
+                                    if (it == audio_lowers_by_hash.end()) {
+                                        continue;
+                                    }
+                                    for (const auto &lh : it->second) {
+                                        if (failed_group_lowers.count(lh) > 0) {
+                                            entity_backed_stage_failure = true;
+                                            break;
+                                        }
+                                    }
+                                    if (entity_backed_stage_failure) {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (entity_backed_stage_failure) {
+                            db.exec("ROLLBACK TO SAVEPOINT lyra_prune_entities;");
+                            std::unordered_set<std::string> replay_blocked_lowers = failed_group_lowers;
+                            std::unordered_set<std::string> blocked_audio;
+                            bool changed = true;
+                            while (changed) {
+                                changed = false;
+                                for (const auto &pcm : live_entities.audio_set) {
+                                    if (blocked_audio.count(pcm) > 0) {
+                                        continue;
+                                    }
+                                    auto it = audio_lowers_by_hash.find(pcm);
+                                    if (it == audio_lowers_by_hash.end()) {
+                                        continue;
+                                    }
+                                    for (const auto &lh : it->second) {
+                                        if (replay_blocked_lowers.count(lh) > 0) {
+                                            blocked_audio.insert(pcm);
+                                            changed = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                std::vector<std::string> parents_to_block;
+                                for (const auto &pcm : blocked_audio) {
+                                    auto pit = audio_parent_by_hash.find(pcm);
+                                    if (pit != audio_parent_by_hash.end() && !pit->second.empty() &&
+                                        blocked_audio.count(pit->second) == 0) {
+                                        parents_to_block.push_back(pit->second);
+                                    }
+                                }
+                                for (auto &parent : parents_to_block) {
+                                    if (blocked_audio.insert(std::move(parent)).second) {
+                                        changed = true;
+                                    }
+                                }
+                                for (const auto &pcm : blocked_audio) {
+                                    auto it = audio_lowers_by_hash.find(pcm);
+                                    if (it == audio_lowers_by_hash.end()) {
+                                        continue;
+                                    }
+                                    for (const auto &lh : it->second) {
+                                        if (!lh.empty() && replay_blocked_lowers.insert(lh).second) {
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            }
+                            run_entity_gc(replay_blocked_lowers);
+
+                            std::vector<std::string> replay_group_order;
+                            std::unordered_map<std::string, std::vector<size_t>> replay_groups;
+                            for (size_t i = 0; i < pending_db_orphans.size(); ++i) {
+                                const std::string lh = to_ascii_lower(pending_db_orphans[i].item.file_hash);
+                                auto [it, inserted] = replay_groups.emplace(lh, std::vector<size_t>{});
+                                if (inserted) {
+                                    replay_group_order.push_back(lh);
+                                }
+                                it->second.push_back(i);
+                            }
+
+                            SQLite::Statement replay_del_stmt(
+                                db,
+                                "DELETE FROM Asset "
+                                "WHERE file_hash = ? "
+                                "  AND NOT EXISTS (SELECT 1 FROM Audio_Asset aa WHERE aa.file_hash = Asset.file_hash) "
+                                "  AND NOT EXISTS (SELECT 1 FROM Image i WHERE i.file_hash = Asset.file_hash) "
+                                "  AND NOT EXISTS (SELECT 1 FROM Text t WHERE t.file_hash = Asset.file_hash)");
+
+                            std::vector<PendingDbOrphan> kept_pending;
+                            kept_pending.reserve(pending_db_orphans.size());
+                            std::unordered_set<size_t> still_used_staged;
+                            std::vector<size_t> candidate_restore_indices;
+
+                            for (const auto &gl : replay_group_order) {
+                                const auto &idxs = replay_groups[gl];
+                                db.exec("SAVEPOINT lyra_prune_replay_grp;");
+                                bool group_ok = true;
+                                for (size_t pi : idxs) {
+                                    replay_del_stmt.bind(1, pending_db_orphans[pi].item.file_hash);
+                                    const int affected = replay_del_stmt.exec();
+                                    replay_del_stmt.reset();
+                                    replay_del_stmt.clearBindings();
+                                    if (affected == 0) {
+                                        group_ok = false;
+                                        break;
+                                    }
+                                }
+                                if (group_ok) {
+                                    db.exec("RELEASE SAVEPOINT lyra_prune_replay_grp;");
+                                    for (size_t pi : idxs) {
+                                        for (size_t sidx : pending_db_orphans[pi].staged_indices) {
+                                            still_used_staged.insert(sidx);
+                                        }
+                                        kept_pending.push_back(std::move(pending_db_orphans[pi]));
+                                    }
+                                } else {
+                                    db.exec("ROLLBACK TO SAVEPOINT lyra_prune_replay_grp;");
+                                    db.exec("RELEASE SAVEPOINT lyra_prune_replay_grp;");
+                                    for (size_t pi : idxs) {
+                                        const std::string &fh = pending_db_orphans[pi].item.file_hash;
+                                        snap.lower_counts[gl]++;
+                                        snap.exact_hashes.insert(fh);
+                                        snap.exact_by_lower[gl].push_back(fh);
+                                        for (size_t sidx : pending_db_orphans[pi].staged_indices) {
+                                            candidate_restore_indices.push_back(sidx);
+                                        }
+                                    }
+                                }
+                            }
+
+                            std::sort(candidate_restore_indices.rbegin(), candidate_restore_indices.rend());
+                            candidate_restore_indices.erase(
+                                std::unique(candidate_restore_indices.begin(), candidate_restore_indices.end()),
+                                candidate_restore_indices.end());
+                            for (size_t sidx : candidate_restore_indices) {
+                                if (still_used_staged.count(sidx) > 0 || staged_files[sidx].staged_path.empty()) {
+                                    continue;
+                                }
+                                auto &sf = staged_files[sidx];
+                                const RestoreResult rres =
+                                    restore_staged_file_no_overwrite(sf.staged_path, sf.original_path);
+                                active_guard.untrack(sf.staged_path);
+                                if (rres.outcome == RestoreOutcome::kFailed) {
+                                    result.failed_files.push_back(CasPruneFailedFile{
+                                        .file_hash = sf.file_hash,
+                                        .source = "prune_staging",
+                                        .path = sf.staged_path.string(),
+                                        .stage = "restore_staging",
+                                        .reason = rres.error,
+                                    });
+                                }
+                                sf.staged_path.clear();
+                                for (auto pit = path_to_staged_idx.begin(); pit != path_to_staged_idx.end();) {
+                                    if (pit->second == sidx) {
+                                        pit = path_to_staged_idx.erase(pit);
+                                    } else {
+                                        ++pit;
+                                    }
+                                }
+                            }
+                            pending_db_orphans = std::move(kept_pending);
+                        }
+                        db.exec("RELEASE SAVEPOINT lyra_prune_entities;");
                     }
 
                     // Phase 7c: Atomically stage disk-only untracked files ONLY if still absent from Asset
@@ -2212,6 +2930,9 @@ tl::expected<CasPruneOrphansResult, Error> CasMaintenanceService::prune_orphans(
 
             auto unlink_staged = [&](std::vector<StagedPruneFile> &entries, const char *stage_label, bool record_as_orphan) {
                 for (auto &entry : entries) {
+                    if (entry.staged_path.empty()) {
+                        continue;
+                    }
                     std::error_code rm_ec;
                     const bool removed = fs::remove(entry.staged_path, rm_ec);
                     if (rm_ec) {
@@ -2430,6 +3151,33 @@ json CasMaintenanceService::to_json(const CasPruneOrphansResult &res) {
         {"dry_run", res.dry_run},
         {"deleted_count", res.deleted_count},
         {"freed_bytes", res.freed_bytes},
+        {"pruned_audio_count", res.pruned_audio_count},
+        {"pruned_image_count", res.pruned_image_count},
+        {"pruned_text_count", res.pruned_text_count},
+        {"pruned_audio_hashes",
+         [&]() {
+             json arr = json::array();
+             for (const auto &h : res.pruned_audio_hashes) {
+                 arr.push_back(sanitize_utf8_for_json(h));
+             }
+             return arr;
+         }()},
+        {"pruned_image_hashes",
+         [&]() {
+             json arr = json::array();
+             for (const auto &h : res.pruned_image_hashes) {
+                 arr.push_back(sanitize_utf8_for_json(h));
+             }
+             return arr;
+         }()},
+        {"pruned_text_hashes",
+         [&]() {
+             json arr = json::array();
+             for (const auto &h : res.pruned_text_hashes) {
+                 arr.push_back(sanitize_utf8_for_json(h));
+             }
+             return arr;
+         }()},
         {"orphans", std::move(orphans_arr)},
         {"failed_files", std::move(failed_arr)},
     };

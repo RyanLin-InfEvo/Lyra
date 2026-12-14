@@ -41,6 +41,7 @@ struct Track {
     std::optional<int> sample_rate;
     std::optional<int> bit_depth;
     std::optional<int> track_number;
+    std::optional<int> disc_number;
 };
 
 struct TrackUpdate {
@@ -57,6 +58,7 @@ struct TrackUpdate {
 
     std::optional<std::string> recording_location;
     std::optional<uint32_t> duration;
+    bool clear_duration = false;
 
     std::optional<std::string> isrc;
     std::optional<std::string> musicbrainz_id;
@@ -64,7 +66,7 @@ struct TrackUpdate {
     std::optional<std::string> spotify_id;
 
     [[nodiscard]] bool has_updates() const noexcept {
-        return clear_work_id || utils::any_has_value(
+        return clear_work_id || clear_duration || utils::any_has_value(
                                     pcm_hash, work_id, title,
                                     recording_year, recording_month, recording_day, recording_location, duration,
                                     isrc, musicbrainz_id, ytm_id, spotify_id);
@@ -77,7 +79,7 @@ struct TrackArtistInfo {
     int position;
 };
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Track, id, pcm_hash, work_id, title, recording_year, recording_month, recording_day, recording_location, duration, isrc, musicbrainz_id, ytm_id, spotify_id, artist_name, album_title, work_title, format, sample_rate, bit_depth, track_number)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Track, id, pcm_hash, work_id, title, recording_year, recording_month, recording_day, recording_location, duration, isrc, musicbrainz_id, ytm_id, spotify_id, artist_name, album_title, work_title, format, sample_rate, bit_depth, track_number, disc_number)
 // NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TrackUpdate, id, pcm_hash, work_id, title, recording_year, recording_month, recording_day, recording_location, duration, isrc, musicbrainz_id, ytm_id, spotify_id)
 
 } // namespace lyra

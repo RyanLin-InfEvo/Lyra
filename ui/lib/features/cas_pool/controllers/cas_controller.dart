@@ -334,7 +334,7 @@ class CasController extends ChangeNotifier {
       return _stats;
     } catch (e) {
       if (!_disposed) {
-        _lastErrorMessage = e.toString();
+        _lastErrorMessage = formatBridgeError(e);
       }
       return null;
     } finally {
@@ -407,7 +407,7 @@ class CasController extends ChangeNotifier {
       _verificationProgress = 1.0;
     } catch (e) {
       if (!_disposed) {
-        _lastErrorMessage = e.toString();
+        _lastErrorMessage = formatBridgeError(e);
       }
     } finally {
       _isVerifying = false;
@@ -447,7 +447,12 @@ class CasController extends ChangeNotifier {
   }
 
   /// Runs a dry-run orphan inspection (`cas.prune_orphans({ "dry_run": true })`).
-  Future<CasPruneResult> inspectOrphans() async {
+  Future<CasPruneResult> inspectOrphans({
+    List<String>? fileHashes,
+    bool pruneUnreferencedAudio = false,
+    bool pruneUnreferencedImages = false,
+    bool pruneUnreferencedTexts = false,
+  }) async {
     if (_disposed) {
       return const CasPruneResult(dryRun: true);
     }
@@ -467,20 +472,27 @@ class CasController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final response = await bridge.executeCommand('cas.prune_orphans', const {
+      final params = <String, dynamic>{
         'dry_run': true,
-      });
+        'file_hashes': ?fileHashes,
+        if (pruneUnreferencedAudio) 'prune_unreferenced_audio': true,
+        if (pruneUnreferencedImages) 'prune_unreferenced_images': true,
+        if (pruneUnreferencedTexts) 'prune_unreferenced_texts': true,
+      };
+      final response = await bridge.executeCommand('cas.prune_orphans', params);
       if (_disposed) return const CasPruneResult(dryRun: true);
       final data = _extractDataMap(response);
       if (data != null) {
         final result = CasPruneResult.fromJson(data);
-        _lastInspectedOrphans = result.orphans;
+        if (fileHashes == null) {
+          _lastInspectedOrphans = result.orphans;
+        }
         return result;
       }
       return const CasPruneResult(dryRun: true);
     } catch (e) {
       if (!_disposed) {
-        _lastErrorMessage = e.toString();
+        _lastErrorMessage = formatBridgeError(e);
       }
       return const CasPruneResult(dryRun: true);
     } finally {
@@ -498,6 +510,9 @@ class CasController extends ChangeNotifier {
   Future<Map<String, dynamic>> pruneOrphans({
     bool dryRun = false,
     List<String>? fileHashes,
+    bool pruneUnreferencedAudio = false,
+    bool pruneUnreferencedImages = false,
+    bool pruneUnreferencedTexts = false,
   }) async {
     if (_disposed || _isPruning) {
       return {
@@ -543,12 +558,20 @@ class CasController extends ChangeNotifier {
     }
 
     if (dryRun) {
-      final result = await inspectOrphans();
+      final result = await inspectOrphans(
+        fileHashes: fileHashes,
+        pruneUnreferencedAudio: pruneUnreferencedAudio,
+        pruneUnreferencedImages: pruneUnreferencedImages,
+        pruneUnreferencedTexts: pruneUnreferencedTexts,
+      );
       return {
         'orphanedCount': result.deletedCount,
         'orphanedBytes': result.freedBytes,
         'deleted_count': result.deletedCount,
         'freed_bytes': result.freedBytes,
+        'pruned_audio_count': result.prunedAudioCount,
+        'pruned_image_count': result.prunedImageCount,
+        'pruned_text_count': result.prunedTextCount,
         'dry_run': true,
         'orphans': result.orphans,
         'failed_files': result.failedFiles.map((f) => f.toJson()).toList(),
@@ -562,12 +585,18 @@ class CasController extends ChangeNotifier {
 
     int deletedCount = 0;
     int freedBytes = 0;
+    int prunedAudioCount = 0;
+    int prunedImageCount = 0;
+    int prunedTextCount = 0;
     List<CasPruneFailedFile> failedFiles = const [];
     String? pruneError;
     try {
       final params = <String, dynamic>{
         'dry_run': false,
         'file_hashes': ?fileHashes,
+        if (pruneUnreferencedAudio) 'prune_unreferenced_audio': true,
+        if (pruneUnreferencedImages) 'prune_unreferenced_images': true,
+        if (pruneUnreferencedTexts) 'prune_unreferenced_texts': true,
       };
       final response = await bridge.executeCommand('cas.prune_orphans', params);
       if (_disposed) {
@@ -585,6 +614,9 @@ class CasController extends ChangeNotifier {
         final result = CasPruneResult.fromJson(data);
         deletedCount = result.deletedCount;
         freedBytes = result.freedBytes;
+        prunedAudioCount = result.prunedAudioCount;
+        prunedImageCount = result.prunedImageCount;
+        prunedTextCount = result.prunedTextCount;
         failedFiles = result.failedFiles;
         _lastPruneFailedFiles = failedFiles;
         final failedHashesLower = failedFiles
@@ -610,7 +642,7 @@ class CasController extends ChangeNotifier {
         pruneError = _lastErrorMessage ?? 'Failed to prune orphaned objects';
       }
     } catch (e) {
-      pruneError = e.toString();
+      pruneError = formatBridgeError(e);
       if (!_disposed) {
         _lastErrorMessage = pruneError;
       }
@@ -630,6 +662,9 @@ class CasController extends ChangeNotifier {
       'orphanedBytes': freedBytes,
       'deleted_count': deletedCount,
       'freed_bytes': freedBytes,
+      'pruned_audio_count': prunedAudioCount,
+      'pruned_image_count': prunedImageCount,
+      'pruned_text_count': prunedTextCount,
       'dry_run': false,
       'failed_files': failedFiles.map((f) => f.toJson()).toList(),
       'error': ?pruneError,
@@ -678,7 +713,7 @@ class CasController extends ChangeNotifier {
       }
     } catch (e) {
       if (!_disposed) {
-        _lastErrorMessage = e.toString();
+        _lastErrorMessage = formatBridgeError(e);
       }
     } finally {
       _isClearingWaveforms = false;

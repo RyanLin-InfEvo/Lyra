@@ -213,13 +213,13 @@ class TestAudioController(BaseLyraTestCase):
         self.assertEqual(res["data"]["items"][0]["pcm_hash"], "child-2")
 
     def test_audio_foreign_key_violation(self):
-        """Test foreign key constraint fails when parent_hash does not exist"""
+        """Test CreateAudio returns 404 AudioNotFound when parent_hash does not exist"""
         res = self.dispatch("CreateAudio", {
             "pcm_hash": "child-orphan",
             "parent_hash": "non-existent-parent"
         })
-        self.assertResponseCode(res, 500)
-        self.assertEqual(res["error"]["type"], "DatabaseError")
+        self.assertResponseCode(res, 404)
+        self.assertEqual(res["error"]["type"], "AudioNotFound")
 
     def test_audio_validation_errors(self):
         """Test Audio validation with incorrect parameter types"""

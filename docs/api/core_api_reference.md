@@ -190,7 +190,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 
 ## 2. 指令索引 (Command Index)
 
-本索引完整列出目前於 `CommandRegistry` 註冊之全部 **106 個核心指令**（包含 67 個既有向下相容的 PascalCase 指令，以及 39 個 `domain.snake_case` 指令；所有新增指令均遵循 [ADR 0003](../adr/0003-core-rpc-naming-convention.md) 統一採用 `domain.snake_case`）：
+本索引完整列出目前於 `CommandRegistry` 註冊之全部 **111 個核心指令**（包含 67 個既有向下相容的 PascalCase 指令，以及 44 個 `domain.snake_case` 指令；所有新增指令均遵循 [ADR 0003](../adr/0003-core-rpc-naming-convention.md) 統一採用 `domain.snake_case`）：
 
 | # | 領域分類 | 指令名稱 (Command) | 說明 |
 | :---: | :--- | :--- | :--- |
@@ -246,8 +246,8 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 50 | Track-Artist | `AddTrackArtist` | 建立曲目與演出者之多對多關聯 |
 | 51 | Track-Artist | `UpdateTrackArtist` | 更新演出者在曲目中的角色與順位 |
 | 52 | Track-Artist | `RemoveTrackArtist` | 解除曲目與演出者的關聯 |
-| 53 | Track-Album | `AddTrackAlbum` | 建立曲目與專輯之收錄關聯與曲序 |
-| 54 | Track-Album | `UpdateTrackAlbum` | 更新曲目於專輯中之曲序（`position`） |
+| 53 | Track-Album | `AddTrackAlbum` | 建立曲目與專輯之收錄關聯、曲序與選填碟片號（`disc_number`） |
+| 54 | Track-Album | `UpdateTrackAlbum` | 更新曲目於專輯中之曲序（`position`）與／或碟片號（`disc_number`） |
 | 55 | Track-Album | `RemoveTrackAlbum` | 解除曲目與指定專輯（或全部專輯）之關聯 |
 | 56 | Cover Art | `GetAlbumCover` | 解析專輯封面路徑（含曲目回退機制） |
 | 57 | Cover Art | `GetTrackCover` | 解析曲目封面路徑（含專輯回退機制） |
@@ -280,7 +280,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 84 | Library | `library.query_tracks` | 單次 CTE + FTS5 全文搜尋、多維過濾、排序與批次投影查詢曲目列表 |
 | 85 | CAS Maintenance | `cas.stats` | 取得 CAS 物件數、各類型容量、磁碟比對與孤兒統計 |
 | 86 | CAS Maintenance | `cas.verify_all` | 掃描並以 SHA-256 驗證全部 CAS 檔案完整性 |
-| 87 | CAS Maintenance | `cas.prune_orphans` | 乾跑列舉或清理未被引用的孤兒 CAS 資產（支援指定 `file_hashes`） |
+| 87 | CAS Maintenance | `cas.prune_orphans` | 乾跑列舉或清理未被引用的孤兒 CAS 資產（支援 `file_hashes` 與選填上層 `Audio`/`Image`/`Text` 回收旗標） |
 | 88 | CAS Maintenance | `cas.clear_waveforms` | 清除本機波形快取目錄中之 `.bin` 快取檔 |
 | 89 | Database | `db.stats` | 取得 SQLite 檔案容量、WAL、Schema 版本與全部 20 張資料表筆數統計 |
 | 90 | Database | `db.browse_table` | 透過編譯期白名單安全分頁瀏覽與搜尋指定資料表列資料 |
@@ -300,6 +300,11 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 104 | Audio Engine | `audio.set_output_device` | 切換實體音訊輸出設備 |
 | 105 | Audio Engine | `audio.compare_versions` | 比對音訊版本規格並推薦母帶版本 |
 | 106 | Audio Engine | `audio.get_waveform` | 取得時域波形峰值與 RMS 數據 |
+| 107 | Audio | `audio.set_family_root` | 原子化將單層星狀拓撲家族中的指定音訊流升格為根母帶（root master） |
+| 108 | Track | `track.delete` | 刪除曲目實體與其級聯關聯（保留底層 `Audio` 與 `Asset`） |
+| 109 | Audio | `audio.delete` | 刪除未受曲目或子版本參照之 `Audio` 記錄（否則回傳 `409 Conflict`） |
+| 110 | Asset | `asset.delete` | 刪除未受 `Image`/`Text` 參照且非任何 `Audio` 唯一容器之 `Asset` 記錄（否則回傳 `409 Conflict`） |
+| 111 | Track | `track.get_by_pcm_hash` | 依 `pcm_hash` 唯讀查詢參照該聲學實體之曲目清單 |
 
 ---
 
@@ -457,6 +462,39 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 ```
 
 **常見 Error Types**：`MissingParameter`, `DatabaseError`
+
+---
+
+#### `track.get_by_pcm_hash`
+依 `pcm_hash`（自動去除前後空白，不可為空白字串）唯讀查詢所有目前參照該聲學實體的曲目清單。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `pcm_hash` | `string` | 是 | 聲學實體 PCM 雜湊值（單行字串，會去除前後空白）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "tracks": [
+      {
+        "id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
+        "pcm_hash": "e3b0c442...",
+        "work_id": null,
+        "title": "Winter Wind",
+        "artist_name": "Artist",
+        "album_title": "Album",
+        "duration": 240000
+      }
+    ]
+  }
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `DatabaseError`
 
 ---
 
@@ -1537,11 +1575,14 @@ Asset 代表實體二進位檔案（如 `.flac`, `.mp3`, `.jpg`）。CAS 存放�
       "sample_rate": 96000,
       "channels": 2
     },
+    "already_existed": false,
     "cover_file_hash": "b2c3d4e5...",
     "cover_image_hash": "c3d4e5f6..."
   }
 }
 ```
+
+- `already_existed` (`boolean`)：若該實體檔案已存在於資料庫／CAS 中而走查重複用路徑（未重新寫入 `Source_Data` 來源記錄），則回傳 `true`；全新匯入則回傳 `false`。
 
 **常見 Error Types**：`MissingParameter`, `InvalidValue`
 
@@ -1611,14 +1652,19 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ---
 
 #### `UpdateAudio`
-更新聲學實體屬性。
+更新聲學實體屬性（`pcm_hash` 與 `parent_hash` 會先去除前後空白）。
 
 **Request 參數**
 
 | 欄位 | 型別 | 必填 | 邊界與說明 |
 | :--- | :--- | :---: | :--- |
 | `pcm_hash` | `string` | 是 | 聲學實體 PCM 雜湊值。 |
-| 其餘欄位 | - | 否 | 同 `CreateAudio`（至少提供一項欲更新欄位）。 |
+| 其餘欄位 | - | 否 | 同 `CreateAudio`（至少提供一項欲更新欄位；將 `parent_hash` 設為 `""` 可自家族分離為獨立根節點）。 |
+
+**衝突防護（`409 Conflict`）**
+- 違反單層星狀拓撲（自我指向、父節點已是子版本、目標已擁有子版本）或 `CHECK` 約束失敗。
+- 將 `parent_hash` 變更為另一個非空根節點時，若目標 `Audio` 已屬於其他家族（原有非空且不同的 `parent_hash`），會拒絕跨家族劫持並要求先分離。
+- 將 `parent_hash` 變更為另一個非空根節點時，若目標 `Audio` 目前正被任何 `Track` 參照，會拒絕將其掛載為衍生子版本。
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -1631,7 +1677,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 }
 ```
 
-**常見 Error Types**：`InvalidValue`, `DatabaseError`
+**常見 Error Types**：`InvalidValue`, `AudioNotFound`, `Conflict`, `DatabaseError`
 
 ---
 
@@ -1853,7 +1899,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ---
 
 #### `UpdateTrackAlbum`
-更新曲目在指定專輯中的曲序編號（`position`）。
+更新曲目在指定專輯中的曲序編號（`position`）與／或碟片編號（`disc_number`，Schema v2）。`position` 與 `disc_number` 至少須提供一項。
 
 **Request 參數**
 
@@ -1861,7 +1907,8 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 | :--- | :--- | :---: | :--- |
 | `track_id` | `string` | 是 | 曲目 UUID。 |
 | `album_id` | `string` | 是 | 專輯 UUID。 |
-| `position` | `integer` | 是 | 新曲序編號（`int32` 範圍）。 |
+| `position` | `integer` | 否 | 新曲序編號（`int32` 範圍，不得為 `null`）。 |
+| `disc_number` | `integer \| null` | 否 | 1-based 碟片編號（`>= 1`）；顯式傳入 `null` 可清除為 `NULL`。`AddTrackAlbum` 亦支援選填 `disc_number`（`>= 1`）。 |
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -2898,8 +2945,14 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 
 | 欄位 | 型別 | 必填 | 預設值 | 邊界與說明 |
 | :--- | :--- | :---: | :---: | :--- |
-| `dry_run` | `boolean` | 否 | `false` | 為 `true` 時僅盤點回傳孤兒清單與可釋放容量，不實際刪除檔案或記錄（不得為 `null`）。 |
+| `dry_run` | `boolean` | 否 | `false` | 為 `true` 時僅盤點回傳孤兒清單、預計回收實體計數與可釋放容量，不實際刪除檔案或記錄（不得為 `null`）。 |
 | `file_hashes` | `string[]` | 否 | — | 選填之目標 SHA-256 雜湊白名單，每個元素皆須為非空單行有效 UTF-8 字串（不得為 `null`）。 |
+| `prune_unreferenced_audio` | `boolean` | 否 | `false` | 選填啟用回收未被任何 `Track` 參照之 `Audio` 記錄（仍作為保留中 `Audio` 之 `parent_hash` 者受保護不刪；不得為 `null`）。 |
+| `prune_unreferenced_images` | `boolean` | 否 | `false` | 選填啟用回收未被任何 `Entity_Images` 參照之 `Image` 記錄（不得為 `null`）。 |
+| `prune_unreferenced_texts` | `boolean` | 否 | `false` | 選填啟用回收未被任何 `Entity_Text` 參照之 `Text` 記錄（不得為 `null`）。 |
+  - Supplying `file_hashes` (either explicit empty `[]` or a non-empty allowlist) matches identically across `dry_run: true` and `dry_run: false`: enabled `prune_unreferenced_*` flags admit unreferenced `Audio`, `Image`, and `Text` records that require zero extra blob deletions (no backing `Asset` row, all backing `Asset` rows matched by `file_hashes` and unblocked, or any remaining backing `Asset` rows pinned by a surviving entity so zero extra blob deletions are required). Passing `file_hashes: []` leaves all `Asset` rows and disk blobs untouched while still evaluating/pruning zero-blob unreferenced entities; omitting `file_hashes` performs a full sweep.
+
+回傳 `data` 亦包含 `pruned_audio_count`、`pruned_image_count`、`pruned_text_count` 及對應雜湊陣列 `pruned_audio_hashes`、`pruned_image_hashes`、`pruned_text_hashes`。
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -2949,6 +3002,32 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ```
 
 **常見 Error Types**：`InvalidValue`, `OperationFailed`
+
+---
+
+#### `audio.set_family_root`
+原子化將單層星狀拓撲家族中的指定 `Audio` 升格為新的根母帶（`parent_hash = NULL`），並將原根母帶與同家族子版本統一改掛於新根母帶之下。
+- **Request**：`{"pcm_hash": "<string>"}`（必填，去空白非空單行字串）。
+- **Response (`200`)**：`{"root_pcm_hash": "...", "previous_root_pcm_hash": "...", "versions": [...]}`。
+- **常見 Error Types**：`MissingParameter`, `InvalidValue`, `AudioNotFound`, `Conflict`, `DatabaseError`。
+
+#### `track.delete`
+於單一交易內刪除 `Track` 與對應 `Entity`（級聯清理 `Track_Artist`、`Track_Album`、`Playlist_Track`、`Entity_Tag`、`Entity_Images`、`Entity_Text`），底層 `Audio` 與 `Asset` 記錄保持不變。
+- **Request**：`{"id": "<uuid>"}`（必填）。
+- **Response (`200`)**：`{"id": "<uuid>"}`。
+- **常見 Error Types**：`MissingParameter`, `InvalidValue`, `TrackNotFound`, `DatabaseError`。
+
+#### `audio.delete`
+刪除未受任何 `Track` 參照、且未作為任何子版本 `parent_hash` 之 `Audio` 記錄（級聯清理 `Audio_Asset`，保留底層 `Asset`）。
+- **Request**：`{"pcm_hash": "<string>"}`（必填，去空白非空單行字串）。
+- **Response (`200`)**：`{"pcm_hash": "<string>"}`。
+- **常見 Error Types**：`MissingParameter`, `InvalidValue`, `AudioNotFound`, `Conflict`, `DatabaseError`。
+
+#### `asset.delete`
+刪除未受 `Image`/`Text` 參照，且非任何 `Audio` 唯一剩餘 `Audio_Asset` 容器之 `Asset` 資料庫記錄（級聯清理 `Audio_Asset` 與 `Source_Data`；磁碟實體檔案可透過 `cas.prune_orphans` 兩階段回收）。
+- **Request**：`{"file_hash": "<string>"}`（必填，去空白非空單行字串）。
+- **Response (`200`)**：`{"file_hash": "<string>"}`。
+- **常見 Error Types**：`MissingParameter`, `InvalidValue`, `AssetNotFound`, `Conflict`, `DatabaseError`。
 
 ---
 

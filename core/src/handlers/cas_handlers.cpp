@@ -44,18 +44,32 @@ json handle_cas_verify_all(CasMaintenanceService &cas_service, const json &param
 
 json handle_cas_prune_orphans(CasMaintenanceService &cas_service, const json &params) {
     if (auto err = JsonValidator::validate(params, {{"dry_run", Type::Boolean, false},
-                                                    {"file_hashes", Type::Array, false}});
+                                                    {"file_hashes", Type::Array, false},
+                                                    {"prune_unreferenced_audio", Type::Boolean, false},
+                                                    {"prune_unreferenced_images", Type::Boolean, false},
+                                                    {"prune_unreferenced_texts", Type::Boolean, false}});
         err) {
         return *err;
     }
-    if (params.contains("dry_run") && params["dry_run"].is_null()) {
-        return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'dry_run' must be a boolean, not null."});
+    for (const char *bool_key : {"dry_run",
+                                 "prune_unreferenced_audio",
+                                 "prune_unreferenced_images",
+                                 "prune_unreferenced_texts"}) {
+        if (params.contains(bool_key) && !params[bool_key].is_boolean()) {
+            const char *suffix = params[bool_key].is_null() ? "' must be a boolean, not null." : "' must be a boolean.";
+            return ApiResponse::error({ErrorType::InvalidValue,
+                                       std::string("Value of key '") + bool_key + suffix});
+        }
     }
     if (params.contains("file_hashes") && params["file_hashes"].is_null()) {
         return ApiResponse::error({ErrorType::InvalidValue, "Value of key 'file_hashes' must be an array, not null."});
     }
 
     const bool dry_run = JsonHelper::get_safe<bool>(params, "dry_run", false);
+    CasPruneOptions options;
+    options.prune_unreferenced_audio = JsonHelper::get_safe<bool>(params, "prune_unreferenced_audio", false);
+    options.prune_unreferenced_images = JsonHelper::get_safe<bool>(params, "prune_unreferenced_images", false);
+    options.prune_unreferenced_texts = JsonHelper::get_safe<bool>(params, "prune_unreferenced_texts", false);
 
     std::optional<std::vector<std::string>> file_hashes;
     if (const json *hashes_val = JsonHelper::find_value(params, "file_hashes")) {
@@ -76,7 +90,7 @@ json handle_cas_prune_orphans(CasMaintenanceService &cas_service, const json &pa
         file_hashes = std::move(parsed_hashes);
     }
 
-    auto res = cas_service.prune_orphans(dry_run, file_hashes);
+    auto res = cas_service.prune_orphans(dry_run, file_hashes, options);
     if (!res) {
         return ApiResponse::error(res.error());
     }

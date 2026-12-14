@@ -16,7 +16,9 @@ import '../../design_system/widgets/lyra_tooltip.dart';
 import '../../widgets/lyra_local_image.dart';
 import '../audio/controllers/audio_device_controller.dart';
 import '../audio/widgets/audio_device_button.dart';
+import '../models/audio.dart';
 import '../models/track.dart';
+import 'player_bar_version_picker.dart';
 import '../player/controllers/playback_queue_controller.dart' show RepeatMode;
 import '../services/music_service.dart';
 
@@ -45,6 +47,9 @@ class LyraPlayerBar extends StatefulWidget {
   final VoidCallback? onAddToPlaylist;
   final AudioDeviceController? audioDeviceController;
   final MusicService? musicService;
+  final void Function(Audio selectedAudio)? onActiveAudioSelected;
+  final int audioVersionRevision;
+  final int? activeAudioVersionCount;
 
   const LyraPlayerBar({
     super.key,
@@ -72,6 +77,9 @@ class LyraPlayerBar extends StatefulWidget {
     this.onAddToPlaylist,
     this.audioDeviceController,
     this.musicService,
+    this.onActiveAudioSelected,
+    this.audioVersionRevision = 0,
+    this.activeAudioVersionCount,
   }) : _position = position;
 
   final Duration? _position;
@@ -444,6 +452,13 @@ class _LyraPlayerBarState extends State<LyraPlayerBar> {
                         ),
                       ),
                       const SizedBox(width: LyraSpacing.xs),
+                      PlayerBarVersionPicker(
+                        track: currentTrack,
+                        musicService: widget.musicService,
+                        onVersionSelected: widget.onActiveAudioSelected,
+                        reloadRevision: widget.audioVersionRevision,
+                        knownVersionCount: widget.activeAudioVersionCount,
+                      ),
                       AudioDeviceButton(
                         controller: _effectiveAudioDeviceController,
                       ),

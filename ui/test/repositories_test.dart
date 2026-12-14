@@ -519,7 +519,8 @@ void main() {
         note: 'Technics SL-1200MK7 + Nagaoka MP-500',
       );
       final created = await repo.createSourceData(newSource);
-      expect(created.id, equals('src-new-001'));
+      expect(created.id, isNotEmpty);
+      expect(created.fileHash, equals('img-hash-001'));
       expect(created.sourceType, equals('vinyl_rip'));
       expect(created.note, contains('Nagaoka'));
     });

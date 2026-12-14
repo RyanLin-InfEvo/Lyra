@@ -175,5 +175,62 @@ class TestTrackAlbumRelations(BaseLyraTestCase):
         self.assertEqual(r10["error"]["type"], "MissingParameter", r10)
 
 
+    def test_track_album_disc_number_ordering_update_and_clear(self):
+        """AddTrackAlbum/UpdateTrackAlbum/GetAlbumTracks/library.query_tracks support disc_number."""
+        a_res = self.dispatch("CreateAlbum", {"title": "Two Disc Set"})
+        self.assertEqual(a_res["code"], 201, a_res)
+        album_id = a_res["data"]["id"]
+
+        ids = []
+        for idx, (title, disc, pos) in enumerate([
+            ("D2T1", 2, 1),
+            ("D1T2", 1, 2),
+            ("D1T1", 1, 1),
+        ]):
+            tid = self._create_track(title, f"{idx + 1:064x}")
+            ids.append(tid)
+            link = self.dispatch(
+                "AddTrackAlbum",
+                {"track_id": tid, "album_id": album_id, "position": pos, "disc_number": disc},
+            )
+            self.assertEqual(link["code"], 201, link)
+            self.assertEqual(link["data"]["disc_number"], disc)
+
+        # Ordered by disc_number ASC, position ASC
+        got = self.dispatch("GetAlbumTracks", {"album_id": album_id})
+        self.assertEqual(got["code"], 200, got)
+        self.assertEqual(
+            [(t["title"], t["disc_number"], t["track_number"]) for t in got["data"]],
+            [("D1T1", 1, 1), ("D1T2", 1, 2), ("D2T1", 2, 1)],
+        )
+
+        # library.query_tracks also projects disc_number
+        q_res = self.dispatch("library.query_tracks", {"album_id": album_id})
+        self.assertEqual(q_res["code"], 200, q_res)
+        by_title = {item["title"]: item for item in q_res["data"]["items"]}
+        self.assertEqual(by_title["D2T1"]["disc_number"], 2)
+
+        # Update disc_number and clear back to null
+        upd = self.dispatch(
+            "UpdateTrackAlbum",
+            {"track_id": ids[0], "album_id": album_id, "position": 3, "disc_number": 1},
+        )
+        self.assertEqual(upd["code"], 200, upd)
+        self.assertEqual(upd["data"]["disc_number"], 1)
+
+        clr = self.dispatch(
+            "UpdateTrackAlbum",
+            {"track_id": ids[0], "album_id": album_id, "disc_number": None},
+        )
+        self.assertEqual(clr["code"], 200, clr)
+        self.assertIsNone(clr["data"]["disc_number"])
+
+        # Reject disc_number < 1
+        bad = self.dispatch(
+            "UpdateTrackAlbum",
+            {"track_id": ids[0], "album_id": album_id, "disc_number": 0},
+        )
+        self.assertEqual(bad["code"], 400, bad)
+
 if __name__ == "__main__":
     unittest.main()

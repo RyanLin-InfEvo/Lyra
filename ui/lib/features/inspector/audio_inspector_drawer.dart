@@ -7,21 +7,19 @@ import 'package:flutter/material.dart'
         Colors,
         InkWell,
         Material,
-        PopupMenuButton,
-        PopupMenuItem,
         RoundSliderOverlayShape,
         RoundSliderThumbShape,
-        ScaffoldMessenger,
         SelectionArea,
         Slider,
         SliderTheme,
-        SnackBar,
-        SnackBarBehavior,
         showDialog;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:shadcn_ui/shadcn_ui.dart' show ShadContextMenuItem, ShadTheme;
 
+import '../../core/bridge/lyra_bridge.dart'
+    show LyraBridgeException, formatBridgeError;
 import '../../core/models/waveform_data.dart';
 import '../../design_system/contracts/lyra_contracts.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
@@ -37,9 +35,16 @@ import '../../design_system/widgets/lyra_toast.dart';
 import '../../design_system/widgets/lyra_tooltip.dart';
 import '../../widgets/lyra_local_image.dart';
 import '../common/dialogs/dialogs.dart';
+import '../common/entity_context_menu.dart'
+    show LyraPopupMenuButton, buildContextMenuDivider;
 import '../models/asset.dart';
 import '../models/work.dart';
 import '../models/audio.dart';
+import '../models/audio_asset_selector.dart';
+import 'audio_asset_list_section.dart';
+import 'audio_family_link_dialog.dart';
+import 'audio_version_compare_dialog.dart';
+import '../models/album.dart';
 import '../models/image_asset.dart';
 import '../models/source_data.dart';
 import '../models/tag.dart';
@@ -54,6 +59,7 @@ import '../settings/settings_view.dart';
 /// Single-Level Star Topology audio versions, CAS storage properties, and digital provenance.
 class AudioInspectorDrawer extends StatelessWidget {
   final Track? track;
+  final String? albumId;
   final Asset? asset;
   final Audio? initialAudio;
   final SourceData? initialSourceData;
@@ -62,9 +68,18 @@ class AudioInspectorDrawer extends StatelessWidget {
   final PreferencesService? preferencesService;
   final VoidCallback onClose;
   final void Function(String newPcmHash)? onActiveAudioChanged;
+  final void Function(Audio selectedAudio)? onActiveAudioSelected;
   final void Function(Track updatedTrack)? onTrackUpdated;
+  final void Function(Track updatedTrack, String? albumId)?
+  onTrackUpdatedForAlbum;
+  final ValueChanged<String>? onOpenWork;
   final VoidCallback? onTagsChanged;
   final VoidCallback? onManageArtwork;
+  final VoidCallback? onManageTexts;
+  final VoidCallback? onAudioFamilyChanged;
+  final ValueChanged<String?>? onAudioFamilyPcmChanged;
+  final ValueChanged<String>? onAssetDeleted;
+  final VoidCallback? onDeleteTrack;
   final double? width;
   final bool showLeftBorder;
   final ValueChanged<double>? onResizeDelta;
@@ -75,6 +90,7 @@ class AudioInspectorDrawer extends StatelessWidget {
   const AudioInspectorDrawer({
     super.key,
     this.track,
+    this.albumId,
     this.asset,
     this.initialAudio,
     this.initialSourceData,
@@ -83,9 +99,17 @@ class AudioInspectorDrawer extends StatelessWidget {
     this.preferencesService,
     required this.onClose,
     this.onActiveAudioChanged,
+    this.onActiveAudioSelected,
     this.onTrackUpdated,
+    this.onTrackUpdatedForAlbum,
+    this.onOpenWork,
     this.onTagsChanged,
     this.onManageArtwork,
+    this.onManageTexts,
+    this.onAudioFamilyChanged,
+    this.onAudioFamilyPcmChanged,
+    this.onAssetDeleted,
+    this.onDeleteTrack,
     this.width,
     this.showLeftBorder = true,
     this.onResizeDelta,
@@ -118,6 +142,7 @@ class AudioInspectorDrawer extends StatelessWidget {
               Expanded(
                 child: AudioInspectorContent(
                   track: track,
+                  albumId: albumId,
                   asset: asset,
                   initialAudio: initialAudio,
                   initialSourceData: initialSourceData,
@@ -125,9 +150,17 @@ class AudioInspectorDrawer extends StatelessWidget {
                   playbackController: playbackController,
                   preferencesService: preferencesService,
                   onActiveAudioChanged: onActiveAudioChanged,
+                  onActiveAudioSelected: onActiveAudioSelected,
                   onTrackUpdated: onTrackUpdated,
+                  onTrackUpdatedForAlbum: onTrackUpdatedForAlbum,
+                  onOpenWork: onOpenWork,
                   onTagsChanged: onTagsChanged,
                   onManageArtwork: onManageArtwork,
+                  onManageTexts: onManageTexts,
+                  onAudioFamilyChanged: onAudioFamilyChanged,
+                  onAudioFamilyPcmChanged: onAudioFamilyPcmChanged,
+                  onAssetDeleted: onAssetDeleted,
+                  onDeleteTrack: onDeleteTrack,
                 ),
               ),
             ],
@@ -204,6 +237,7 @@ class AudioInspectorDrawer extends StatelessWidget {
 /// audio versions, CAS storage properties, and digital provenance without drawer frame.
 class AudioInspectorContent extends StatefulWidget {
   final Track? track;
+  final String? albumId;
   final Asset? asset;
   final Audio? initialAudio;
   final SourceData? initialSourceData;
@@ -211,14 +245,24 @@ class AudioInspectorContent extends StatefulWidget {
   final PlaybackQueueController? playbackController;
   final PreferencesService? preferencesService;
   final void Function(String newPcmHash)? onActiveAudioChanged;
+  final void Function(Audio selectedAudio)? onActiveAudioSelected;
   final void Function(Track updatedTrack)? onTrackUpdated;
+  final void Function(Track updatedTrack, String? albumId)?
+  onTrackUpdatedForAlbum;
+  final ValueChanged<String>? onOpenWork;
   final VoidCallback? onTagsChanged;
   final VoidCallback? onManageArtwork;
+  final VoidCallback? onManageTexts;
+  final VoidCallback? onAudioFamilyChanged;
+  final ValueChanged<String?>? onAudioFamilyPcmChanged;
+  final ValueChanged<String>? onAssetDeleted;
+  final VoidCallback? onDeleteTrack;
   final EdgeInsetsGeometry padding;
 
   const AudioInspectorContent({
     super.key,
     this.track,
+    this.albumId,
     this.asset,
     this.initialAudio,
     this.initialSourceData,
@@ -226,9 +270,17 @@ class AudioInspectorContent extends StatefulWidget {
     this.playbackController,
     this.preferencesService,
     this.onActiveAudioChanged,
+    this.onActiveAudioSelected,
     this.onTrackUpdated,
+    this.onTrackUpdatedForAlbum,
+    this.onOpenWork,
     this.onTagsChanged,
     this.onManageArtwork,
+    this.onManageTexts,
+    this.onAudioFamilyChanged,
+    this.onAudioFamilyPcmChanged,
+    this.onAssetDeleted,
+    this.onDeleteTrack,
     this.padding = const EdgeInsets.all(LyraSpacing.lg),
   });
 
@@ -241,10 +293,14 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
   List<Audio> _audioVersions = [];
   Audio? _selectedAudio;
   SourceData? _sourceData;
+  Map<String, SourceData?> _sourceDataByAsset = const {};
+  bool _isAddingSourceData = false;
   Asset? _resolvedAsset;
   ImageAsset? _resolvedImageAsset;
   bool _isLoading = false;
   bool _isSwitchingActive = false;
+  bool _isMutatingFamily = false;
+  int _familyMutationSeq = 0;
 
   // Metadata Edit Mode State
   bool _isEditing = false;
@@ -259,6 +315,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
   late final TextEditingController _workController;
   late final TextEditingController _yearController;
   late final TextEditingController _trackNumberController;
+  late final TextEditingController _discNumberController;
   late final TextEditingController _genreController;
   late final TextEditingController _iswcController;
   late final TextEditingController _isrcController;
@@ -272,6 +329,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final work = _workController.text.trim();
     final year = _yearController.text.trim();
     final trackNum = _trackNumberController.text.trim();
+    final showDisc = _showDiscNumberField;
+    final discNum = showDisc ? _discNumberController.text.trim() : '';
     final genre = _genreController.text.trim();
     final iswc = _iswcController.text.trim();
     final isrc = _isrcController.text.trim();
@@ -282,6 +341,9 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final origWork = (track.workTitle ?? '').trim();
     final origYear = (track.recordingYear?.toString() ?? '').trim();
     final origTrackNum = (track.trackNumber?.toString() ?? '').trim();
+    final origDiscNum = showDisc
+        ? (track.discNumber?.toString() ?? '').trim()
+        : '';
     final origGenre = (track.genre ?? '').trim();
     final origIswc = (track.iswc ?? '').trim();
     final origIsrc = (track.isrc ?? '').trim();
@@ -292,6 +354,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         work != origWork ||
         year != origYear ||
         trackNum != origTrackNum ||
+        discNum != origDiscNum ||
         genre != origGenre ||
         iswc != origIswc ||
         isrc != origIsrc;
@@ -307,7 +370,35 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
   List<String> _availableArtists = [];
   List<String> _availableAlbums = [];
+  List<Album> _availableAlbumEntities = [];
   List<Work> _availableWorks = [];
+
+  String? _resolveCurrentAlbumId() {
+    final explicit = widget.albumId?.trim();
+    final editedTitle = _albumController.text.trim();
+    final originalTitle = (_track?.albumTitle ?? '').trim();
+    final albumTitleUnchanged =
+        editedTitle.toLowerCase() == originalTitle.toLowerCase();
+    if (explicit != null &&
+        explicit.isNotEmpty &&
+        !explicit.startsWith('virtual-album:') &&
+        albumTitleUnchanged) {
+      return explicit;
+    }
+    if (editedTitle.isEmpty) return null;
+    final lower = editedTitle.toLowerCase();
+    final matched = _availableAlbumEntities
+        .where(
+          (a) =>
+              a.id.isNotEmpty &&
+              !a.id.startsWith('virtual-album:') &&
+              a.title.trim().toLowerCase() == lower,
+        )
+        .firstOrNull;
+    return matched?.id;
+  }
+
+  bool get _showDiscNumberField => _resolveCurrentAlbumId() != null;
   List<String> _availableWorkTitles = [];
   List<Tag> _trackTags = const [];
   int _trackTagsCallId = 0;
@@ -347,6 +438,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     _workController = TextEditingController()..addListener(_onFormFieldChanged);
     _yearController = TextEditingController()..addListener(_onFormFieldChanged);
     _trackNumberController = TextEditingController()
+      ..addListener(_onFormFieldChanged);
+    _discNumberController = TextEditingController()
       ..addListener(_onFormFieldChanged);
     _genreController = TextEditingController()
       ..addListener(_onFormFieldChanged);
@@ -394,6 +487,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     _workController.text = track?.workTitle ?? '';
     _yearController.text = track?.recordingYear?.toString() ?? '';
     _trackNumberController.text = track?.trackNumber?.toString() ?? '';
+    _discNumberController.text = track?.discNumber?.toString() ?? '';
     _genreController.text = track?.genre ?? '';
     _iswcController.text = track?.iswc ?? '';
     _isrcController.text = track?.isrc ?? '';
@@ -413,6 +507,9 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     }
 
     final trackChanged = oldWidget.track?.id != widget.track?.id;
+    final pcmHashChanged =
+        (oldWidget.track?.pcmHash.trim() ?? '') !=
+        (widget.track?.pcmHash.trim() ?? '');
     final assetChanged = oldWidget.asset?.fileHash != widget.asset?.fileHash;
     final trackDataChanged = oldWidget.track != widget.track;
     final serviceChanged = oldWidget.musicService != widget.musicService;
@@ -434,6 +531,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         _isEditing = false;
         _isSaving = false;
         _isSwitchingActive = false;
+        _isMutatingFamily = false;
+        _familyMutationSeq++;
         _isConfirming = false;
         _saveErrorMessage = null;
         _switchAudioErrorMessage = null;
@@ -444,6 +543,17 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       // Avoid needlessly clearing _audioVersions if the inspected audio entity hasn't changed.
       if (trackChanged || assetChanged) {
         _audioVersions = [];
+      }
+      if (trackChanged || pcmHashChanged || assetChanged) {
+        _waveform = null;
+      }
+      if (trackChanged ||
+          pcmHashChanged ||
+          assetChanged ||
+          oldWidget.initialAudio?.pcmHash != widget.initialAudio?.pcmHash ||
+          serviceChanged) {
+        _sourceDataByAsset = const {};
+        _isAddingSourceData = false;
       }
       _track = widget.track;
       _selectedAudio = widget.initialAudio;
@@ -474,6 +584,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     _workController.removeListener(_onFormFieldChanged);
     _yearController.removeListener(_onFormFieldChanged);
     _trackNumberController.removeListener(_onFormFieldChanged);
+    _discNumberController.removeListener(_onFormFieldChanged);
     _genreController.removeListener(_onFormFieldChanged);
     _iswcController.removeListener(_onFormFieldChanged);
     _isrcController.removeListener(_onFormFieldChanged);
@@ -483,6 +594,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     _workController.dispose();
     _yearController.dispose();
     _trackNumberController.dispose();
+    _discNumberController.dispose();
     _genreController.dispose();
     _iswcController.dispose();
     _isrcController.dispose();
@@ -619,13 +731,31 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           track: track,
           onWorkChanged: (updatedTrack) {
             if (!mounted) return;
+            final current = _track;
+            final boundAlbumId = widget.albumId?.trim();
+            final hasBoundAlbum =
+                boundAlbumId != null &&
+                boundAlbumId.isNotEmpty &&
+                !boundAlbumId.startsWith('virtual-album:');
+            final nextInspected =
+                current != null &&
+                    current.id == updatedTrack.id &&
+                    hasBoundAlbum
+                ? updatedTrack.copyWith(
+                    trackNumber: current.trackNumber,
+                    clearTrackNumber: current.trackNumber == null,
+                    discNumber: current.discNumber,
+                    clearDiscNumber: current.discNumber == null,
+                  )
+                : updatedTrack;
             setState(() {
-              _track = updatedTrack;
+              _track = nextInspected;
               if (_isEditing && !_isDirty) {
                 _isEditing = false;
               }
             });
             widget.onTrackUpdated?.call(updatedTrack);
+            widget.onTrackUpdatedForAlbum?.call(updatedTrack, null);
           },
         ),
       ),
@@ -651,6 +781,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                 .toSet()
                 .toList()
               ..sort();
+        _availableAlbumEntities = albums;
         _availableAlbums =
             albums
                 .map((a) => a.title)
@@ -736,6 +867,16 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       }
     }
 
+    if (_showDiscNumberField) {
+      final discNum = _discNumberController.text.trim();
+      if (discNum.isNotEmpty) {
+        final parsed = int.tryParse(discNum, radix: 10);
+        if (parsed == null || parsed < 1) {
+          errors['discNumber'] = 'Disc number must be 1 or greater';
+        }
+      }
+    }
+
     setState(() {
       _validationErrors = errors;
     });
@@ -777,6 +918,12 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         oldValue: _track!.trackNumber?.toString(),
         newValue: _trackNumberController.text.trim(),
       ),
+      if (_showDiscNumberField)
+        _FieldDiff(
+          label: 'Disc No.',
+          oldValue: _track!.discNumber?.toString(),
+          newValue: _discNumberController.text.trim(),
+        ),
       _FieldDiff(
         label: 'Genre',
         oldValue: _track!.genre,
@@ -821,29 +968,33 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
     bool? confirmed;
     try {
+      final scope = LyraDesignSystemScope.of(context);
+      final shadTheme = ShadTheme.of(context);
       bool popped = false;
       confirmed = await showDialog<bool>(
         context: context,
         barrierDismissible: true,
         barrierLabel: 'Dismiss',
-        builder: (dialogCtx) => LyraDesignSystemScope(
-          factory: LyraDesignSystemScope.of(context).factory,
-          tokens: LyraDesignSystemScope.of(context).tokens,
-          themeModeNotifier: LyraDesignSystemScope.of(
-            context,
-          ).themeModeNotifier,
-          child: _MetadataDiffDialog(
-            diffs: diffs,
-            onConfirm: () {
-              if (popped) return;
-              popped = true;
-              Navigator.of(dialogCtx).pop(true);
-            },
-            onCancel: () {
-              if (popped) return;
-              popped = true;
-              Navigator.of(dialogCtx).pop(false);
-            },
+        builder: (dialogCtx) => ShadTheme(
+          data: shadTheme,
+          child: LyraDesignSystemScope(
+            factory: scope.factory,
+            tokens: scope.tokens,
+            performance: scope.performance,
+            themeModeNotifier: scope.themeModeNotifier,
+            child: _MetadataDiffDialog(
+              diffs: diffs,
+              onConfirm: () {
+                if (popped) return;
+                popped = true;
+                Navigator.of(dialogCtx).pop(true);
+              },
+              onCancel: () {
+                if (popped) return;
+                popped = true;
+                Navigator.of(dialogCtx).pop(false);
+              },
+            ),
           ),
         ),
       );
@@ -870,10 +1021,18 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
     final yearText = _yearController.text.trim();
     final trackNumberText = _trackNumberController.text.trim();
+    final targetAlbumId = _resolveCurrentAlbumId();
+    final hasAlbumForDisc = targetAlbumId != null;
+    final discNumberText = _discNumberController.text.trim();
     final parsedYear = yearText.isNotEmpty ? int.tryParse(yearText) : null;
     final parsedTrackNumber = trackNumberText.isNotEmpty
         ? int.tryParse(trackNumberText)
         : null;
+    final parsedDiscNumber = hasAlbumForDisc
+        ? (discNumberText.isNotEmpty
+              ? int.tryParse(discNumberText, radix: 10)
+              : null)
+        : liveTrack.discNumber;
 
     String? normalize(String s) => s.trim().isEmpty ? null : s.trim();
 
@@ -952,17 +1111,75 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         verified: liveTrack.verified,
         genre: normalize(_genreController.text),
         trackNumber: parsedTrackNumber,
-        discNumber: liveTrack.discNumber,
+        discNumber: parsedDiscNumber,
       );
+
+      final albumChanged =
+          (liveTrack.albumTitle?.trim() ?? '') !=
+          (updatedTrack.albumTitle?.trim() ?? '');
+      final trackNumChanged = parsedTrackNumber != liveTrack.trackNumber;
+      final discChanged =
+          hasAlbumForDisc && parsedDiscNumber != liveTrack.discNumber;
+      final clearingTrackNumberOnSameAlbum =
+          !albumChanged &&
+          hasAlbumForDisc &&
+          trackNumChanged &&
+          parsedTrackNumber == null;
+      final deferAlbumRelationSync =
+          !albumChanged &&
+          hasAlbumForDisc &&
+          !(trackNumChanged && parsedTrackNumber == null);
 
       Track savedTrack = updatedTrack;
       const minFeedbackDuration = Duration(milliseconds: 350);
       if (widget.musicService != null) {
         final results = await Future.wait([
-          widget.musicService!.updateTrack(updatedTrack, clearWork: clearWork),
+          widget.musicService!.updateTrack(
+            updatedTrack,
+            clearWork: clearWork,
+            syncAlbumRelation: !deferAlbumRelationSync,
+            targetAlbumId: clearingTrackNumberOnSameAlbum
+                ? targetAlbumId
+                : null,
+            previousTrackNumber: clearingTrackNumberOnSameAlbum
+                ? liveTrack.trackNumber
+                : null,
+            previousDiscNumber: clearingTrackNumberOnSameAlbum
+                ? liveTrack.discNumber
+                : null,
+          ),
           Future.delayed(minFeedbackDuration),
         ]);
         savedTrack = results.first as Track;
+        final sendPosition = trackNumChanged && parsedTrackNumber != null;
+        final discNeedsSync =
+            hasAlbumForDisc &&
+            (discChanged ||
+                ((trackNumChanged || albumChanged) &&
+                    parsedDiscNumber != savedTrack.discNumber));
+        if (targetAlbumId != null && (sendPosition || discNeedsSync)) {
+          await widget.musicService!.updateTrackAlbum(
+            liveTrack.id,
+            targetAlbumId,
+            position: sendPosition ? parsedTrackNumber : null,
+            discNumber: discNeedsSync ? parsedDiscNumber : null,
+            clearDiscNumber: discNeedsSync && parsedDiscNumber == null,
+          );
+        }
+        if (!albumChanged && hasAlbumForDisc) {
+          savedTrack = savedTrack.copyWith(
+            trackNumber: parsedTrackNumber,
+            clearTrackNumber: parsedTrackNumber == null,
+            discNumber: parsedDiscNumber,
+            clearDiscNumber: parsedDiscNumber == null,
+          );
+        } else if (targetAlbumId != null && (sendPosition || discNeedsSync)) {
+          savedTrack = savedTrack.copyWith(
+            trackNumber: sendPosition ? parsedTrackNumber : null,
+            discNumber: discNeedsSync ? parsedDiscNumber : null,
+            clearDiscNumber: discNeedsSync && parsedDiscNumber == null,
+          );
+        }
       } else {
         await Future.delayed(minFeedbackDuration);
       }
@@ -971,7 +1188,9 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         return;
       }
 
+      final editedAlbumId = !albumChanged ? targetAlbumId : null;
       widget.onTrackUpdated?.call(savedTrack);
+      widget.onTrackUpdatedForAlbum?.call(savedTrack, editedAlbumId);
 
       FocusScope.of(context).unfocus();
       if (_artistFocusNode.hasFocus) _artistFocusNode.unfocus();
@@ -1061,6 +1280,10 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       Future<Asset?>? explicitAssetFuture;
       Future<SourceData?>? explicitSourceFuture;
       Future<ImageAsset?>? explicitImageFuture;
+      bool explicitSourceResolved = false;
+      bool explicitSourceFailed = false;
+      bool seedSourceResolved = fetchedSource != null;
+      bool seedSourceFailed = false;
 
       if (explicitFileHash != null && explicitFileHash.isNotEmpty) {
         if (fetchedAsset == null) {
@@ -1071,7 +1294,18 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         if (fetchedSource == null) {
           explicitSourceFuture = service
               .getSourceData(explicitFileHash)
-              .catchError((_) => null);
+              .then<SourceData?>((val) {
+                explicitSourceResolved = true;
+                return val;
+              })
+              .catchError((Object e) {
+                if (e is LyraBridgeException && e.code == 404) {
+                  explicitSourceResolved = true;
+                } else {
+                  explicitSourceFailed = true;
+                }
+                return null;
+              });
         }
         if (fetchedImageAsset == null &&
             (widget.asset?.isImage == true || fetchedAsset?.isImage == true)) {
@@ -1122,19 +1356,28 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         }
       }
 
-      // Resolve physical file hash from selected Audio assets or parent Audio
+      // Resolve physical file hash deterministically (WAV-first) from selected or parent Audio
       String? fileHash = explicitFileHash;
+      final preferredSelectedAsset = resolvedAudio != null
+          ? selectPreferredAsset(
+              resolvedAudio.assets,
+              preferredFileHash: explicitFileHash,
+            )
+          : null;
       if (fileHash == null || fileHash.isEmpty) {
-        if (resolvedAudio != null && resolvedAudio.assets.isNotEmpty) {
-          fileHash = resolvedAudio.assets.first.fileHash;
+        if (preferredSelectedAsset != null) {
+          fileHash = preferredSelectedAsset.fileHash;
         } else if (resolvedAudio?.parentHash.isNotEmpty == true) {
           try {
             final parentAudio = await service.getAudioDetails(
               resolvedAudio!.parentHash,
             );
-            if (parentAudio != null && parentAudio.assets.isNotEmpty) {
-              fetchedAsset ??= parentAudio.assets.first;
-              fileHash = parentAudio.assets.first.fileHash;
+            final preferredParentAsset = parentAudio != null
+                ? selectPreferredAsset(parentAudio.assets)
+                : null;
+            if (preferredParentAsset != null) {
+              fetchedAsset ??= preferredParentAsset;
+              fileHash = preferredParentAsset.fileHash;
             }
           } catch (_) {}
         }
@@ -1150,6 +1393,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           if (explicitSourceFuture != null) {
             final s = await explicitSourceFuture;
             if (s != null) fetchedSource = s;
+            if (explicitSourceResolved) seedSourceResolved = true;
+            if (explicitSourceFailed) seedSourceFailed = true;
           }
           if (explicitImageFuture != null) {
             final img = await explicitImageFuture;
@@ -1179,9 +1424,16 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
               service
                   .getSourceData(fileHash)
                   .then((val) {
-                    if (val != null) fetchedSource = val;
+                    fetchedSource = val;
+                    seedSourceResolved = true;
                   })
-                  .catchError((_) {}),
+                  .catchError((Object e) {
+                    if (e is LyraBridgeException && e.code == 404) {
+                      seedSourceResolved = true;
+                    } else {
+                      seedSourceFailed = true;
+                    }
+                  }),
             );
           }
           if (needImage) {
@@ -1211,11 +1463,19 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         );
       }
 
-      // Fallback asset from audio.assets if service didn't return one
-      if (fetchedAsset == null &&
-          resolvedAudio != null &&
-          resolvedAudio.assets.isNotEmpty) {
-        fetchedAsset = resolvedAudio.assets.first;
+      // Fallback preferred asset from audio.assets if service didn't return one
+      fetchedAsset ??= preferredSelectedAsset;
+
+      final sourceMap = await _fetchSourceDataForAssets(
+        service,
+        resolvedAudio?.assets ?? const [],
+        seedHash: fileHash,
+        seedSource: fetchedSource,
+        seedResolved: seedSourceResolved,
+        skipSeed: seedSourceFailed,
+      );
+      if (fetchedSource == null && fileHash != null) {
+        fetchedSource = sourceMap[fileHash];
       }
 
       if (!mounted || callId != _fetchDetailsCallId) return;
@@ -1228,6 +1488,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         _resolvedAsset = fetchedAsset;
         _resolvedImageAsset = fetchedImageAsset;
         _sourceData = fetchedSource;
+        _sourceDataByAsset = sourceMap;
+        _isAddingSourceData = false;
         _isLoading = false;
       });
       _loadWaveform();
@@ -1248,6 +1510,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
     setState(() {
       _selectedAudio = version;
+      _waveform = null;
       _switchAudioErrorMessage = null;
       _isLoading = true;
     });
@@ -1255,7 +1518,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
     final service = widget.musicService;
     String? fileHash;
-    Asset? asset = version.assets.isNotEmpty ? version.assets.first : null;
+    Asset? asset = selectPreferredAsset(version.assets);
     SourceData? sourceData;
 
     if (asset != null) {
@@ -1263,13 +1526,18 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     } else if (version.parentHash.isNotEmpty && service != null) {
       try {
         final parentAudio = await service.getAudioDetails(version.parentHash);
-        if (parentAudio != null && parentAudio.assets.isNotEmpty) {
-          asset = parentAudio.assets.first;
+        final preferredParent = parentAudio != null
+            ? selectPreferredAsset(parentAudio.assets)
+            : null;
+        if (preferredParent != null) {
+          asset = preferredParent;
           fileHash = asset.fileHash;
         }
       } catch (_) {}
     }
 
+    bool seedSourceResolved = false;
+    bool seedSourceFailed = false;
     if (service != null && fileHash != null && fileHash.isNotEmpty) {
       try {
         final results = await Future.wait([
@@ -1277,11 +1545,38 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             Future.value(asset)
           else
             service.getAsset(fileHash).catchError((_) => null),
-          service.getSourceData(fileHash).catchError((_) => null),
+          service
+              .getSourceData(fileHash)
+              .then<SourceData?>((val) {
+                seedSourceResolved = true;
+                return val;
+              })
+              .catchError((Object e) {
+                if (e is LyraBridgeException && e.code == 404) {
+                  seedSourceResolved = true;
+                } else {
+                  seedSourceFailed = true;
+                }
+                return null;
+              }),
         ]);
         if (results[0] != null) asset = results[0] as Asset;
         sourceData = results[1] as SourceData?;
       } catch (_) {}
+    }
+
+    final sourceMap = service != null
+        ? await _fetchSourceDataForAssets(
+            service,
+            version.assets,
+            seedHash: fileHash,
+            seedSource: sourceData,
+            seedResolved: seedSourceResolved,
+            skipSeed: seedSourceFailed,
+          )
+        : const <String, SourceData?>{};
+    if (sourceData == null && fileHash != null) {
+      sourceData = sourceMap[fileHash];
     }
 
     if (!mounted ||
@@ -1293,15 +1588,756 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     setState(() {
       _resolvedAsset = asset;
       _sourceData = sourceData;
+      _sourceDataByAsset = sourceMap;
+      _isAddingSourceData = false;
       _isLoading = false;
     });
   }
 
+  Asset? _resolveInspectedAsset() {
+    return _resolvedAsset ??
+        widget.asset ??
+        selectPreferredAsset(_selectedAudio?.assets ?? const <Asset>[]);
+  }
+
+  Future<Map<String, SourceData?>> _fetchSourceDataForAssets(
+    MusicService service,
+    List<Asset> assets, {
+    String? seedHash,
+    SourceData? seedSource,
+    bool seedResolved = false,
+    bool skipSeed = false,
+  }) async {
+    final map = <String, SourceData?>{};
+    if (seedHash != null &&
+        seedHash.isNotEmpty &&
+        (seedResolved || seedSource != null)) {
+      map[seedHash] = seedSource;
+    }
+    final pending = assets
+        .map((a) => a.fileHash)
+        .where(
+          (h) =>
+              h.isNotEmpty &&
+              !map.containsKey(h) &&
+              !(skipSeed && h == seedHash),
+        )
+        .toSet()
+        .toList();
+    if (pending.isNotEmpty) {
+      await Future.wait(
+        pending.map(
+          (hash) => service
+              .getSourceData(hash)
+              .then((val) {
+                map[hash] = val;
+              })
+              .catchError((Object e) {
+                if (e is LyraBridgeException && e.code == 404) {
+                  map[hash] = null;
+                }
+              }),
+        ),
+      );
+    }
+    return map;
+  }
+
+  Future<void> _selectAsset(Asset asset) async {
+    if (_resolvedAsset?.fileHash == asset.fileHash) return;
+    final hash = asset.fileHash;
+    final isCached = _sourceDataByAsset.containsKey(hash);
+    final cachedSource = _sourceDataByAsset[hash];
+    setState(() {
+      _resolvedAsset = asset;
+      _sourceData = cachedSource;
+      _isAddingSourceData = false;
+    });
+    final service = widget.musicService;
+    if (service != null && !isCached && hash.isNotEmpty) {
+      try {
+        final fetched = await service.getSourceData(hash);
+        if (!mounted || _resolvedAsset?.fileHash != hash) return;
+        setState(() {
+          _sourceData = fetched;
+          _sourceDataByAsset = {..._sourceDataByAsset, hash: fetched};
+        });
+      } on LyraBridgeException catch (e) {
+        if (e.code == 404 && mounted && _resolvedAsset?.fileHash == hash) {
+          setState(() {
+            _sourceData = null;
+            _sourceDataByAsset = {..._sourceDataByAsset, hash: null};
+          });
+        }
+      } catch (_) {
+        // Leave transient failures uncached so re-selecting can retry.
+      }
+    }
+  }
+
+  Future<void> _handleCreateSourceData({
+    required String fileHash,
+    required String sourceType,
+    required String originalPath,
+    required String note,
+  }) async {
+    final service = widget.musicService;
+    if (service == null || fileHash.isEmpty) return;
+
+    if (kLyraSingleLineControlCharPattern.hasMatch(sourceType)) {
+      throw Exception(
+        'Source type cannot contain control characters or line breaks.',
+      );
+    }
+    if (kLyraSingleLineControlCharPattern.hasMatch(originalPath)) {
+      throw Exception(
+        'Original path cannot contain control characters or line breaks.',
+      );
+    }
+
+    final trimmedType = sourceType.trim();
+    final trimmedPath = originalPath.trim();
+    final trimmedNote = note.trim();
+
+    final activeAsset = _resolveInspectedAsset();
+    final baseline = _sourceDataByAsset.containsKey(fileHash)
+        ? _sourceDataByAsset[fileHash]
+        : (activeAsset?.fileHash == fileHash ? _sourceData : null);
+    final isAmending = baseline != null;
+
+    final diffs = <_FieldDiff>[
+      _FieldDiff(
+        label: 'Source Type',
+        oldValue: baseline?.sourceType ?? '',
+        newValue: trimmedType,
+      ),
+      _FieldDiff(
+        label: 'Original Path',
+        oldValue: baseline?.originalPath ?? '',
+        newValue: trimmedPath,
+      ),
+      _FieldDiff(
+        label: 'Source Note',
+        oldValue: baseline?.note ?? '',
+        newValue: trimmedNote,
+      ),
+    ].where((d) => d.isChanged).toList();
+
+    if (diffs.isEmpty) {
+      throw Exception(
+        isAmending
+            ? 'No changes to save.'
+            : 'No changes to save. Enter a source type, path, or note.',
+      );
+    }
+
+    final fetchCallId = _fetchDetailsCallId;
+    final inspectedPcm = _selectedAudio?.pcmHash ?? _currentActivePcmHash;
+    final scope = LyraDesignSystemScope.of(context);
+    final shadTheme = ShadTheme.of(context);
+
+    bool popped = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Dismiss',
+      builder: (dialogCtx) => ShadTheme(
+        data: shadTheme,
+        child: LyraDesignSystemScope(
+          factory: scope.factory,
+          tokens: scope.tokens,
+          performance: scope.performance,
+          themeModeNotifier: scope.themeModeNotifier,
+          child: _MetadataDiffDialog(
+            diffs: diffs,
+            title: isAmending
+                ? 'Confirm Provenance Amendment'
+                : 'Confirm Source Record',
+            description: isAmending
+                ? 'Review the ${diffs.length} changed provenance ${diffs.length == 1 ? 'field' : 'fields'} before appending a new revision.'
+                : 'Provenance records are stored as append-only immutable revisions. Review the ${diffs.length} ${diffs.length == 1 ? 'field' : 'fields'} below before saving.',
+            confirmLabel: isAmending ? 'Append Revision' : 'Save Record',
+            warningBanner: isAmending
+                ? 'Saving appends a new immutable provenance revision that shadows the currently displayed record in source_data.get_by_asset. Earlier revisions remain retained in the database.'
+                : null,
+            onConfirm: () {
+              if (popped) return;
+              popped = true;
+              Navigator.of(dialogCtx).pop(true);
+            },
+            onCancel: () {
+              if (popped) return;
+              popped = true;
+              Navigator.of(dialogCtx).pop(false);
+            },
+          ),
+        ),
+      ),
+    );
+
+    if (confirmed != true ||
+        !mounted ||
+        fetchCallId != _fetchDetailsCallId ||
+        (_selectedAudio?.pcmHash ?? _currentActivePcmHash) != inspectedPcm) {
+      return;
+    }
+
+    final SourceData created;
+    try {
+      created = await service.createSourceData(
+        SourceData(
+          id: '',
+          fileHash: fileHash,
+          sourceType: trimmedType,
+          originalPath: trimmedPath,
+          createdAt: DateTime.now().toUtc(),
+          note: trimmedNote,
+        ),
+      );
+    } catch (e) {
+      throw Exception(formatBridgeError(e));
+    }
+
+    if (!mounted ||
+        fetchCallId != _fetchDetailsCallId ||
+        (_selectedAudio?.pcmHash ?? _currentActivePcmHash) != inspectedPcm) {
+      return;
+    }
+
+    setState(() {
+      final updated = Map<String, SourceData?>.from(_sourceDataByAsset)
+        ..remove(fileHash);
+      updated[fileHash] = created;
+      _sourceDataByAsset = updated;
+      if (_resolveInspectedAsset()?.fileHash == fileHash) {
+        _sourceData = created;
+      }
+      _isAddingSourceData = false;
+    });
+  }
+
+  String get _familyRootPcmHash {
+    for (final v in _audioVersions) {
+      if (v.parentHash.isEmpty || v.parentHash == v.pcmHash) {
+        return v.pcmHash;
+      }
+    }
+    return _selectedAudio?.pcmHash ?? _currentActivePcmHash;
+  }
+
+  String _formatShortPcmHash(String hash) {
+    final trimmed = hash.trim();
+    if (trimmed.length <= 16) return trimmed;
+    return '${trimmed.substring(0, 8)}…${trimmed.substring(trimmed.length - 6)}';
+  }
+
+  Future<void> _openCompareVersionsDialog() async {
+    final service = widget.musicService;
+    if (service == null || _audioVersions.length <= 1) return;
+    final scope = LyraDesignSystemScope.of(context);
+    final shadTheme = ShadTheme.of(context);
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (_) => ShadTheme(
+        data: shadTheme,
+        child: LyraDesignSystemScope(
+          factory: scope.factory,
+          tokens: scope.tokens,
+          performance: scope.performance,
+          themeModeNotifier: scope.themeModeNotifier,
+          child: AudioVersionCompareDialog(
+            musicService: service,
+            trackId: _track?.id,
+            versions: List<Audio>.unmodifiable(_audioVersions),
+            activePcmHash: _currentActivePcmHash,
+            onSelectActive: _track == null
+                ? null
+                : (audio) async {
+                    if (!mounted) return;
+                    final previousAudio = _selectedAudio;
+                    setState(() => _selectedAudio = audio);
+                    try {
+                      await _switchActiveToAudio(audio, rethrowOnError: true);
+                    } catch (_) {
+                      if (mounted) {
+                        setState(() => _selectedAudio = previousAudio);
+                      }
+                      rethrow;
+                    }
+                  },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openLinkVersionDialog() async {
+    final service = widget.musicService;
+    final rootHash = _familyRootPcmHash.trim();
+    if (service == null || rootHash.isEmpty) return;
+    final scope = LyraDesignSystemScope.of(context);
+    final shadTheme = ShadTheme.of(context);
+    final familyHashes = _audioVersions
+        .map((v) => v.pcmHash.trim())
+        .where((h) => h.isNotEmpty)
+        .toSet();
+    familyHashes.add(rootHash);
+    bool changed = false;
+    final result = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (_) => ShadTheme(
+        data: shadTheme,
+        child: LyraDesignSystemScope(
+          factory: scope.factory,
+          tokens: scope.tokens,
+          performance: scope.performance,
+          themeModeNotifier: scope.themeModeNotifier,
+          child: AudioFamilyLinkDialog(
+            musicService: service,
+            familyRootPcmHash: rootHash,
+            familyPcmHashes: familyHashes,
+            onChanged: () => changed = true,
+          ),
+        ),
+      ),
+    );
+    if (!mounted || (result != true && !changed)) return;
+    _notifyAudioFamilyChanged();
+    await _fetchDetails();
+  }
+
+  Future<void> _handlePromoteToMaster(Audio version) async {
+    final service = widget.musicService;
+    if (service == null || _isMutatingFamily) return;
+    final trackId = _track?.id;
+    final seq = ++_familyMutationSeq;
+    final scope = LyraDesignSystemScope.of(context);
+    final shadTheme = ShadTheme.of(context);
+    final tokens = scope.tokens;
+    final label = _formatVersionLabel(version);
+    final oldRootShort = _formatShortPcmHash(_familyRootPcmHash);
+    final newRootShort = _formatShortPcmHash(version.pcmHash);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => ShadTheme(
+        data: shadTheme,
+        child: LyraDesignSystemScope(
+          factory: scope.factory,
+          tokens: scope.tokens,
+          performance: scope.performance,
+          themeModeNotifier: scope.themeModeNotifier,
+          child: LyraDialog(
+            key: const Key('promote_master_confirm_dialog'),
+            constraints: const BoxConstraints(maxWidth: 460.0),
+            title: Text(
+              'Promote to Master?',
+              style: LyraTypography.h4(tokens),
+            ),
+            description: Text(
+              'Make $label the root master and re-parent the remaining versions in this audio family.',
+              style: LyraTypography.muted(tokens),
+            ),
+            actions: [
+              _wrapDialogActions(ctx, [
+                LyraButton.outline(
+                  size: LyraButtonSize.sm,
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                LyraButton.primary(
+                  key: const Key('promote_master_confirm_button'),
+                  size: LyraButtonSize.sm,
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('Promote to Master'),
+                ),
+              ], dialogMaxWidth: 460.0),
+            ],
+            child: Container(
+              padding: const EdgeInsets.all(LyraSpacing.sm),
+              decoration: BoxDecoration(
+                color: tokens.secondary,
+                borderRadius: LyraRadius.smRadius,
+                border: Border.all(color: tokens.border),
+              ),
+              child: Text(
+                '$oldRootShort → $newRootShort',
+                key: const Key('promote_master_root_diff'),
+                style: LyraTypography.mono(
+                  tokens,
+                  fontSize: 12.0,
+                ).copyWith(color: tokens.text),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (confirmed != true ||
+        !mounted ||
+        seq != _familyMutationSeq ||
+        _track?.id != trackId) {
+      return;
+    }
+    setState(() {
+      _isMutatingFamily = true;
+      _switchAudioErrorMessage = null;
+    });
+    try {
+      await service.setFamilyRoot(version.pcmHash);
+      if (!mounted) return;
+      _notifyAudioFamilyChanged();
+      if (seq != _familyMutationSeq || _track?.id != trackId) return;
+      LyraToaster.maybeOf(context)?.show(
+        LyraToast(
+          title: 'Master version updated',
+          message: 'Promoted selected stream to family root.',
+        ),
+      );
+      await _fetchDetails();
+    } catch (e) {
+      if (!mounted || seq != _familyMutationSeq || _track?.id != trackId) {
+        return;
+      }
+      setState(() {
+        _switchAudioErrorMessage =
+            'Failed to promote version: ${formatBridgeError(e)}';
+      });
+    } finally {
+      if (mounted && seq == _familyMutationSeq && _track?.id == trackId) {
+        setState(() => _isMutatingFamily = false);
+      }
+    }
+  }
+
+  Future<void> _handleDetachFromFamily(Audio version) async {
+    final service = widget.musicService;
+    if (service == null || _isMutatingFamily) return;
+    final trackId = _track?.id;
+    final seq = ++_familyMutationSeq;
+    final scope = LyraDesignSystemScope.of(context);
+    final shadTheme = ShadTheme.of(context);
+    final tokens = scope.tokens;
+    final label = _formatVersionLabel(version);
+    final pcmHash = version.pcmHash.trim();
+    final isActiveVersion =
+        pcmHash.isNotEmpty && pcmHash == _currentActivePcmHash.trim();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => ShadTheme(
+        data: shadTheme,
+        child: LyraDesignSystemScope(
+          factory: scope.factory,
+          tokens: scope.tokens,
+          performance: scope.performance,
+          themeModeNotifier: scope.themeModeNotifier,
+          child: LyraDialog(
+            key: const Key('detach_version_confirm_dialog'),
+            constraints: const BoxConstraints(maxWidth: 460.0),
+            title: Text(
+              'Detach from Family?',
+              style: LyraTypography.h4(tokens),
+            ),
+            description: Text(
+              'Detach $label into a standalone root audio stream.',
+              style: LyraTypography.muted(tokens),
+            ),
+            actions: [
+              _wrapDialogActions(ctx, [
+                LyraButton.outline(
+                  size: LyraButtonSize.sm,
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                LyraButton.primary(
+                  key: const Key('detach_version_confirm_button'),
+                  size: LyraButtonSize.sm,
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('Detach'),
+                ),
+              ], dialogMaxWidth: 460.0),
+            ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: LyraSpacing.sm,
+                    vertical: LyraSpacing.xs,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.secondary,
+                    borderRadius: LyraRadius.smRadius,
+                    border: Border.all(color: tokens.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _formatShortPcmHash(pcmHash),
+                          key: const Key('detach_version_pcm_hash_text'),
+                          style: LyraTypography.mono(
+                            tokens,
+                            fontSize: 12.0,
+                          ).copyWith(color: tokens.text),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: LyraSpacing.xs),
+                      LyraCopyButton.icon(
+                        text: pcmHash,
+                        tooltip: 'Copy full PCM hash',
+                      ),
+                    ],
+                  ),
+                ),
+                if (isActiveVersion) ...[
+                  const SizedBox(height: LyraSpacing.sm),
+                  Container(
+                    key: const Key('detach_active_version_warning'),
+                    padding: const EdgeInsets.all(LyraSpacing.sm),
+                    decoration: BoxDecoration(
+                      color: tokens.warning.withValues(alpha: 0.12),
+                      borderRadius: LyraRadius.smRadius,
+                      border: Border.all(
+                        color: tokens.warning.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Text(
+                      'This stream is currently this track\'s active version. '
+                      'It will stay pointed at the detached stream, so the former '
+                      'master and sibling versions will no longer appear under this '
+                      'track. While a track still points at the detached stream, it '
+                      'cannot be re-linked directly under the former master without '
+                      'first switching the track back or removing the reference.',
+                      style: LyraTypography.small(
+                        tokens,
+                      ).copyWith(color: tokens.warning),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (confirmed != true ||
+        !mounted ||
+        seq != _familyMutationSeq ||
+        _track?.id != trackId) {
+      return;
+    }
+    setState(() {
+      _isMutatingFamily = true;
+      _switchAudioErrorMessage = null;
+    });
+    try {
+      await service.updateAudioParent(version.pcmHash, '');
+      if (!mounted) return;
+      _notifyAudioFamilyChanged();
+      if (seq != _familyMutationSeq || _track?.id != trackId) return;
+      LyraToaster.maybeOf(context)?.show(
+        LyraToast(
+          title: 'Version detached',
+          message: 'Stream is now a standalone root audio.',
+        ),
+      );
+      await _fetchDetails();
+    } catch (e) {
+      if (!mounted || seq != _familyMutationSeq || _track?.id != trackId) {
+        return;
+      }
+      setState(() {
+        _switchAudioErrorMessage =
+            'Failed to detach version: ${formatBridgeError(e)}';
+      });
+    } finally {
+      if (mounted && seq == _familyMutationSeq && _track?.id == trackId) {
+        setState(() => _isMutatingFamily = false);
+      }
+    }
+  }
+
+  Future<void> _handleDeleteAudioVersion(Audio version) async {
+    final service = widget.musicService;
+    if (service == null || _isMutatingFamily) return;
+    final trackId = _track?.id;
+    final seq = ++_familyMutationSeq;
+    final scope = LyraDesignSystemScope.of(context);
+    final shadTheme = ShadTheme.of(context);
+    final label = _formatVersionLabel(version);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => ShadTheme(
+        data: shadTheme,
+        child: LyraDesignSystemScope(
+          factory: scope.factory,
+          tokens: scope.tokens,
+          performance: scope.performance,
+          themeModeNotifier: scope.themeModeNotifier,
+          child: EntityDeleteConfirmDialog(
+            kind: EntityDeleteKind.audio,
+            entityName: label,
+          ),
+        ),
+      ),
+    );
+    if (confirmed != true ||
+        !mounted ||
+        seq != _familyMutationSeq ||
+        _track?.id != trackId) {
+      return;
+    }
+    setState(() {
+      _isMutatingFamily = true;
+      _switchAudioErrorMessage = null;
+    });
+    try {
+      await service.deleteAudio(version.pcmHash);
+      if (!mounted) return;
+      _notifyAudioFamilyChanged();
+      if (seq != _familyMutationSeq || _track?.id != trackId) return;
+      if (_selectedAudio?.pcmHash == version.pcmHash) {
+        _selectedAudio = null;
+      }
+      LyraToaster.maybeOf(context)?.show(
+        LyraToast(
+          title: 'Audio version deleted',
+          message: 'Removed stream metadata for $label.',
+        ),
+      );
+      await _fetchDetails();
+    } catch (e) {
+      if (!mounted || seq != _familyMutationSeq || _track?.id != trackId) {
+        return;
+      }
+      setState(() {
+        _switchAudioErrorMessage =
+            'Failed to delete audio version: ${formatBridgeError(e)}';
+      });
+    } finally {
+      if (mounted && seq == _familyMutationSeq && _track?.id == trackId) {
+        setState(() => _isMutatingFamily = false);
+      }
+    }
+  }
+
+  Future<void> _handleDeleteAsset(Asset asset) async {
+    final service = widget.musicService;
+    if (service == null || _isMutatingFamily) return;
+    final trackId = _track?.id;
+    final seq = ++_familyMutationSeq;
+    final scope = LyraDesignSystemScope.of(context);
+    final shadTheme = ShadTheme.of(context);
+    final shortHash = asset.fileHash.length > 12
+        ? asset.fileHash.substring(0, 12)
+        : asset.fileHash;
+    final label = asset.mimeType.isNotEmpty
+        ? '${asset.mimeType} ($shortHash)'
+        : shortHash;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => ShadTheme(
+        data: shadTheme,
+        child: LyraDesignSystemScope(
+          factory: scope.factory,
+          tokens: scope.tokens,
+          performance: scope.performance,
+          themeModeNotifier: scope.themeModeNotifier,
+          child: EntityDeleteConfirmDialog(
+            kind: EntityDeleteKind.asset,
+            entityName: label,
+          ),
+        ),
+      ),
+    );
+    if (confirmed != true ||
+        !mounted ||
+        seq != _familyMutationSeq ||
+        _track?.id != trackId) {
+      return;
+    }
+    setState(() {
+      _isMutatingFamily = true;
+      _switchAudioErrorMessage = null;
+    });
+    try {
+      await service.deleteAsset(asset.fileHash);
+      if (!mounted) return;
+      widget.onAssetDeleted?.call(asset.fileHash);
+      _notifyAudioFamilyChanged();
+      if (seq != _familyMutationSeq || _track?.id != trackId) return;
+      if (_resolvedAsset?.fileHash == asset.fileHash) {
+        _resolvedAsset = null;
+      }
+      LyraToaster.maybeOf(context)?.show(
+        LyraToast(
+          title: 'Asset record deleted',
+          message: 'Removed container $label from audio stream.',
+        ),
+      );
+      await _fetchDetails();
+    } catch (e) {
+      if (!mounted || seq != _familyMutationSeq || _track?.id != trackId) {
+        return;
+      }
+      LyraToaster.maybeOf(context)?.show(
+        LyraToast(
+          title: 'Could not delete asset',
+          message: formatBridgeError(e),
+          variant: LyraToastVariant.destructive,
+        ),
+      );
+    } finally {
+      if (mounted && seq == _familyMutationSeq && _track?.id == trackId) {
+        setState(() => _isMutatingFamily = false);
+      }
+    }
+  }
+
+  void _notifyAudioFamilyChanged() {
+    widget.onAudioFamilyChanged?.call();
+    final pcm = (_selectedAudio?.pcmHash ?? _track?.pcmHash)?.trim();
+    widget.onAudioFamilyPcmChanged?.call(
+      pcm != null && pcm.isNotEmpty ? pcm : null,
+    );
+  }
+
   Future<void> _handleSetActiveAudio() async {
-    if (_isSwitchingActive) return;
-    if (_track == null || _selectedAudio == null) return;
+    if (_selectedAudio == null) return;
+    await _switchActiveToAudio(_selectedAudio!);
+  }
+
+  Future<void> _switchActiveToAudio(
+    Audio chosenAudio, {
+    bool rethrowOnError = false,
+  }) async {
+    if (_isSwitchingActive) {
+      if (rethrowOnError) {
+        throw StateError('An audio version switch is already in progress.');
+      }
+      return;
+    }
+    if (_track == null) return;
+    if (chosenAudio.assets.isEmpty) {
+      const msg = 'No physical audio file available';
+      if (rethrowOnError) {
+        throw StateError(msg);
+      }
+      setState(() {
+        _switchAudioErrorMessage = msg;
+      });
+      return;
+    }
     final trackId = _track!.id;
-    final newPcmHash = _selectedAudio!.pcmHash;
+    final newPcmHash = chosenAudio.pcmHash;
 
     setState(() {
       _isSwitchingActive = true;
@@ -1312,34 +2348,51 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       await widget.musicService?.switchTrackAudio(trackId, newPcmHash);
       if (!mounted || _track?.id != trackId) return;
       widget.onActiveAudioChanged?.call(newPcmHash);
+      widget.onActiveAudioSelected?.call(chosenAudio);
 
+      final pcmChanged = _track!.pcmHash.trim() != newPcmHash.trim();
+      final selectionChanged =
+          _selectedAudio?.pcmHash.trim() != newPcmHash.trim();
+      final hasBitDepth = chosenAudio.bitDepth > 0;
+      final hasSampleRate = chosenAudio.sampleRate > 0;
+      final hasDuration = chosenAudio.durationMs > 0;
+      final derivedFormat = deriveAudioShortFormat(chosenAudio);
       setState(() {
         _track = _track!.copyWith(
           pcmHash: newPcmHash,
-          bitDepth: _selectedAudio!.bitDepth,
-          sampleRate: _selectedAudio!.sampleRate,
+          bitDepth: hasBitDepth ? chosenAudio.bitDepth : null,
+          clearBitDepth: pcmChanged && !hasBitDepth,
+          sampleRate: hasSampleRate ? chosenAudio.sampleRate : null,
+          clearSampleRate: pcmChanged && !hasSampleRate,
+          durationMs: hasDuration ? chosenAudio.durationMs.round() : null,
+          clearDurationMs: pcmChanged && !hasDuration,
+          format: derivedFormat,
+          clearFormat: pcmChanged && derivedFormat == null,
         );
+        if (pcmChanged || selectionChanged) {
+          _selectedAudio = chosenAudio;
+          _waveform = null;
+        }
       });
+      if (pcmChanged || selectionChanged) {
+        _loadWaveform();
+      }
     } catch (e) {
       if (mounted && _track?.id == trackId) {
-        final errorText = 'Failed to switch active audio: $e';
+        final detail = formatBridgeError(e);
+        final errorText = 'Failed to switch active audio: $detail';
         setState(() {
           _switchAudioErrorMessage = errorText;
         });
         LyraToaster.maybeOf(context)?.show(
           LyraToast(
             title: 'Failed to switch active audio',
-            message: e.toString(),
+            message: detail,
             variant: LyraToastVariant.destructive,
           ),
         );
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text(errorText),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
       }
+      if (rethrowOnError) rethrow;
     } finally {
       if (mounted && _track?.id == trackId) {
         setState(() {
@@ -1350,7 +2403,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
   }
 
   String _formatSourceType(String sourceType) {
-    switch (sourceType.toLowerCase().replaceAll('-', '_')) {
+    final normalized = sourceType.trim();
+    switch (normalized.toLowerCase().replaceAll('-', '_')) {
       case 'cd_rip':
         return 'CD-Rip';
       case 'studio_master':
@@ -1359,14 +2413,16 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         return 'Vinyl Rip';
       case 'digital_download':
         return 'Digital Download';
+      case 'web_dl':
+        return 'Web DL';
       case 'tape_transfer':
       case 'tape':
         return 'Master Tape';
       case 'streaming':
         return 'Stream Capture';
       default:
-        if (sourceType.isEmpty) return '—';
-        return sourceType
+        if (normalized.isEmpty) return '—';
+        return normalized
             .replaceAll('_', ' ')
             .split(' ')
             .map(
@@ -1407,35 +2463,13 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
   }
 
   String _formatAudioContainer(Audio v) {
-    final asset = v.assets.isNotEmpty ? v.assets.first : null;
-    final mime = asset?.mimeType.toLowerCase() ?? '';
-    if (mime.contains('flac')) return 'FLAC (Lossless)';
-    if (mime.contains('wav')) return 'WAV (Lossless)';
-    if (mime.contains('alac')) return 'ALAC (Lossless)';
-    if (mime.contains('aiff')) return 'AIFF (Lossless)';
-    if (mime.contains('mpeg') || mime.contains('mp3')) return 'MP3 (Lossy)';
-    if (mime.contains('aac') || mime.contains('m4a') || mime.contains('mp4')) {
-      return 'M4A (Lossy)';
-    }
-    if (mime.contains('ogg')) return 'OGG (Lossy)';
-
-    final trackFormat = _track?.format?.toLowerCase() ?? '';
-    if (trackFormat.contains('flac')) return 'FLAC (Lossless)';
-    if (trackFormat.contains('wav')) return 'WAV (Lossless)';
-    if (trackFormat.contains('alac')) return 'ALAC (Lossless)';
-    if (trackFormat.contains('aiff')) return 'AIFF (Lossless)';
-    if (trackFormat.contains('mp3') || trackFormat.contains('mpeg')) {
-      return 'MP3 (Lossy)';
-    }
-    if (trackFormat.contains('aac') ||
-        trackFormat.contains('m4a') ||
-        trackFormat.contains('mp4')) {
-      return 'M4A (Lossy)';
-    }
-    if (trackFormat.contains('ogg')) return 'OGG (Lossy)';
-
-    if (v.bitDepth >= 16) return 'FLAC (Lossless)';
-    return v.bitDepth > 0 ? 'Lossless' : 'Lossy';
+    return describeAudioContainer(
+      v,
+      preferredFileHash: _selectedAudio?.pcmHash == v.pcmHash
+          ? _resolvedAsset?.fileHash
+          : null,
+      fallbackTrackFormat: _track?.format,
+    );
   }
 
   String _formatVersionLabel(Audio v) {
@@ -1498,6 +2532,29 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
             // Section 2: File Storage (CAS Asset Reference - Tier 4)
             _buildCasAssetSection(tokens),
+            if (_switchAudioErrorMessage != null) ...[
+              const SizedBox(height: LyraSpacing.xs),
+              Container(
+                key: const Key('inspector_family_error_banner'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: LyraSpacing.sm,
+                  vertical: LyraSpacing.xs + 2.0,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.destructive.withValues(alpha: 0.1),
+                  borderRadius: LyraRadius.smRadius,
+                  border: Border.all(
+                    color: tokens.destructive.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Text(
+                  _switchAudioErrorMessage!,
+                  style: LyraTypography.small(
+                    tokens,
+                  ).copyWith(color: tokens.destructive, fontSize: 11.0),
+                ),
+              ),
+            ],
             _buildSectionDivider(tokens),
 
             // Section 3: Source Information (SourceData - Tier 4)
@@ -1509,7 +2566,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       );
     }
 
-    final showAudioVersions = _audioVersions.isNotEmpty;
+    final showAudioVersions = _audioVersions.isNotEmpty || _switchAudioErrorMessage != null;
     final hasAudioEntity =
         (_track != null && _track!.pcmHash.isNotEmpty) ||
         _currentActivePcmHash.isNotEmpty;
@@ -1634,6 +2691,29 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           // Section 3: Source Information (SourceData - Tier 4)
           _buildProvenanceSection(tokens),
 
+          if (_track != null && widget.onDeleteTrack != null) ...[
+            _buildSectionDivider(tokens),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: LyraButton.outline(
+                key: const Key('inspector_delete_track_button'),
+                size: LyraButtonSize.sm,
+                onPressed: widget.onDeleteTrack,
+                leading: Icon(
+                  LucideIcons.trash2,
+                  size: 13.5,
+                  color: tokens.destructive,
+                ),
+                child: Text(
+                  'Delete Track',
+                  style: LyraTypography.small(
+                    tokens,
+                  ).copyWith(color: tokens.destructive),
+                ),
+              ),
+            ),
+          ],
+
           const SizedBox(height: LyraSpacing.lg),
         ],
       ),
@@ -1662,6 +2742,15 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                 tokens: tokens,
               ),
             ),
+            if (widget.onManageTexts != null) ...[
+              LyraButton.outline(
+                key: const Key('inspector_manage_texts_button'),
+                size: LyraButtonSize.sm,
+                onPressed: widget.onManageTexts,
+                child: const Text('Texts'),
+              ),
+              const SizedBox(width: LyraSpacing.xs),
+            ],
             LyraButton.outline(
               key: const Key('inspector_manage_tags_button'),
               size: LyraButtonSize.sm,
@@ -1874,6 +2963,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                 children: [
                   Text(
                     'YEAR',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: LyraTypography.small(tokens).copyWith(
                       fontWeight: FontWeight.bold,
                       color: tokens.textMuted,
@@ -1920,6 +3011,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                 children: [
                   Text(
                     'TRACK NO.',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: LyraTypography.small(tokens).copyWith(
                       fontWeight: FontWeight.bold,
                       color: tokens.textMuted,
@@ -1961,6 +3054,63 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             ),
           ],
         ),
+        if (_showDiscNumberField) ...[
+          const SizedBox(height: LyraSpacing.sm),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'DISC',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: LyraTypography.small(tokens).copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: tokens.textMuted,
+                        fontSize: 11.0,
+                      ),
+                    ),
+                    const SizedBox(height: 4.0),
+                    Container(
+                      decoration: _validationErrors.containsKey('discNumber')
+                          ? BoxDecoration(
+                              borderRadius: LyraRadius.smRadius,
+                              border: Border.all(
+                                color: tokens.destructive,
+                                width: 1.5,
+                              ),
+                            )
+                          : null,
+                      child: LyraInput(
+                        key: const Key('inspector_edit_disc_number_input'),
+                        controller: _discNumberController,
+                        placeholder: 'Disc #',
+                        onChanged: (_) => _clearFieldError('discNumber'),
+                      ),
+                    ),
+                    if (_validationErrors.containsKey('discNumber')) ...[
+                      const SizedBox(height: 4.0),
+                      Text(
+                        _validationErrors['discNumber']!,
+                        key: const Key('inspector_edit_disc_number_error'),
+                        style: LyraTypography.small(tokens).copyWith(
+                          color: tokens.destructive,
+                          fontSize: 11.0,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: LyraSpacing.sm),
+              const Expanded(child: SizedBox.shrink()),
+            ],
+          ),
+        ],
         const SizedBox(height: LyraSpacing.sm),
         Text(
           'GENRE',
@@ -2161,11 +3311,12 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final asset = _resolvedAsset ?? widget.asset;
 
     if (track != null) {
-      final hasWork = track.workId != null && track.workId!.isNotEmpty;
+      final trimmedWorkId = track.workId?.trim() ?? '';
+      final hasWork = trimmedWorkId.isNotEmpty;
       final workLabel = hasWork
           ? (track.workTitle?.trim().isNotEmpty == true
                 ? track.workTitle!.trim()
-                : track.workId!)
+                : trimmedWorkId)
           : '';
       final workMatchesTitle =
           hasWork &&
@@ -2217,6 +3368,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           Wrap(
             spacing: LyraSpacing.xs,
             runSpacing: LyraSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               LyraBadge.secondary(
                 padding: const EdgeInsets.symmetric(
@@ -2257,48 +3409,80 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                   ),
                 ),
               if (hasWork)
-                LyraTooltip(
-                  message: workLabel,
-                  child: MouseRegion(
-                    cursor: widget.musicService != null
-                        ? SystemMouseCursors.click
-                        : SystemMouseCursors.basic,
-                    child: GestureDetector(
-                      key: const Key('inspector_work_badge'),
-                      onTap: widget.musicService != null
-                          ? _openAssignWorkDialog
-                          : null,
-                      child: LyraBadge.outline(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6.0,
-                          vertical: 2.0,
-                        ),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 160.0),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                LucideIcons.bookOpen,
-                                size: 11.0,
-                                color: tokens.textMuted,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: LyraTooltip(
+                        message: workLabel,
+                        child: MouseRegion(
+                          cursor: widget.musicService != null
+                              ? SystemMouseCursors.click
+                              : SystemMouseCursors.basic,
+                          child: GestureDetector(
+                            key: const Key('inspector_work_badge'),
+                            onTap: widget.musicService != null
+                                ? _openAssignWorkDialog
+                                : null,
+                            child: LyraBadge.outline(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6.0,
+                                vertical: 2.0,
                               ),
-                              const SizedBox(width: 4.0),
-                              Flexible(
-                                child: Text(
-                                  workMatchesTitle ? 'Work' : workLabel,
-                                  style: LyraTypography.small(
-                                    tokens,
-                                  ).copyWith(fontSize: 11.0),
-                                  overflow: TextOverflow.ellipsis,
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 160.0,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      LucideIcons.bookOpen,
+                                      size: 11.0,
+                                      color: tokens.textMuted,
+                                    ),
+                                    const SizedBox(width: 4.0),
+                                    Flexible(
+                                      child: Text(
+                                        workMatchesTitle ? 'Work' : workLabel,
+                                        style: LyraTypography.small(
+                                          tokens,
+                                        ).copyWith(fontSize: 11.0),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
+                    if (widget.onOpenWork != null)
+                      LyraTooltip(
+                        message: 'Open work detail',
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            key: const Key('inspector_open_work_button'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => widget.onOpenWork!(trimmedWorkId),
+                            child: SizedBox(
+                              width: 32.0,
+                              height: 32.0,
+                              child: Center(
+                                child: Icon(
+                                  LucideIcons.arrowUpRight,
+                                  size: 13.0,
+                                  color: tokens.textMuted,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
             ],
           ),
@@ -2425,6 +3609,45 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         _buildSectionHeader(
           icon: LucideIcons.layers,
           title: 'Audio Versions',
+          trailing: widget.musicService != null
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_audioVersions.length > 1)
+                      LyraTooltip(
+                        message: 'Compare versions',
+                        child: LyraButton.ghost(
+                          key: const Key('audio_versions_compare_button'),
+                          size: LyraButtonSize.sm,
+                          onPressed: _isMutatingFamily
+                              ? null
+                              : _openCompareVersionsDialog,
+                          child: Icon(
+                            LucideIcons.scale,
+                            size: 13.5,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                      ),
+                    if (_familyRootPcmHash.trim().isNotEmpty)
+                      LyraTooltip(
+                        message: 'Add audio file or link version',
+                        child: LyraButton.ghost(
+                          key: const Key('audio_versions_link_button'),
+                          size: LyraButtonSize.sm,
+                          onPressed: _isMutatingFamily
+                              ? null
+                              : _openLinkVersionDialog,
+                          child: Icon(
+                            LucideIcons.plus,
+                            size: 14.0,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                      ),
+                  ],
+                )
+              : null,
           tokens: tokens,
         ),
         ..._audioVersions.map((v) {
@@ -2434,33 +3657,45 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
           final label = _formatVersionLabel(v);
 
+          final canManageHierarchy = !isMaster && _audioVersions.length > 1;
+          final canDeleteVersion =
+              !isActive && !(isMaster && _audioVersions.length > 1);
+          final showVersionMenu =
+              widget.musicService != null &&
+              (canManageHierarchy || canDeleteVersion);
+
           return Padding(
             padding: const EdgeInsets.only(bottom: LyraSpacing.xs),
-            child: MouseRegion(
-              cursor: _isSwitchingActive
-                  ? SystemMouseCursors.basic
-                  : SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _isSwitchingActive ? null : () => _selectVersion(v),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: LyraSpacing.sm,
-                    vertical: LyraSpacing.xs,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isInspected
-                        ? tokens.secondary
-                        : tokens.secondary.withValues(alpha: 0.35),
-                    borderRadius: LyraRadius.smRadius,
-                    border: Border.all(
-                      color: isInspected ? tokens.primary : tokens.border,
-                      width: isInspected ? 1.5 : 1.0,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: LyraSpacing.sm,
+                vertical: LyraSpacing.xs,
+              ),
+              decoration: BoxDecoration(
+                color: isInspected
+                    ? tokens.secondary
+                    : tokens.secondary.withValues(alpha: 0.35),
+                borderRadius: LyraRadius.smRadius,
+                border: Border.all(
+                  color: isInspected ? tokens.primary : tokens.border,
+                  width: isInspected ? 1.5 : 1.0,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: MouseRegion(
+                      cursor: _isSwitchingActive
+                          ? SystemMouseCursors.basic
+                          : SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _isSwitchingActive
+                            ? null
+                            : () => _selectVersion(v),
+                        child: Row(
+                          children: [
+                            Icon(
                         isMaster ? LucideIcons.disc : LucideIcons.gitFork,
                         size: 16.0,
                         color: isInspected ? tokens.primary : tokens.textMuted,
@@ -2540,7 +3775,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                               ],
                             ),
                             Text(
-                              '${_formatChannels(v.channels)} • ${v.shortPcmHash}',
+                              '${_formatChannels(v.channels)} • ${v.shortPcmHash}${v.assets.isEmpty ? ' • No file' : ''}',
                               style: LyraTypography.mono(
                                 tokens,
                                 fontSize: 11.5,
@@ -2550,13 +3785,73 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                           ],
                         ),
                       ),
-                    ],
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  if (showVersionMenu)
+                    LyraPopupMenuButton(
+                      key: Key('audio_version_menu_${v.pcmHash}'),
+                      enabled: !_isMutatingFamily && !_isSwitchingActive,
+                      tooltip: 'Version actions',
+                      constraints: const BoxConstraints(minWidth: 190.0),
+                      itemsBuilder: (_) => [
+                        if (canManageHierarchy) ...[
+                          ShadContextMenuItem(
+                            onPressed: () => _handlePromoteToMaster(v),
+                            child: const Text('Promote to Master'),
+                          ),
+                          ShadContextMenuItem(
+                            onPressed: () => _handleDetachFromFamily(v),
+                            child: const Text('Detach from Family'),
+                          ),
+                        ],
+                        if (canManageHierarchy && canDeleteVersion)
+                          buildContextMenuDivider(tokens),
+                        if (canDeleteVersion)
+                          ShadContextMenuItem(
+                            onPressed: () => _handleDeleteAudioVersion(v),
+                            child: Text(
+                              'Delete Audio Version',
+                              style: TextStyle(color: tokens.destructive),
+                            ),
+                          ),
+                      ],
+                      child: _VersionMenuTrigger(
+                        tokens: tokens,
+                        enabled: !_isMutatingFamily && !_isSwitchingActive,
+                      ),
+                    ),
+                ],
               ),
             ),
           );
         }),
+        if ((isInspectingActive || _track == null) && _switchAudioErrorMessage != null) ...[
+          const SizedBox(height: LyraSpacing.xs),
+          Container(
+            key: const Key('inspector_family_error_banner'),
+            padding: const EdgeInsets.symmetric(
+              horizontal: LyraSpacing.sm,
+              vertical: LyraSpacing.xs + 2.0,
+            ),
+            decoration: BoxDecoration(
+              color: tokens.destructive.withValues(alpha: 0.1),
+              borderRadius: LyraRadius.smRadius,
+              border: Border.all(
+                color: tokens.destructive.withValues(alpha: 0.3),
+              ),
+            ),
+            child: Text(
+              _switchAudioErrorMessage!,
+              style: LyraTypography.small(tokens).copyWith(
+                color: tokens.destructive,
+                fontSize: 11.0,
+              ),
+            ),
+          ),
+        ],
         if (!isInspectingActive && _track != null) ...[
           const SizedBox(height: LyraSpacing.xs),
           if (_switchAudioErrorMessage != null) ...[
@@ -2597,20 +3892,41 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
               ),
             ),
           ],
-          SizedBox(
-            width: double.infinity,
-            child: LyraButton(
-              size: LyraButtonSize.sm,
-              onPressed: _isSwitchingActive ? null : _handleSetActiveAudio,
-              leading: _isSwitchingActive ? LyraSpinner(size: 14.0) : null,
-              child: Text(
-                _isSwitchingActive
-                    ? 'Switching Audio...'
-                    : 'Set as Active Audio',
-              ),
-            ),
-          ),
+          _buildSetActiveAudioAction(tokens),
         ],
+      ],
+    );
+  }
+
+  Widget _buildSetActiveAudioAction(LyraThemeTokens tokens) {
+    final missingAssets = _selectedAudio?.assets.isEmpty ?? false;
+    final button = SizedBox(
+      width: double.infinity,
+      child: LyraButton(
+        size: LyraButtonSize.sm,
+        onPressed: (_isSwitchingActive || missingAssets)
+            ? null
+            : _handleSetActiveAudio,
+        leading: _isSwitchingActive ? LyraSpinner(size: 14.0) : null,
+        child: Text(
+          _isSwitchingActive ? 'Switching Audio...' : 'Set as Active Audio',
+        ),
+      ),
+    );
+    if (!missingAssets) return button;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        LyraTooltip(message: 'No physical audio file available', child: button),
+        const SizedBox(height: 4.0),
+        Text(
+          'No physical audio file available',
+          style: LyraTypography.small(
+            tokens,
+          ).copyWith(color: tokens.textMuted, fontSize: 11.0),
+          textAlign: TextAlign.center,
+        ),
       ],
     );
   }
@@ -2850,13 +4166,12 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
   }
 
   Widget _buildCasAssetSection(LyraThemeTokens tokens) {
-    final asset = _resolvedAsset ?? widget.asset;
-    final fileHash =
-        asset?.fileHash ??
-        (_selectedAudio != null && _selectedAudio!.assets.isNotEmpty
-            ? _selectedAudio!.assets.first.fileHash
-            : '');
-
+    final audioAssets = _selectedAudio?.assets ?? const <Asset>[];
+    final asset =
+        _resolvedAsset ??
+        widget.asset ??
+        selectPreferredAsset(audioAssets);
+    final fileHash = asset?.fileHash ?? '';
     final hasAsset = asset != null;
 
     return Column(
@@ -2867,6 +4182,17 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           title: 'File Storage',
           tokens: tokens,
         ),
+        if (audioAssets.length > 1) ...[
+          AudioAssetListSection(
+            assets: audioAssets,
+            selectedFileHash: fileHash,
+            onSelectAsset: _selectAsset,
+            onDeleteAsset: widget.musicService != null
+                ? _handleDeleteAsset
+                : null,
+          ),
+          const SizedBox(height: LyraSpacing.sm),
+        ],
         _buildPropertyRow(
           label: 'File Size',
           value: hasAsset && asset.fileSize > 0 ? asset.formattedSize : '—',
@@ -2899,15 +4225,13 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
   Widget _buildProvenanceSection(LyraThemeTokens tokens) {
     final sourceData = _sourceData;
-    final asset = _resolvedAsset ?? widget.asset;
-    final track = _track;
+    final asset = _resolveInspectedAsset();
+    final hasWritableAsset =
+        widget.musicService != null && (asset?.fileHash.isNotEmpty == true);
+    final hasExistingSource = sourceData != null;
 
     final sourceType = sourceData?.sourceType ?? '';
-    final originalPath = sourceData?.originalPath.isNotEmpty == true
-        ? sourceData!.originalPath
-        : (track?.recordingLocation?.isNotEmpty == true
-              ? track!.recordingLocation!
-              : '');
+    final originalPath = sourceData?.originalPath ?? '';
     final createdAt = sourceData?.createdAt ?? asset?.createdAt;
     final note = sourceData?.note ?? '';
 
@@ -2917,6 +4241,14 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         _buildSectionHeader(
           icon: LucideIcons.shieldCheck,
           title: 'Source Information',
+          trailing: hasWritableAsset && !hasExistingSource && !_isAddingSourceData
+              ? LyraButton.ghost(
+                  key: const Key('inspector_add_source_button'),
+                  size: LyraButtonSize.sm,
+                  onPressed: () => setState(() => _isAddingSourceData = true),
+                  child: const Text('Add Record'),
+                )
+              : null,
           tokens: tokens,
         ),
         _buildPropertyRow(
@@ -2972,6 +4304,50 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             ),
           ),
         ],
+        if (!_isAddingSourceData && hasWritableAsset && hasExistingSource) ...[
+          const SizedBox(height: LyraSpacing.sm),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.only(top: LyraSpacing.xs),
+            decoration: BoxDecoration(
+              border: Border(
+                top: BorderSide(
+                  color: tokens.border.withValues(alpha: 0.5),
+                  width: 1.0,
+                ),
+              ),
+            ),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: LyraButton.outline(
+                key: const Key('inspector_amend_source_button'),
+                size: LyraButtonSize.sm,
+                onPressed: () => setState(() => _isAddingSourceData = true),
+                child: const Text('Amend Provenance…'),
+              ),
+            ),
+          ),
+        ],
+        if (_isAddingSourceData && hasWritableAsset)
+          AssetProvenanceForm(
+            key: ValueKey('provenance_form_${asset!.fileHash}'),
+            fileHash: asset.fileHash,
+            initialSourceType: sourceType,
+            initialOriginalPath: sourceData?.originalPath ?? '',
+            initialNote: note,
+            isAmending: hasExistingSource,
+            onSubmit: ({
+              required String sourceType,
+              required String originalPath,
+              required String note,
+            }) => _handleCreateSourceData(
+              fileHash: asset.fileHash,
+              sourceType: sourceType,
+              originalPath: originalPath,
+              note: note,
+            ),
+            onCancel: () => setState(() => _isAddingSourceData = false),
+          ),
       ],
     );
   }
@@ -3135,6 +4511,28 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
   }
 }
 
+Widget _wrapDialogActions(
+  BuildContext context,
+  List<Widget> actions, {
+  required double dialogMaxWidth,
+}) {
+  final maxInnerWidth = (dialogMaxWidth - 48.0).clamp(0.0, double.infinity);
+  final viewportWidth = MediaQuery.maybeSizeOf(context)?.width;
+  final maxRowWidth = viewportWidth != null
+      ? (viewportWidth - 48.0).clamp(0.0, maxInnerWidth)
+      : maxInnerWidth;
+  return ConstrainedBox(
+    constraints: BoxConstraints(maxWidth: maxRowWidth),
+    child: Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: LyraSpacing.sm,
+      runSpacing: LyraSpacing.xs,
+      children: actions,
+    ),
+  );
+}
+
 class _FieldDiff {
   final String label;
   final String? oldValue;
@@ -3161,11 +4559,19 @@ class _MetadataDiffDialog extends StatefulWidget {
   final List<_FieldDiff> diffs;
   final VoidCallback onConfirm;
   final VoidCallback onCancel;
+  final String title;
+  final String? description;
+  final String confirmLabel;
+  final String? warningBanner;
 
   const _MetadataDiffDialog({
     required this.diffs,
     required this.onConfirm,
     required this.onCancel,
+    this.title = 'Confirm Metadata Changes',
+    this.description,
+    this.confirmLabel = 'Confirm & Save',
+    this.warningBanner,
   });
 
   @override
@@ -3193,13 +4599,16 @@ class _MetadataDiffDialogState extends State<_MetadataDiffDialog> {
 
   @override
   Widget build(BuildContext context) {
+    const dialogMaxWidth = 540.0;
     final tokens = LyraDesignSystemScope.of(context).tokens;
+    final warningText = widget.warningBanner?.trim();
 
     return Center(
       key: const Key('metadata_diff_dialog'),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 540.0),
+        constraints: const BoxConstraints(maxWidth: dialogMaxWidth),
         child: LyraDialog(
+          constraints: const BoxConstraints(maxWidth: dialogMaxWidth),
           onClose: _handleCancel,
           title: Row(
             children: [
@@ -3216,37 +4625,78 @@ class _MetadataDiffDialogState extends State<_MetadataDiffDialog> {
                 ),
               ),
               const SizedBox(width: LyraSpacing.sm),
-              Text(
-                'Confirm Metadata Changes',
-                style: LyraTypography.h3(tokens),
+              Expanded(
+                child: Text(widget.title, style: LyraTypography.h3(tokens)),
               ),
             ],
           ),
           description: Text(
-            widget.diffs.isEmpty
-                ? 'No fields have been modified.'
-                : 'Review the ${widget.diffs.length} modified ${widget.diffs.length == 1 ? "field" : "fields"} before applying changes to the database.',
+            widget.description ??
+                (widget.diffs.isEmpty
+                    ? 'No fields have been modified.'
+                    : 'Review the ${widget.diffs.length} modified ${widget.diffs.length == 1 ? "field" : "fields"} before applying changes to the database.'),
             style: LyraTypography.muted(tokens),
           ),
           actions: [
-            LyraButton.outline(
-              key: const Key('diff_dialog_cancel_button'),
-              size: LyraButtonSize.sm,
-              onPressed: _popped ? null : _handleCancel,
-              child: const Text('Cancel'),
-            ),
-            LyraButton.primary(
-              key: const Key('diff_dialog_confirm_button'),
-              size: LyraButtonSize.sm,
-              onPressed: _popped ? null : _handleConfirm,
-              leading: _popped ? LyraSpinner(size: 14.0) : null,
-              child: const Text('Confirm & Save'),
-            ),
+            _wrapDialogActions(context, [
+              LyraButton.outline(
+                key: const Key('diff_dialog_cancel_button'),
+                size: LyraButtonSize.sm,
+                onPressed: _popped ? null : _handleCancel,
+                child: const Text('Cancel'),
+              ),
+              LyraButton.primary(
+                key: const Key('diff_dialog_confirm_button'),
+                size: LyraButtonSize.sm,
+                onPressed: _popped ? null : _handleConfirm,
+                leading: _popped ? LyraSpinner(size: 14.0) : null,
+                child: Text(widget.confirmLabel),
+              ),
+            ], dialogMaxWidth: dialogMaxWidth),
           ],
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (warningText != null && warningText.isNotEmpty) ...[
+                Container(
+                  key: const Key('diff_dialog_warning_banner'),
+                  padding: const EdgeInsets.all(LyraSpacing.sm),
+                  decoration: BoxDecoration(
+                    color: tokens.warning.withValues(alpha: 0.12),
+                    borderRadius: LyraRadius.smRadius,
+                    border: Border.all(
+                      color: tokens.warning.withValues(alpha: 0.45),
+                      width: 1.0,
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1.0),
+                        child: Icon(
+                          LucideIcons.alertCircle,
+                          size: 15.0,
+                          color: tokens.warning,
+                        ),
+                      ),
+                      const SizedBox(width: LyraSpacing.xs),
+                      Expanded(
+                        child: Text(
+                          warningText,
+                          style: LyraTypography.small(tokens).copyWith(
+                            color: tokens.text,
+                            fontSize: 12.0,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: LyraSpacing.sm),
+              ],
               if (widget.diffs.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: LyraSpacing.lg),
@@ -4097,20 +5547,24 @@ class _ImagePreviewSurface extends StatelessWidget {
                     key: const Key('image_preview_inkwell'),
                     borderRadius: LyraRadius.mdRadius,
                     onTap: () {
+                      final scope = LyraDesignSystemScope.of(context);
+                      final shadTheme = ShadTheme.of(context);
                       showDialog<void>(
                         context: context,
                         barrierDismissible: true,
                         barrierLabel: 'Dismiss',
-                        builder: (dialogCtx) => LyraDesignSystemScope(
-                          factory: LyraDesignSystemScope.of(context).factory,
-                          tokens: LyraDesignSystemScope.of(context).tokens,
-                          themeModeNotifier: LyraDesignSystemScope.of(
-                            context,
-                          ).themeModeNotifier,
-                          child: _ImageLightboxDialog(
-                            asset: asset,
-                            imageAsset: imageAsset,
-                            tokens: tokens,
+                        builder: (dialogCtx) => ShadTheme(
+                          data: shadTheme,
+                          child: LyraDesignSystemScope(
+                            factory: scope.factory,
+                            tokens: scope.tokens,
+                            performance: scope.performance,
+                            themeModeNotifier: scope.themeModeNotifier,
+                            child: _ImageLightboxDialog(
+                              asset: asset,
+                              imageAsset: imageAsset,
+                              tokens: tokens,
+                            ),
                           ),
                         ),
                       );
@@ -4261,7 +5715,7 @@ class _ImageLightboxDialogState extends State<_ImageLightboxDialog> {
     _setScale(next);
   }
 
-  PopupMenuItem<double> _buildPopupMenuItem(
+  ShadContextMenuItem _buildZoomMenuItem(
     LyraThemeTokens tokens,
     String label,
     double value,
@@ -4270,22 +5724,24 @@ class _ImageLightboxDialogState extends State<_ImageLightboxDialog> {
         ? (_currentScale - 1.0).abs() < 0.05
         : (_currentScale - value).abs() < 0.05;
 
-    return PopupMenuItem<double>(
-      value: value,
-      height: 36.0,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: LyraTypography.small(tokens).copyWith(
-              fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-              color: isSelected ? tokens.primary : tokens.text,
-            ),
-          ),
-          if (isSelected)
-            Icon(LucideIcons.check, size: 14.0, color: tokens.primary),
-        ],
+    return ShadContextMenuItem(
+      height: 32.0,
+      onPressed: () {
+        if (value < 0) {
+          _resetZoom();
+        } else {
+          _setScale(value);
+        }
+      },
+      trailing: isSelected
+          ? Icon(LucideIcons.check, size: 14.0, color: tokens.primary)
+          : null,
+      child: Text(
+        label,
+        style: LyraTypography.small(tokens).copyWith(
+          fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+          color: isSelected ? tokens.primary : tokens.text,
+        ),
       ),
     );
   }
@@ -4533,44 +5989,34 @@ class _ImageLightboxDialogState extends State<_ImageLightboxDialog> {
                                   ),
                                   const SizedBox(width: 6.0),
                                   // Zoom percentage selector
-                                  PopupMenuButton<double>(
+                                  LyraPopupMenuButton(
                                     key: const Key(
                                       'lightbox_zoom_percentage_button',
                                     ),
                                     tooltip: 'Preset Zoom Levels',
-                                    color: tokens.card,
-                                    surfaceTintColor: Colors.transparent,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: LyraRadius.mdRadius,
-                                      side: BorderSide(color: tokens.border),
+                                    constraints: const BoxConstraints(
+                                      minWidth: 140.0,
                                     ),
-                                    onSelected: (val) {
-                                      if (val < 0) {
-                                        _resetZoom();
-                                      } else {
-                                        _setScale(val);
-                                      }
-                                    },
-                                    itemBuilder: (ctx) => [
-                                      _buildPopupMenuItem(tokens, 'Fit', -1.0),
-                                      _buildPopupMenuItem(tokens, '25%', 0.25),
-                                      _buildPopupMenuItem(tokens, '50%', 0.50),
-                                      _buildPopupMenuItem(
+                                    itemsBuilder: (ctx) => [
+                                      _buildZoomMenuItem(tokens, 'Fit', -1.0),
+                                      _buildZoomMenuItem(tokens, '25%', 0.25),
+                                      _buildZoomMenuItem(tokens, '50%', 0.50),
+                                      _buildZoomMenuItem(
                                         tokens,
                                         '100% (1×)',
                                         1.0,
                                       ),
-                                      _buildPopupMenuItem(
+                                      _buildZoomMenuItem(
                                         tokens,
                                         '200% (2×)',
                                         2.0,
                                       ),
-                                      _buildPopupMenuItem(
+                                      _buildZoomMenuItem(
                                         tokens,
                                         '400% (4×)',
                                         4.0,
                                       ),
-                                      _buildPopupMenuItem(
+                                      _buildZoomMenuItem(
                                         tokens,
                                         '800% (8×)',
                                         8.0,
@@ -4625,6 +6071,50 @@ class _ImageLightboxDialogState extends State<_ImageLightboxDialog> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VersionMenuTrigger extends StatefulWidget {
+  final LyraThemeTokens tokens;
+  final bool enabled;
+
+  const _VersionMenuTrigger({
+    required this.tokens,
+    required this.enabled,
+  });
+
+  @override
+  State<_VersionMenuTrigger> createState() => _VersionMenuTriggerState();
+}
+
+class _VersionMenuTriggerState extends State<_VersionMenuTrigger> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    final activeHover = widget.enabled && _isHovered;
+    return MouseRegion(
+      opaque: false,
+      onEnter: (_) => setState(() => _isHovered = true),
+      onExit: (_) => setState(() => _isHovered = false),
+      child: Container(
+        width: 28.0,
+        height: 28.0,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: activeHover ? tokens.accent : Colors.transparent,
+          borderRadius: LyraRadius.smRadius,
+        ),
+        child: Icon(
+          LucideIcons.ellipsisVertical,
+          size: 14.0,
+          color: !widget.enabled
+              ? tokens.textMuted.withValues(alpha: 0.4)
+              : (activeHover ? tokens.text : tokens.textMuted),
         ),
       ),
     );

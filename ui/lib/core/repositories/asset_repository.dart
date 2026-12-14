@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import '../../features/models/asset.dart';
+import '../models/audio_version_comparison.dart';
 import 'base_repository.dart';
 
 /// Domain repository for physical CAS file asset entities (Tier 4).
@@ -49,6 +50,39 @@ class AssetRepository extends BaseRepository {
     return Asset.fromJson(data);
   }
 
+  /// Ingests a physical file at [sourcePath] into CAS without creating a Track row.
+  Future<IngestAssetResult> ingestAsset(
+    String sourcePath, {
+    String? sourceType,
+    String? note,
+  }) async {
+    final trimmed = sourcePath.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError("'sourcePath' cannot be empty.");
+    }
+    final response = await bridge.executeCommand('IngestAsset', {
+      'source_path': trimmed,
+      if (sourceType != null && sourceType.trim().isNotEmpty)
+        'source_type': sourceType.trim(),
+      if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+    });
+    final data = unpackMap(response);
+    return IngestAssetResult.fromJson(data);
+  }
+
+  /// Deletes a redundant or unreferenced Asset metadata row via `asset.delete`.
+  /// Rejected with 409 Conflict if backing an Image, Text, or serving as the sole Asset of an Audio row.
+  Future<void> deleteAsset(String fileHash) async {
+    final trimmed = fileHash.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError("'fileHash' cannot be empty.");
+    }
+    final response = await bridge.executeCommand('asset.delete', {
+      'file_hash': trimmed,
+    });
+    checkResponse(response);
+  }
+
   /// Resolves the absolute filesystem path for a given resource.
   ///
   /// [resourceType] can be `'track'`, `'audio'`, or `'file'`.
@@ -59,6 +93,7 @@ class AssetRepository extends BaseRepository {
 
     if (typeLower == 'track' || typeLower == 'track_id') {
       params['track_id'] = identifier;
+      params['pin_version'] = true;
     } else if (typeLower == 'audio' ||
         typeLower == 'pcm' ||
         typeLower == 'pcm_hash') {

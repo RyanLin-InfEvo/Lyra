@@ -207,12 +207,16 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['CreateWork'] = (p) => _state.createWork(p);
     _mockHandlers['UpdateWork'] = (p) => _state.updateWork(p);
     _mockHandlers['DeleteWork'] = (p) => _state.deleteWork(p);
+    _mockHandlers['track.delete'] = (p) => _state.deleteTrack(p);
+    _mockHandlers['audio.delete'] = (p) => _state.deleteAudio(p);
+    _mockHandlers['asset.delete'] = (p) => _state.deleteAsset(p);
 
     // --- Tracks & Library Query ---
     _mockHandlers['library.query_tracks'] = (p) => _state.queryLibraryTracks(p);
     _mockHandlers['ListTracks'] = (p) => _state.listTracks(p);
     _mockHandlers['GetTrack'] = (p) => _state.getTrack(p);
     _mockHandlers['GetTracksByTitle'] = (p) => _state.getTracksByTitle(p);
+    _mockHandlers['track.get_by_pcm_hash'] = (p) => _state.getTracksByPcmHash(p);
     _mockHandlers['CreateTrack'] = (p) => _state.createTrack(p);
     _mockHandlers['UpdateTrack'] = (p) => _state.updateTrack(p);
     _mockHandlers['ProbeTrackMetadata'] = (p) => _state.probeTrackMetadata(p);
@@ -274,6 +278,7 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['CreateAudio'] = (p) => _state.createAudio(p);
     _mockHandlers['UpdateAudio'] = (p) => _state.updateAudio(p);
     _mockHandlers['GetAudioVersions'] = (p) => _state.getAudioVersions(p);
+    _mockHandlers['audio.set_family_root'] = (p) => _state.setFamilyRoot(p);
 
     // --- Cover Art & Image Management ---
     _mockHandlers['IngestImage'] = (p) => _state.ingestImage(p);

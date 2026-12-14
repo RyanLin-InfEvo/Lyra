@@ -4,6 +4,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../core/bridge/lyra_bridge.dart';
+import '../../core/models/audio_version_comparison.dart';
 import '../../core/models/waveform_data.dart';
 import '../../core/repositories/image_repository.dart';
 import '../../core/repositories/repositories.dart';
@@ -677,9 +678,21 @@ class CoreMusicService implements MusicService {
   }
 
   @override
+  Future<List<Track>> getTracksByPcmHash(String pcmHash) async {
+    final trimmed = pcmHash.trim();
+    if (trimmed.isEmpty) return const [];
+    return trackRepository.getTracksByPcmHash(trimmed);
+  }
+
+  @override
   Future<SourceData?> getSourceData(String fileHash) async {
     if (fileHash.trim().isEmpty) return null;
     return sourceDataRepository.getSourceDataByAssetHash(fileHash);
+  }
+
+  @override
+  Future<SourceData> createSourceData(SourceData sourceData) async {
+    return sourceDataRepository.createSourceData(sourceData);
   }
 
   @override
@@ -784,6 +797,42 @@ class CoreMusicService implements MusicService {
   }
 
   @override
+  Future<void> updateAudioParent(String pcmHash, String? parentHash) async {
+    await audioRepository.updateAudioParent(pcmHash, parentHash);
+  }
+
+  @override
+  Future<List<Audio>> setFamilyRoot(String pcmHash) async {
+    return audioRepository.setFamilyRoot(pcmHash);
+  }
+
+  @override
+  Future<AudioVersionComparison> compareAudioVersions({
+    String? trackId,
+    List<String>? pcmHashes,
+    String? preferredFormat,
+  }) async {
+    return audioRepository.compareVersions(
+      trackId: trackId,
+      pcmHashes: pcmHashes,
+      preferredFormat: preferredFormat,
+    );
+  }
+
+  @override
+  Future<IngestAssetResult> ingestAsset(
+    String sourcePath, {
+    String? sourceType,
+    String? note,
+  }) async {
+    return assetRepository.ingestAsset(
+      sourcePath,
+      sourceType: sourceType,
+      note: note,
+    );
+  }
+
+  @override
   Future<void> addTrackToPlaylist(String playlistId, String trackId) async {
     await playlistRepository.addPlaylistTrack(playlistId, trackId);
     _invalidateCoverKeys(
@@ -829,7 +878,14 @@ class CoreMusicService implements MusicService {
   }
 
   @override
-  Future<Track> updateTrack(Track track, {bool clearWork = false}) async {
+  Future<Track> updateTrack(
+    Track track, {
+    bool clearWork = false,
+    bool syncAlbumRelation = true,
+    String? targetAlbumId,
+    int? previousTrackNumber,
+    int? previousDiscNumber,
+  }) async {
     if (_bridge.isMockMode) {
       return trackRepository.updateTrack(
         track,
@@ -848,13 +904,73 @@ class CoreMusicService implements MusicService {
     final currentAlbum = saved.albumTitle?.trim() ?? '';
     final albumChanged = desiredAlbum != currentAlbum;
     final trackNumberChanged = track.trackNumber != saved.trackNumber;
+    final trimmedTargetAlbumId = targetAlbumId?.trim();
+    final normalizedTargetAlbumId =
+        trimmedTargetAlbumId != null &&
+            trimmedTargetAlbumId.isNotEmpty &&
+            !trimmedTargetAlbumId.startsWith('virtual-album:')
+        ? trimmedTargetAlbumId
+        : null;
 
-    if (albumChanged || (desiredAlbum.isNotEmpty && trackNumberChanged)) {
+    if (syncAlbumRelation &&
+        ((!albumChanged && normalizedTargetAlbumId != null) ||
+            albumChanged ||
+            (desiredAlbum.isNotEmpty && trackNumberChanged))) {
       String? previousAlbumId;
-      String? targetAlbumId;
-      final previousTrackNumber = saved.trackNumber;
+      String? resolvedTargetAlbumId;
+      final rollbackTrackNumber = saved.trackNumber;
+      final rollbackDiscNumber = saved.discNumber;
 
-      if (desiredAlbum.isEmpty) {
+      if (!albumChanged && normalizedTargetAlbumId != null) {
+        resolvedTargetAlbumId = normalizedTargetAlbumId;
+        previousAlbumId = normalizedTargetAlbumId;
+        if (track.trackNumber != null) {
+          try {
+            await trackRepository.updateTrackAlbum(
+              track.id,
+              normalizedTargetAlbumId,
+              position: track.trackNumber,
+              discNumber: track.discNumber,
+            );
+          } on LyraBridgeException catch (e) {
+            if (e.code != 404) rethrow;
+            await trackRepository.addTrackAlbum(
+              track.id,
+              normalizedTargetAlbumId,
+              position: track.trackNumber,
+              discNumber: track.discNumber,
+            );
+          }
+        } else {
+          // UpdateTrackAlbum has no clearPosition flag; remove and re-add the
+          // targeted album link unconditionally without reading saved primary
+          // trackNumber/discNumber projections.
+          await trackRepository.removeTrackAlbum(
+            track.id,
+            albumId: normalizedTargetAlbumId,
+          );
+          try {
+            await trackRepository.addTrackAlbum(
+              track.id,
+              normalizedTargetAlbumId,
+              position: null,
+              discNumber: track.discNumber,
+            );
+          } catch (_) {
+            try {
+              await trackRepository.addTrackAlbum(
+                track.id,
+                normalizedTargetAlbumId,
+                position: previousTrackNumber,
+                discNumber: previousDiscNumber ?? track.discNumber,
+              );
+            } catch (_) {
+              // Best-effort rollback; preserve and rethrow original error.
+            }
+            rethrow;
+          }
+        }
+      } else if (desiredAlbum.isEmpty) {
         if (currentAlbum.isNotEmpty) {
           try {
             final prevAlbums = await albumRepository.getAlbumsByTitle(
@@ -883,60 +999,112 @@ class CoreMusicService implements MusicService {
         targetAlbum ??= await albumRepository.createAlbum(
           Album(id: '', title: desiredAlbum),
         );
-        targetAlbumId = targetAlbum.id;
+        resolvedTargetAlbumId = targetAlbum.id;
 
-        if (currentAlbum.isNotEmpty) {
-          if (currentAlbum.toLowerCase() == desiredAlbum.toLowerCase()) {
-            previousAlbumId = targetAlbum.id;
-          } else {
+        if (!albumChanged) {
+          previousAlbumId = targetAlbum.id;
+          if (track.trackNumber != null) {
             try {
-              final prevAlbums = await albumRepository.getAlbumsByTitle(
-                currentAlbum,
+              await trackRepository.updateTrackAlbum(
+                track.id,
+                targetAlbum.id,
+                position: track.trackNumber,
+                discNumber: track.discNumber,
               );
-              previousAlbumId = prevAlbums
-                  .where(
-                    (a) =>
-                        a.title.trim().toLowerCase() ==
-                        currentAlbum.toLowerCase(),
-                  )
-                  .firstOrNull
-                  ?.id;
-            } catch (_) {}
-          }
-          await trackRepository.removeTrackAlbum(track.id);
-        }
-
-        try {
-          await trackRepository.addTrackAlbum(
-            track.id,
-            targetAlbum.id,
-            position: track.trackNumber,
-          );
-        } catch (_) {
-          if (previousAlbumId != null && previousAlbumId.isNotEmpty) {
+            } on LyraBridgeException catch (e) {
+              if (e.code != 404) rethrow;
+              await trackRepository.addTrackAlbum(
+                track.id,
+                targetAlbum.id,
+                position: track.trackNumber,
+                discNumber: track.discNumber,
+              );
+            }
+          } else {
+            // UpdateTrackAlbum has no clearPosition flag; scope removal to
+            // targetAlbum so sibling album links stay intact, then re-add.
+            await trackRepository.removeTrackAlbum(
+              track.id,
+              albumId: targetAlbum.id,
+            );
             try {
               await trackRepository.addTrackAlbum(
                 track.id,
-                previousAlbumId,
-                position: previousTrackNumber,
+                targetAlbum.id,
+                position: null,
+                discNumber: track.discNumber ?? rollbackDiscNumber,
               );
             } catch (_) {
-              // Best-effort rollback; preserve and rethrow original error.
+              try {
+                await trackRepository.addTrackAlbum(
+                  track.id,
+                  targetAlbum.id,
+                  position: rollbackTrackNumber,
+                  discNumber: rollbackDiscNumber,
+                );
+              } catch (_) {
+                // Best-effort rollback; preserve and rethrow original error.
+              }
+              rethrow;
             }
           }
-          rethrow;
+        } else {
+          if (currentAlbum.isNotEmpty) {
+            if (currentAlbum.toLowerCase() == desiredAlbum.toLowerCase()) {
+              previousAlbumId = targetAlbum.id;
+            } else {
+              try {
+                final prevAlbums = await albumRepository.getAlbumsByTitle(
+                  currentAlbum,
+                );
+                previousAlbumId = prevAlbums
+                    .where(
+                      (a) =>
+                          a.title.trim().toLowerCase() ==
+                          currentAlbum.toLowerCase(),
+                    )
+                    .firstOrNull
+                    ?.id;
+              } catch (_) {}
+            }
+            await trackRepository.removeTrackAlbum(track.id);
+          }
+
+          try {
+            await trackRepository.addTrackAlbum(
+              track.id,
+              targetAlbum.id,
+              position: track.trackNumber,
+              discNumber: track.discNumber,
+            );
+          } catch (_) {
+            if (previousAlbumId != null && previousAlbumId.isNotEmpty) {
+              try {
+                await trackRepository.addTrackAlbum(
+                  track.id,
+                  previousAlbumId,
+                  position: rollbackTrackNumber,
+                  discNumber: rollbackDiscNumber,
+                );
+              } catch (_) {
+                // Best-effort rollback; preserve and rethrow original error.
+              }
+            }
+            rethrow;
+          }
         }
       }
       _invalidateCoverKeys(
         coverKeys: [
           'track:${track.id}',
-          if (targetAlbumId != null && targetAlbumId.isNotEmpty)
-            'album:$targetAlbumId',
+          if (resolvedTargetAlbumId != null && resolvedTargetAlbumId.isNotEmpty)
+            'album:$resolvedTargetAlbumId',
           if (previousAlbumId != null && previousAlbumId.isNotEmpty)
             'album:$previousAlbumId',
         ],
         tileEntityIds: [
-          if (targetAlbumId != null && targetAlbumId.isNotEmpty) targetAlbumId,
+          if (resolvedTargetAlbumId != null && resolvedTargetAlbumId.isNotEmpty)
+            resolvedTargetAlbumId,
           if (previousAlbumId != null && previousAlbumId.isNotEmpty)
             previousAlbumId,
         ],
@@ -985,12 +1153,74 @@ class CoreMusicService implements MusicService {
         return null;
       }
 
-      final parsed = LyricsData.fromLrc(content);
+      final format = selected.format.trim().isNotEmpty
+          ? selected.format
+          : fullRecord.format;
+      final parsed = LyricsData.parse(content, format: format);
       return parsed.lines.isEmpty ? null : parsed;
     } on LyraBridgeException catch (e) {
       if (e.code == 404) return null;
       rethrow;
     }
+  }
+
+  @override
+  Future<List<TextAssetRecord>> getEntityTexts(
+    String entityId, {
+    String? role,
+    String? language,
+  }) async {
+    if (entityId.trim().isEmpty) return const [];
+    return textRepository.getEntityTexts(
+      entityId.trim(),
+      role: role,
+      language: language,
+    );
+  }
+
+  @override
+  Future<TextAssetRecord> getText({
+    String? textHash,
+    String? entityId,
+    String? role,
+    String? language,
+  }) {
+    return textRepository.getText(
+      textHash: textHash,
+      entityId: entityId,
+      role: role,
+      language: language,
+    );
+  }
+
+  @override
+  Future<TextAssetRecord> saveText({
+    required String entityId,
+    required String role,
+    String? content,
+    String? format,
+    String? language,
+    String? textHash,
+  }) {
+    return textRepository.saveText(
+      entityId: entityId,
+      role: role,
+      content: content,
+      format: format,
+      language: language,
+      textHash: textHash,
+    );
+  }
+
+  @override
+  Future<void> unlinkText({
+    required String entityId,
+    required String textHash,
+  }) {
+    return textRepository.unlinkText(
+      entityId: entityId,
+      textHash: textHash,
+    );
   }
 
   @override
@@ -1154,6 +1384,39 @@ class CoreMusicService implements MusicService {
       limit: limit,
       entityId: entityId,
       search: search,
+    );
+  }
+
+  @override
+  Future<void> deleteTrack(String trackId) async {
+    await trackRepository.deleteTrack(trackId);
+    _invalidateCoverKeys(coverKeys: ['track:$trackId']);
+  }
+
+  @override
+  Future<void> deleteAudio(String pcmHash) {
+    return audioRepository.deleteAudio(pcmHash);
+  }
+
+  @override
+  Future<void> deleteAsset(String fileHash) {
+    return assetRepository.deleteAsset(fileHash);
+  }
+
+  @override
+  Future<void> updateTrackAlbum(
+    String trackId,
+    String albumId, {
+    int? position,
+    int? discNumber,
+    bool clearDiscNumber = false,
+  }) {
+    return trackRepository.updateTrackAlbum(
+      trackId,
+      albumId,
+      position: position,
+      discNumber: discNumber,
+      clearDiscNumber: clearDiscNumber,
     );
   }
 

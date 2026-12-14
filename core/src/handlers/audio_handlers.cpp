@@ -5,6 +5,7 @@
 #include "audio_handlers.h"
 
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -48,12 +49,41 @@ void populate_audio_fields(T &dst, const json &params) {
     JsonHelper::assign_if_present(dst.true_peak, params, "true_peak");
 }
 
+std::string trim_optional_whitespace(std::string_view raw) {
+    const size_t start = raw.find_first_not_of(" \t\r\n");
+    if (start == std::string_view::npos) {
+        return {};
+    }
+    const size_t end = raw.find_last_not_of(" \t\r\n");
+    return std::string(raw.substr(start, end - start + 1));
+}
+
+json map_audio_repo_error(const std::string &err) {
+    if (err.starts_with("Star topology violation:") ||
+        err.starts_with("Audio conflict:") ||
+        err.starts_with("UNIQUE constraint failed") ||
+        err.find("CHECK constraint failed") != std::string::npos) {
+        return ApiResponse::error({ErrorType::Conflict, err});
+    }
+    if (err.starts_with("Audio not found") ||
+        err.starts_with("Audio ID not found") ||
+        err.starts_with("Parent Audio not found") ||
+        err.find("FOREIGN KEY constraint failed") != std::string::npos) {
+        return ApiResponse::error({ErrorType::AudioNotFound, err});
+    }
+    return ApiResponse::error({ErrorType::DatabaseError, err});
+}
+
 json handle_create_audio(IAudioRepository &audio_repo, const json &params) {
     if (auto err = JsonValidator::validate(params, audio_field_rules()); err)
         return *err;
 
     Audio audio;
     populate_audio_fields(audio, params);
+    auto trimmed_pcm = handlers::trim_required_string(audio.pcm_hash, "pcm_hash");
+    if (!trimmed_pcm) return trimmed_pcm.error();
+    audio.pcm_hash = std::move(*trimmed_pcm);
+    audio.parent_hash = trim_optional_whitespace(audio.parent_hash);
 
     auto res = audio_repo.insert(audio);
     if (res) {
@@ -63,7 +93,7 @@ json handle_create_audio(IAudioRepository &audio_repo, const json &params) {
         response["message"] = "Create Audio success.";
         return response;
     }
-    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+    return map_audio_repo_error(res.error());
 }
 
 json handle_get_audio(IAudioRepository &audio_repo, const json &params) {
@@ -71,7 +101,11 @@ json handle_get_audio(IAudioRepository &audio_repo, const json &params) {
                                            {{"pcm_hash", Type::String, true, StringFormat::SingleLineText}});
         err) return *err;
 
-    auto res = audio_repo.get(params["pcm_hash"].get<std::string>());
+    auto trimmed_pcm = handlers::trim_required_string(
+        params["pcm_hash"].get_ref<const std::string &>(), "pcm_hash");
+    if (!trimmed_pcm) return trimmed_pcm.error();
+
+    auto res = audio_repo.get(*trimmed_pcm);
     if (res) {
         return ApiResponse::success(res.value());
     }
@@ -88,6 +122,12 @@ json handle_update_audio(IAudioRepository &audio_repo, const json &params) {
 
     AudioUpdate update_data;
     populate_audio_fields(update_data, params);
+    auto trimmed_pcm = handlers::trim_required_string(update_data.pcm_hash, "pcm_hash");
+    if (!trimmed_pcm) return trimmed_pcm.error();
+    update_data.pcm_hash = std::move(*trimmed_pcm);
+    if (update_data.parent_hash.has_value()) {
+        *update_data.parent_hash = trim_optional_whitespace(*update_data.parent_hash);
+    }
     if (!update_data.has_updates()) {
         return ApiResponse::error({ErrorType::InvalidValue, "No fields provided to update."});
     }
@@ -98,11 +138,7 @@ json handle_update_audio(IAudioRepository &audio_repo, const json &params) {
         response["message"] = "Update Audio success.";
         return response;
     }
-    if (res.error().find("Audio not found") != std::string::npos ||
-        res.error().find("Audio ID not found") != std::string::npos) {
-        return ApiResponse::error({ErrorType::AudioNotFound, res.error()});
-    }
-    return ApiResponse::error({ErrorType::DatabaseError, res.error()});
+    return map_audio_repo_error(res.error());
 }
 
 json handle_list_audio(IAudioRepository &audio_repo, const json &params) {
@@ -170,6 +206,44 @@ json handle_get_audio_versions(IAudioRepository &audio_repo, ITrackRepository &t
     return ApiResponse::error({ErrorType::DatabaseError, res.error()});
 }
 
+json handle_set_family_root(IAudioRepository &audio_repo, const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"pcm_hash", Type::String, true, StringFormat::SingleLineText}});
+        err) return *err;
+
+    auto trimmed = handlers::trim_required_string(params["pcm_hash"].get_ref<const std::string &>(), "pcm_hash");
+    if (!trimmed) return trimmed.error();
+    const std::string pcm_hash = std::move(*trimmed);
+
+    auto set_res = audio_repo.set_family_root(pcm_hash);
+    if (!set_res) {
+        return map_audio_repo_error(set_res.error());
+    }
+
+    return ApiResponse::success({{"root_pcm_hash", pcm_hash},
+                                 {"previous_root_pcm_hash", set_res->previous_root_pcm_hash},
+                                 {"versions", set_res->versions}});
+}
+
+json handle_delete_audio(IAudioRepository &audio_repo, const json &params) {
+    if (auto err = JsonValidator::validate(
+            params, {{"pcm_hash", Type::String, true, StringFormat::SingleLineText}});
+        err) {
+        return *err;
+    }
+    auto trimmed = handlers::trim_required_string(params["pcm_hash"].get_ref<const std::string &>(), "pcm_hash");
+    if (!trimmed) return trimmed.error();
+    const std::string pcm_hash = std::move(*trimmed);
+
+    auto res = audio_repo.delete_audio(pcm_hash);
+    if (res) {
+        json response = ApiResponse::success({{"pcm_hash", pcm_hash}});
+        response["message"] = "Delete Audio success.";
+        return response;
+    }
+    return map_audio_repo_error(res.error());
+}
+
 } // namespace
 
 void register_audio_handlers(CommandRegistry &registry,
@@ -181,6 +255,12 @@ void register_audio_handlers(CommandRegistry &registry,
     register_command(registry, "ListAudio", [&audio_repo](const json &p) { return handle_list_audio(audio_repo, p); });
     register_command(registry, "GetAudioVersions", [&audio_repo, &track_repo](const json &p) {
         return handle_get_audio_versions(audio_repo, track_repo, p);
+    });
+    register_command(registry, "audio.set_family_root", [&audio_repo](const json &p) {
+        return handle_set_family_root(audio_repo, p);
+    });
+    register_command(registry, "audio.delete", [&audio_repo](const json &p) {
+        return handle_delete_audio(audio_repo, p);
     });
 }
 

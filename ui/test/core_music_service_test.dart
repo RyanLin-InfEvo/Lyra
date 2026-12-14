@@ -594,11 +594,13 @@ void main() {
     );
 
     test(
-      'updateTrack in non-mock mode replaces Track_Album link on same-album trackNumber update',
+      'updateTrack in non-mock mode updates Track_Album in place on same-album trackNumber update',
       () async {
-        final nonMockBridge = _NonMockTrackAlbumBridge(
-          currentAlbumTitle: 'Original Album',
-        )..currentTrackNumber = 1;
+        final nonMockBridge =
+            _NonMockTrackAlbumBridge(currentAlbumTitle: 'Original Album')
+              ..currentTrackNumber = 1
+              ..currentDiscNumber = 2
+              ..albumsById['alb-orig-1'] = 'Original Album';
         final nonMockService = CoreMusicService(bridge: nonMockBridge);
 
         final updated = await nonMockService.updateTrack(
@@ -608,15 +610,267 @@ void main() {
             title: 'Song A',
             albumTitle: 'Original Album',
             trackNumber: 9,
+            discNumber: 2,
           ),
         );
 
-        final removeIdx = nonMockBridge.commands.indexOf('RemoveTrackAlbum');
-        final addIdx = nonMockBridge.commands.indexOf('AddTrackAlbum');
-        expect(removeIdx, isNonNegative);
-        expect(addIdx, greaterThan(removeIdx));
+        expect(nonMockBridge.commands, contains('UpdateTrackAlbum'));
+        expect(nonMockBridge.commands, isNot(contains('RemoveTrackAlbum')));
+        expect(nonMockBridge.lastUpdateAlbumParams?['album_id'], 'alb-orig-1');
+        expect(nonMockBridge.lastUpdateAlbumParams?['position'], 9);
+        expect(nonMockBridge.lastUpdateAlbumParams?['disc_number'], 2);
         expect(updated.albumTitle, 'Original Album');
         expect(updated.trackNumber, 9);
+        expect(updated.discNumber, 2);
+
+        // Falls back to AddTrackAlbum when UpdateTrackAlbum reports 404.
+        final missingLinkBridge =
+            _NonMockTrackAlbumBridge(
+                currentAlbumTitle: 'Original Album',
+                failUpdateTrackAlbumNotFound: true,
+              )
+              ..currentTrackNumber = 1
+              ..albumsById['alb-orig-1'] = 'Original Album';
+        final missingLinkService = CoreMusicService(bridge: missingLinkBridge);
+        final linked = await missingLinkService.updateTrack(
+          const Track(
+            id: 'trk-core-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: 'Original Album',
+            trackNumber: 5,
+            discNumber: 3,
+          ),
+        );
+        expect(missingLinkBridge.commands, contains('UpdateTrackAlbum'));
+        expect(missingLinkBridge.commands, contains('AddTrackAlbum'));
+        expect(missingLinkBridge.commands, isNot(contains('RemoveTrackAlbum')));
+        expect(linked.trackNumber, 5);
+        expect(linked.discNumber, 3);
+      },
+    );
+
+    test(
+      'updateTrack in non-mock mode forwards discNumber on album change and scopes clear-position removal',
+      () async {
+        final moveBridge = _NonMockTrackAlbumBridge(
+          currentAlbumTitle: 'Original Album',
+        );
+        final moveService = CoreMusicService(bridge: moveBridge);
+        final moved = await moveService.updateTrack(
+          const Track(
+            id: 'trk-core-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: 'Brand New Album',
+            trackNumber: 4,
+            discNumber: 2,
+          ),
+        );
+        expect(moveBridge.lastAddAlbumParams?['disc_number'], 2);
+        expect(moved.discNumber, 2);
+
+        final clearPosBridge =
+            _NonMockTrackAlbumBridge(currentAlbumTitle: 'Original Album')
+              ..currentTrackNumber = 5
+              ..currentDiscNumber = 2
+              ..albumsById['alb-orig-1'] = 'Original Album';
+        final clearPosService = CoreMusicService(bridge: clearPosBridge);
+        final cleared = await clearPosService.updateTrack(
+          const Track(
+            id: 'trk-core-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: 'Original Album',
+            trackNumber: null,
+          ),
+        );
+        expect(clearPosBridge.lastRemoveAlbumParams?['album_id'], 'alb-orig-1');
+        expect(clearPosBridge.lastAddAlbumParams?['album_id'], 'alb-orig-1');
+        expect(clearPosBridge.lastAddAlbumParams?['disc_number'], 2);
+        expect(cleared.trackNumber, isNull);
+        expect(cleared.discNumber, 2);
+
+        final skippedBridge =
+            _NonMockTrackAlbumBridge(currentAlbumTitle: 'Original Album')
+              ..currentTrackNumber = 1
+              ..albumsById['alb-orig-1'] = 'Original Album';
+        final skippedService = CoreMusicService(bridge: skippedBridge);
+        await skippedService.updateTrack(
+          const Track(
+            id: 'trk-core-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: 'Original Album',
+            trackNumber: 8,
+            discNumber: 2,
+          ),
+          syncAlbumRelation: false,
+        );
+        expect(skippedBridge.commands, isNot(contains('UpdateTrackAlbum')));
+        expect(skippedBridge.commands, isNot(contains('RemoveTrackAlbum')));
+        expect(skippedBridge.commands, isNot(contains('AddTrackAlbum')));
+      },
+    );
+
+    test(
+      'updateTrack in non-mock mode clears trackNumber on targeted secondary album without touching primary',
+      () async {
+        // 1. Primary has (1, 1); targeted secondary clear uses alb-secondary only.
+        final bridgeWithPrimaryPos =
+            _NonMockTrackAlbumBridge(
+                currentAlbumTitle: 'Primary Album',
+                primaryAlbumId: 'alb-primary',
+              )
+              ..currentTrackNumber = 1
+              ..currentDiscNumber = 1
+              ..albumsById['alb-primary'] = 'Primary Album'
+              ..albumsById['alb-secondary'] = 'Secondary Box';
+        final service1 = CoreMusicService(bridge: bridgeWithPrimaryPos);
+        await service1.updateTrack(
+          const Track(
+            id: 'trk-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: 'Primary Album',
+            trackNumber: null,
+            discNumber: 2,
+          ),
+          targetAlbumId: 'alb-secondary',
+          previousTrackNumber: 7,
+          previousDiscNumber: 2,
+        );
+        expect(
+          bridgeWithPrimaryPos.commands,
+          isNot(contains('GetAlbumsByTitle')),
+        );
+        expect(bridgeWithPrimaryPos.lastRemoveAlbumParams, {
+          'track_id': 'trk-1',
+          'album_id': 'alb-secondary',
+        });
+        expect(bridgeWithPrimaryPos.lastAddAlbumParams, {
+          'track_id': 'trk-1',
+          'album_id': 'alb-secondary',
+          'disc_number': 2,
+        });
+        expect(bridgeWithPrimaryPos.currentTrackNumber, 1);
+        expect(bridgeWithPrimaryPos.currentDiscNumber, 1);
+
+        // 2. Primary already has (null, 1); targeted secondary clear still runs with discNumber 2.
+        final bridgeWithNullPrimaryPos =
+            _NonMockTrackAlbumBridge(
+                currentAlbumTitle: 'Primary Album',
+                primaryAlbumId: 'alb-primary',
+              )
+              ..currentTrackNumber = null
+              ..currentDiscNumber = 1
+              ..albumsById['alb-primary'] = 'Primary Album'
+              ..albumsById['alb-secondary'] = 'Secondary Box';
+        final service2 = CoreMusicService(bridge: bridgeWithNullPrimaryPos);
+        await service2.updateTrack(
+          const Track(
+            id: 'trk-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: 'Primary Album',
+            trackNumber: null,
+            discNumber: 2,
+          ),
+          targetAlbumId: 'alb-secondary',
+          previousTrackNumber: 7,
+          previousDiscNumber: 2,
+        );
+        expect(
+          bridgeWithNullPrimaryPos.commands,
+          isNot(contains('GetAlbumsByTitle')),
+        );
+        expect(bridgeWithNullPrimaryPos.lastRemoveAlbumParams, {
+          'track_id': 'trk-1',
+          'album_id': 'alb-secondary',
+        });
+        expect(bridgeWithNullPrimaryPos.lastAddAlbumParams, {
+          'track_id': 'trk-1',
+          'album_id': 'alb-secondary',
+          'disc_number': 2,
+        });
+        expect(bridgeWithNullPrimaryPos.currentTrackNumber, isNull);
+        expect(bridgeWithNullPrimaryPos.currentDiscNumber, 1);
+
+        // 3. Simultaneous clear (trackNumber: null, discNumber: null) does not inherit saved.discNumber.
+        final bridgeClearBoth =
+            _NonMockTrackAlbumBridge(
+                currentAlbumTitle: 'Primary Album',
+                primaryAlbumId: 'alb-primary',
+              )
+              ..currentTrackNumber = 1
+              ..currentDiscNumber = 1
+              ..albumsById['alb-primary'] = 'Primary Album'
+              ..albumsById['alb-secondary'] = 'Secondary Box';
+        final service3 = CoreMusicService(bridge: bridgeClearBoth);
+        await service3.updateTrack(
+          const Track(
+            id: 'trk-1',
+            pcmHash: 'pcm-core-1',
+            title: 'Song A',
+            albumTitle: 'Primary Album',
+            trackNumber: null,
+            discNumber: null,
+          ),
+          targetAlbumId: 'alb-secondary',
+          previousTrackNumber: 7,
+          previousDiscNumber: 2,
+        );
+        expect(bridgeClearBoth.lastRemoveAlbumParams, {
+          'track_id': 'trk-1',
+          'album_id': 'alb-secondary',
+        });
+        expect(bridgeClearBoth.lastAddAlbumParams?['album_id'], 'alb-secondary');
+        expect(bridgeClearBoth.lastAddAlbumParams?['position'], isNull);
+        expect(bridgeClearBoth.lastAddAlbumParams?['disc_number'], isNull);
+
+        // 4. Failed AddTrackAlbum rolls back to secondary (7, 2), never primary (1, 1).
+        final bridgeRollback =
+            _NonMockTrackAlbumBridge(
+                currentAlbumTitle: 'Primary Album',
+                primaryAlbumId: 'alb-primary',
+                failFirstAddTrackAlbum: true,
+              )
+              ..currentTrackNumber = 1
+              ..currentDiscNumber = 1
+              ..albumsById['alb-primary'] = 'Primary Album'
+              ..albumsById['alb-secondary'] = 'Secondary Box';
+        final service4 = CoreMusicService(bridge: bridgeRollback);
+        await expectLater(
+          () => service4.updateTrack(
+            const Track(
+              id: 'trk-1',
+              pcmHash: 'pcm-core-1',
+              title: 'Song A',
+              albumTitle: 'Primary Album',
+              trackNumber: null,
+              discNumber: 2,
+            ),
+            targetAlbumId: 'alb-secondary',
+            previousTrackNumber: 7,
+            previousDiscNumber: 2,
+          ),
+          throwsA(
+            isA<LyraBridgeException>().having((e) => e.code, 'code', 404),
+          ),
+        );
+        expect(bridgeRollback.commands, isNot(contains('GetAlbumsByTitle')));
+        expect(
+          bridgeRollback.commands.where((c) => c == 'AddTrackAlbum').length,
+          2,
+        );
+        expect(bridgeRollback.lastAddAlbumParams, {
+          'track_id': 'trk-1',
+          'album_id': 'alb-secondary',
+          'position': 7,
+          'disc_number': 2,
+        });
+        expect(bridgeRollback.currentTrackNumber, 1);
+        expect(bridgeRollback.currentDiscNumber, 1);
       },
     );
 
@@ -672,6 +926,7 @@ void main() {
                 failFirstAddTrackAlbum: true,
               )
               ..currentTrackNumber = 3
+              ..currentDiscNumber = 2
               ..albumsById['alb-orig-1'] = 'Original Album';
         final rollbackService = CoreMusicService(bridge: rollbackBridge);
 
@@ -683,6 +938,7 @@ void main() {
               title: 'Song A',
               albumTitle: 'Broken Target Album',
               trackNumber: 7,
+              discNumber: 4,
             ),
           ),
           throwsA(
@@ -690,13 +946,14 @@ void main() {
           ),
         );
 
-        // Verify rollback restored the original album link & track number
+        // Verify rollback restored the original album link, track number, and disc number
         expect(
           rollbackBridge.commands.where((c) => c == 'AddTrackAlbum').length,
           equals(2),
         );
         expect(rollbackBridge.currentAlbumTitle, equals('Original Album'));
         expect(rollbackBridge.currentTrackNumber, equals(3));
+        expect(rollbackBridge.currentDiscNumber, equals(2));
       },
     );
 
@@ -812,17 +1069,25 @@ class _NonMockTrackAlbumBridge extends MockLyraBridge {
   final List<String> commands = [];
   String? currentAlbumTitle;
   int? currentTrackNumber;
+  int? currentDiscNumber;
   final bool failRemoveTrackAlbum;
   final bool failAddTrackAlbum;
   final bool failFirstAddTrackAlbum;
+  final String? primaryAlbumId;
+  final bool failUpdateTrackAlbumNotFound;
   int _addTrackAlbumAttempts = 0;
   final Map<String, String> albumsById = {};
+  Map<String, dynamic>? lastAddAlbumParams;
+  Map<String, dynamic>? lastUpdateAlbumParams;
+  Map<String, dynamic>? lastRemoveAlbumParams;
 
   _NonMockTrackAlbumBridge({
     this.currentAlbumTitle,
+    this.primaryAlbumId,
     this.failRemoveTrackAlbum = false,
     this.failAddTrackAlbum = false,
     this.failFirstAddTrackAlbum = false,
+    this.failUpdateTrackAlbumNotFound = false,
   });
 
   @override
@@ -851,9 +1116,13 @@ class _NonMockTrackAlbumBridge extends MockLyraBridge {
             'title': 'Song A',
             'album_title': currentAlbumTitle,
             'track_number': currentTrackNumber,
+            'disc_number': currentDiscNumber,
           },
         };
       case 'RemoveTrackAlbum':
+        lastRemoveAlbumParams = params == null
+            ? null
+            : Map<String, dynamic>.from(params);
         if (failRemoveTrackAlbum) {
           return {
             'code': 500,
@@ -861,8 +1130,34 @@ class _NonMockTrackAlbumBridge extends MockLyraBridge {
             'error': {'type': 'DatabaseError', 'message': 'DB locked'},
           };
         }
-        currentAlbumTitle = null;
-        currentTrackNumber = null;
+        final removedAlbumId = params?['album_id'] as String?;
+        if (primaryAlbumId == null ||
+            removedAlbumId == null ||
+            removedAlbumId == primaryAlbumId) {
+          currentAlbumTitle = null;
+          currentTrackNumber = null;
+          currentDiscNumber = null;
+        }
+        return {'code': 200, 'status': 'success', 'data': {}};
+      case 'UpdateTrackAlbum':
+        lastUpdateAlbumParams = params == null
+            ? null
+            : Map<String, dynamic>.from(params);
+        if (failUpdateTrackAlbumNotFound) {
+          return {
+            'code': 404,
+            'status': 'error',
+            'error': {'type': 'RelationNotFound', 'message': 'Link missing'},
+          };
+        }
+        final updatedAlbumId = params?['album_id'] as String? ?? '';
+        currentAlbumTitle = albumsById[updatedAlbumId] ?? currentAlbumTitle;
+        if (params != null && params.containsKey('position')) {
+          currentTrackNumber = params['position'] as int?;
+        }
+        if (params != null && params.containsKey('disc_number')) {
+          currentDiscNumber = params['disc_number'] as int?;
+        }
         return {'code': 200, 'status': 'success', 'data': {}};
       case 'GetAlbumsByTitle':
         final title = (params?['title'] as String? ?? '').toLowerCase();
@@ -890,9 +1185,15 @@ class _NonMockTrackAlbumBridge extends MockLyraBridge {
             'error': {'type': 'AlbumNotFound', 'message': 'Album missing'},
           };
         }
+        lastAddAlbumParams = params == null
+            ? null
+            : Map<String, dynamic>.from(params);
         final albumId = params?['album_id'] as String? ?? '';
-        currentAlbumTitle = albumsById[albumId];
-        currentTrackNumber = params?['position'] as int?;
+        if (primaryAlbumId == null || albumId == primaryAlbumId) {
+          currentAlbumTitle = albumsById[albumId];
+          currentTrackNumber = params?['position'] as int?;
+          currentDiscNumber = params?['disc_number'] as int?;
+        }
         return {'code': 201, 'status': 'success', 'data': {}};
       case 'GetTrackCover':
         return {

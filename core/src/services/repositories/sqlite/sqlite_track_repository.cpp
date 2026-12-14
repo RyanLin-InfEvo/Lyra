@@ -5,7 +5,10 @@
 #include "sqlite_track_repository.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <string_view>
 #include <vector>
@@ -179,7 +182,7 @@ constexpr const char *kTrackPrimaryAlbumJoin =
     " AND tal_primary.album_id = ( "
     "     SELECT tal2.album_id FROM Track_Album tal2 "
     "     WHERE tal2.track_id = t.id "
-    "     ORDER BY (tal2.position IS NULL) ASC, tal2.position ASC, "
+    "     ORDER BY COALESCE(tal2.disc_number, 1) ASC, (tal2.position IS NULL) ASC, tal2.position ASC, "
     "              tal2.album_id ASC "
     "     LIMIT 1 "
     " ) "
@@ -188,7 +191,7 @@ constexpr const char *kTrackPrimaryAlbumJoin =
 std::string build_hydrated_track_sql(std::string_view where_and_order_clause) {
     std::string sql = "SELECT ";
     sql += kTrackHydratedSelectCols;
-    sql += "tal_primary.position AS track_number FROM Track t ";
+    sql += "tal_primary.position AS track_number, tal_primary.disc_number AS disc_number FROM Track t ";
     sql += track_hydrated_common_joins();
     sql += kTrackPrimaryAlbumJoin;
     sql += where_and_order_clause;
@@ -216,15 +219,58 @@ tl::expected<void, std::string> SqliteTrackRepository::update(const TrackUpdate 
     try {
         return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
             auto &db = m_context.get_db();
-            if (!record_exists(db, "SELECT 1 FROM Track WHERE id = ?", update_data.id)) {
-                return tl::unexpected("Track ID not found.");
+            std::string existing_pcm_hash;
+            {
+                SQLite::Statement track_stmt(db, "SELECT pcm_hash FROM Track WHERE id = ?");
+                track_stmt.bind(1, update_data.id);
+                if (!track_stmt.executeStep()) {
+                    return tl::unexpected("Track ID not found.");
+                }
+                if (!track_stmt.getColumn(0).isNull()) {
+                    existing_pcm_hash = track_stmt.getColumn(0).getString();
+                }
+                track_stmt.reset();
             }
             if (!update_data.clear_work_id && update_data.work_id.has_value()) {
                 if (!record_exists(db, "SELECT 1 FROM Work WHERE id = ?", *update_data.work_id)) {
                     return tl::unexpected("Work not found.");
                 }
             }
-            return SqliteEntityRepository::update(update_data);
+            if (update_data.pcm_hash.has_value() &&
+                !record_exists(db, "SELECT 1 FROM Audio WHERE pcm_hash = ?", *update_data.pcm_hash)) {
+                SQLite::Statement fk_stmt(db, "PRAGMA foreign_keys");
+                const bool fk_enabled = fk_stmt.executeStep() && fk_stmt.getColumn(0).getInt() != 0;
+                fk_stmt.reset();
+                if (fk_enabled) {
+                    return tl::unexpected("Audio not found: " + *update_data.pcm_hash);
+                }
+            }
+            TrackUpdate effective_update = update_data;
+            if (effective_update.pcm_hash.has_value() &&
+                *effective_update.pcm_hash != existing_pcm_hash &&
+                !effective_update.duration.has_value() &&
+                !effective_update.clear_duration) {
+                SQLite::Statement audio_stmt(db, "SELECT duration FROM Audio WHERE pcm_hash = ?");
+                audio_stmt.bind(1, *effective_update.pcm_hash);
+                if (audio_stmt.executeStep()) {
+                    if (audio_stmt.getColumn(0).isNull()) {
+                        effective_update.clear_duration = true;
+                    } else {
+                        const double duration_sec = audio_stmt.getColumn(0).getDouble();
+                        if (std::isfinite(duration_sec) && duration_sec >= 0.0) {
+                            const double rounded_ms = std::round(duration_sec * 1000.0);
+                            constexpr double kMaxDurationMs =
+                                static_cast<double>(std::numeric_limits<uint32_t>::max());
+                            const double clamped_ms = std::min(rounded_ms, kMaxDurationMs);
+                            effective_update.duration = static_cast<uint32_t>(std::llround(clamped_ms));
+                        } else {
+                            effective_update.clear_duration = true;
+                        }
+                    }
+                }
+                audio_stmt.reset();
+            }
+            return SqliteEntityRepository::update(effective_update);
         });
     } catch (const std::exception &e) {
         return tl::unexpected(e.what());
@@ -293,7 +339,7 @@ tl::expected<PaginatedResult<Track>, std::string> SqliteTrackRepository::list(
         const std::string count_sql = "SELECT COUNT(*) FROM \"Track\"" + where_clause;
         std::string select_sql = "SELECT ";
         select_sql += kTrackHydratedSelectCols;
-        select_sql += "tal_primary.position AS track_number FROM (SELECT * FROM \"Track\"";
+        select_sql += "tal_primary.position AS track_number, tal_primary.disc_number AS disc_number FROM (SELECT * FROM \"Track\"";
         select_sql += where_clause;
         select_sql += R"( ORDER BY "title" ASC, "id" ASC LIMIT ? OFFSET ?) t )";
         select_sql += track_hydrated_common_joins();
@@ -433,6 +479,7 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
         }
 
         // 3. Sort key expression & join for `paged` CTE.
+        std::string disc_sort_expr;
         std::string sort_key_expr;
         std::string paged_extra_join;
         std::vector<std::string> paged_sort_binds;
@@ -464,7 +511,7 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
                         "(SELECT al_sort.title FROM Track_Album tal_sort "
                         " INNER JOIN Album al_sort ON al_sort.id = tal_sort.album_id "
                         " WHERE tal_sort.track_id = t.id "
-                        " ORDER BY (tal_sort.position IS NULL) ASC, tal_sort.position ASC, tal_sort.album_id ASC "
+                        " ORDER BY COALESCE(tal_sort.disc_number, 1) ASC, (tal_sort.position IS NULL) ASC, tal_sort.position ASC, tal_sort.album_id ASC "
                         " LIMIT 1)";
                 }
                 is_text_sort = true;
@@ -490,15 +537,24 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
                         " WHERE pt_sort.playlist_id = ? AND pt_sort.track_id = t.id LIMIT 1)";
                     paged_sort_binds.push_back(*query.playlist_id);
                 } else if (query.album_id.has_value()) {
+                    disc_sort_expr =
+                        "(SELECT COALESCE(tal_sort.disc_number, 1) FROM Track_Album tal_sort "
+                        " WHERE tal_sort.album_id = ? AND tal_sort.track_id = t.id LIMIT 1)";
+                    paged_sort_binds.push_back(*query.album_id);
                     sort_key_expr =
                         "(SELECT tal_sort.position FROM Track_Album tal_sort "
                         " WHERE tal_sort.album_id = ? AND tal_sort.track_id = t.id LIMIT 1)";
                     paged_sort_binds.push_back(*query.album_id);
                 } else {
+                    disc_sort_expr =
+                        "(SELECT COALESCE(tal_sort.disc_number, 1) FROM Track_Album tal_sort "
+                        " WHERE tal_sort.track_id = t.id "
+                        " ORDER BY COALESCE(tal_sort.disc_number, 1) ASC, (tal_sort.position IS NULL) ASC, tal_sort.position ASC, tal_sort.album_id ASC "
+                        " LIMIT 1)";
                     sort_key_expr =
                         "(SELECT tal_sort.position FROM Track_Album tal_sort "
                         " WHERE tal_sort.track_id = t.id "
-                        " ORDER BY (tal_sort.position IS NULL) ASC, tal_sort.position ASC, tal_sort.album_id ASC "
+                        " ORDER BY COALESCE(tal_sort.disc_number, 1) ASC, (tal_sort.position IS NULL) ASC, tal_sort.position ASC, tal_sort.album_id ASC "
                         " LIMIT 1)";
                 }
                 break;
@@ -518,10 +574,20 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
         // 4. Single batch projection query over the paginated rows.
         std::string sql = filtered_cte;
         sql += ", paged AS (SELECT t.*, ";
+        if (!disc_sort_expr.empty()) {
+            sql += disc_sort_expr;
+            sql += " AS _disc_sort_key, ";
+        }
         sql += sort_key_expr;
         sql += " AS _sort_key FROM filtered f INNER JOIN Track t ON t.id = f.id ";
         sql += paged_extra_join;
-        sql += "ORDER BY (_sort_key IS NULL) ASC, _sort_key";
+        sql += "ORDER BY ";
+        if (!disc_sort_expr.empty()) {
+            sql += "(_disc_sort_key IS NULL) ASC, _disc_sort_key ";
+            sql += dir_sql;
+            sql += ", ";
+        }
+        sql += "(_sort_key IS NULL) ASC, _sort_key";
         sql += collate_sql;
         sql += dir_sql;
         sql += ", t.id ASC LIMIT ? OFFSET ?) ";
@@ -538,8 +604,8 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
                "al.id AS album_id, "
                "al.title AS album_title, ";
         sql += query.album_id.has_value()
-                   ? "tal_anchor.position AS track_number, "
-                   : "tal_primary.position AS track_number, ";
+                   ? "tal_anchor.position AS track_number, tal_anchor.disc_number AS disc_number, "
+                   : "tal_primary.position AS track_number, tal_primary.disc_number AS disc_number, ";
         sql += "CASE WHEN au.pcm_hash IS NULL THEN 0 ELSE ("
                "  SELECT COUNT(*) FROM Audio a_ver "
                "  WHERE a_ver.pcm_hash = COALESCE(au.parent_hash, au.pcm_hash) "
@@ -577,7 +643,13 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
         } else {
             sql += kTrackPrimaryAlbumJoin;
         }
-        sql += "ORDER BY (t._sort_key IS NULL) ASC, t._sort_key";
+        sql += "ORDER BY ";
+        if (!disc_sort_expr.empty()) {
+            sql += "(t._disc_sort_key IS NULL) ASC, t._disc_sort_key ";
+            sql += dir_sql;
+            sql += ", ";
+        }
+        sql += "(t._sort_key IS NULL) ASC, t._sort_key";
         sql += collate_sql;
         sql += dir_sql;
         sql += ", t.id ASC";
@@ -691,13 +763,13 @@ tl::expected<std::vector<Track>, std::string> SqliteTrackRepository::get_by_albu
         // a generic primary-album subquery so multi-album tracks reflect this album's position.
         std::string sql = "SELECT ";
         sql += kTrackHydratedSelectCols;
-        sql += "tal.position AS track_number "
+        sql += "tal.position AS track_number, tal.disc_number AS disc_number "
                "FROM Track_Album tal "
                "INNER JOIN Track t ON t.id = tal.track_id "
                "INNER JOIN Album al ON al.id = tal.album_id ";
         sql += track_hydrated_common_joins();
         sql += "WHERE tal.album_id = ? "
-               "ORDER BY (tal.position IS NULL) ASC, tal.position ASC, COALESCE(t.title, '') ASC, t.id ASC";
+               "ORDER BY COALESCE(tal.disc_number, 1) ASC, (tal.position IS NULL) ASC, tal.position ASC, COALESCE(t.title, '') ASC, t.id ASC";
 
         SQLite::Statement query(db, sql);
         query.bind(1, album_id);
@@ -716,7 +788,7 @@ tl::expected<std::vector<Track>, std::string> SqliteTrackRepository::get_by_arti
 
         std::string sql = "SELECT ";
         sql += kTrackHydratedSelectCols;
-        sql += "tal_primary.position AS track_number "
+        sql += "tal_primary.position AS track_number, tal_primary.disc_number AS disc_number "
                "FROM Track_Artist ta_filter "
                "INNER JOIN Track t ON t.id = ta_filter.track_id ";
         sql += track_hydrated_common_joins();
@@ -764,13 +836,17 @@ void SqliteTrackRepository::build_update(SqliteUpdateBuilder &builder, const Tra
     } else {
         builder.set("work_id", data.work_id);
     }
+    if (data.clear_duration) {
+        builder.set_null("duration");
+    } else {
+        builder.set("duration", data.duration);
+    }
     builder.set("pcm_hash", data.pcm_hash)
         .set("title", data.title)
         .set("recording_year", data.recording_year)
         .set("recording_month", data.recording_month)
         .set("recording_day", data.recording_day)
         .set("recording_location", data.recording_location)
-        .set("duration", data.duration)
         .set("isrc", data.isrc)
         .set("musicbrainz_id", data.musicbrainz_id)
         .set("ytm_id", data.ytm_id)
@@ -893,12 +969,14 @@ tl::expected<void, std::string> SqliteTrackRepository::add_album(const TrackAlbu
                 SQLite::Statement check_album(db, "SELECT 1 FROM Album WHERE id = ?");
                 check_album.bind(1, params.album_id);
                 if (!check_album.executeStep()) {
+                    check_album.reset();
                     return tl::unexpected("Target Album not found.");
                 }
+                check_album.reset();
             }
 
             SQLite::Statement query(
-                db, "INSERT OR REPLACE INTO Track_Album (track_id, album_id, position) VALUES (?, ?, ?)");
+                db, "INSERT OR REPLACE INTO Track_Album (track_id, album_id, position, disc_number) VALUES (?, ?, ?, ?)");
             query.bind(1, params.track_id);
             query.bind(2, params.album_id);
             if (params.position) {
@@ -906,7 +984,13 @@ tl::expected<void, std::string> SqliteTrackRepository::add_album(const TrackAlbu
             } else {
                 query.bind(3);
             }
+            if (params.disc_number) {
+                query.bind(4, *params.disc_number);
+            } else {
+                query.bind(4);
+            }
             query.exec();
+            query.reset();
 
             return touch_entity(params.track_id);
         });
@@ -967,17 +1051,38 @@ tl::expected<void, std::string> SqliteTrackRepository::update_album(const TrackA
         return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
             auto &db = m_context.get_db();
 
-            SQLite::Statement query(
-                db, "UPDATE Track_Album SET position = COALESCE(?, position) WHERE track_id = ? AND album_id = ?");
-            if (params.position) {
-                query.bind(1, *params.position);
-            } else {
-                query.bind(1);
+            std::string sql = "UPDATE Track_Album SET ";
+            std::vector<std::string> sets;
+            if (params.position.has_value()) {
+                sets.emplace_back("position = ?");
             }
-            query.bind(2, params.track_id);
-            query.bind(3, params.album_id);
+            if (params.clear_disc_number || params.disc_number.has_value()) {
+                sets.emplace_back("disc_number = ?");
+            }
+            if (sets.empty()) {
+                return tl::unexpected("No fields provided to update.");
+            }
+            for (size_t i = 0; i < sets.size(); ++i) {
+                if (i > 0) sql += ", ";
+                sql += sets[i];
+            }
+            sql += " WHERE track_id = ? AND album_id = ?";
+            SQLite::Statement query(db, sql);
+            int bind_idx = 1;
+            if (params.position.has_value()) {
+                query.bind(bind_idx++, *params.position);
+            }
+            if (params.clear_disc_number) {
+                query.bind(bind_idx++);
+            } else if (params.disc_number.has_value()) {
+                query.bind(bind_idx++, *params.disc_number);
+            }
+            query.bind(bind_idx++, params.track_id);
+            query.bind(bind_idx, params.album_id);
 
-            if (query.exec() == 0) {
+            const int affected = query.exec();
+            query.reset();
+            if (affected == 0) {
                 return tl::unexpected("Relation not found. Cannot update.");
             }
 
@@ -996,6 +1101,36 @@ tl::expected<std::optional<std::string>, std::string> SqliteTrackRepository::get
         query.bind(1, track_id);
         return SqliteHelper::fetch_one(query, [](SQLite::Statement &q) {
             return q.getColumn("album_id").getString();
+        });
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
+}
+
+tl::expected<void, std::string> SqliteTrackRepository::delete_track(const std::string &track_id) {
+    try {
+        return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
+            auto &db = m_context.get_db();
+            {
+                SQLite::Statement del_track(db, "DELETE FROM Track WHERE id = ?");
+                del_track.bind(1, track_id);
+                const int affected = del_track.exec();
+                del_track.reset();
+                if (affected == 0) {
+                    return tl::unexpected("Track not found.");
+                }
+            }
+            {
+                SQLite::Statement del_entity(
+                    db, "DELETE FROM Entity WHERE id = ? AND entity_type = 'track'");
+                del_entity.bind(1, track_id);
+                const int affected = del_entity.exec();
+                del_entity.reset();
+                if (affected == 0) {
+                    return tl::unexpected("Track not found.");
+                }
+            }
+            return {};
         });
     } catch (const std::exception &e) {
         return tl::unexpected(e.what());

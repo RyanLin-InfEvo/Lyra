@@ -1736,7 +1736,7 @@ void main() {
     });
 
     testWidgets(
-      'Prune Orphans button is disabled when casController.orphanedCount == 0',
+      'Prune Orphans button remains enabled when casController.orphanedCount == 0',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 1000);
         tester.view.devicePixelRatio = 1.0;
@@ -1759,7 +1759,7 @@ void main() {
         final pruneBtn = tester.widget<LyraButton>(
           find.widgetWithText(LyraButton, 'Prune Orphans'),
         );
-        expect(pruneBtn.onPressed, isNull);
+        expect(pruneBtn.onPressed, isNotNull);
       },
     );
 

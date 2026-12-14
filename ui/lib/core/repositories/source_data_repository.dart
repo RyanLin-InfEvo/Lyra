@@ -26,9 +26,15 @@ class SourceDataRepository extends BaseRepository {
 
   /// Creates a new source provenance data record.
   Future<SourceData> createSourceData(SourceData sourceData) async {
+    final payload = <String, dynamic>{
+      'file_hash': sourceData.fileHash.trim(),
+      'source_type': sourceData.sourceType,
+      'original_path': sourceData.originalPath,
+      'note': sourceData.note,
+    };
     final response = await bridge.executeCommand(
       'source_data.create',
-      sourceData.toJson(),
+      payload,
     );
     final data = unpackMap(response);
     return SourceData.fromJson(data);

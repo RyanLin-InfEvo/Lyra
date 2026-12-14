@@ -292,171 +292,211 @@ class _LyraAppState extends State<LyraApp> {
     super.dispose();
   }
 
+  ShadThemeData _buildShadTheme({
+    required bool isDark,
+    required LyraThemeTokens tokens,
+    required String accentColor,
+    required LyraPerformanceConfig perf,
+    required bool systemDisableAnimations,
+  }) {
+    final menuAnimDuration = perf.duration(
+      const Duration(milliseconds: 100),
+      systemDisableAnimations: systemDisableAnimations,
+    );
+    final menuReverseDuration = perf.duration(
+      const Duration(milliseconds: 60),
+      systemDisableAnimations: systemDisableAnimations,
+    );
+    final menuBackdropFilter = perf.backdropFilter;
+    final switchDuration = perf.duration(
+      const Duration(milliseconds: 180),
+      systemDisableAnimations: systemDisableAnimations,
+    );
+    final popoverReverseDuration = perf.duration(
+      const Duration(milliseconds: 30),
+      systemDisableAnimations: systemDisableAnimations,
+    );
+    final colorScheme = deriveShadColorScheme(
+      accentColor,
+      isDark ? Brightness.dark : Brightness.light,
+    );
+    return ShadThemeData(
+      brightness: isDark ? Brightness.dark : Brightness.light,
+      colorScheme: colorScheme,
+      secondaryButtonTheme: ShadButtonTheme(
+        backgroundColor: tokens.secondary,
+        hoverBackgroundColor: tokens.isDark
+            ? LyraColors.charcoal700
+            : tokens.secondary.elevate(6, isDark: tokens.isDark),
+        foregroundColor: tokens.text,
+      ),
+      outlineButtonTheme: ShadButtonTheme(
+        foregroundColor: tokens.text,
+        hoverForegroundColor: tokens.text,
+        hoverBackgroundColor: tokens.accent,
+      ),
+      ghostButtonTheme: ShadButtonTheme(
+        hoverBackgroundColor: tokens.accent,
+        foregroundColor: tokens.textMuted,
+        hoverForegroundColor: tokens.text,
+      ),
+      switchTheme: ShadSwitchTheme(
+        duration: switchDuration == Duration.zero
+            ? const Duration(milliseconds: 1)
+            : switchDuration,
+      ),
+      popoverTheme: ShadPopoverTheme(
+        reverseDuration: popoverReverseDuration == Duration.zero
+            ? const Duration(milliseconds: 1)
+            : popoverReverseDuration,
+      ),
+      contextMenuTheme: ShadContextMenuTheme(
+        constraints: const BoxConstraints(minWidth: 180),
+        padding: const EdgeInsets.symmetric(vertical: 4.0, horizontal: 4.0),
+        itemPadding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 6.0),
+        popoverReverseDuration: menuReverseDuration,
+        filter: menuBackdropFilter,
+        effects: menuAnimDuration > Duration.zero
+            ? [
+                FadeEffect(
+                  duration: menuAnimDuration,
+                  curve: Curves.easeOutCubic,
+                ),
+                ScaleEffect(
+                  begin: const Offset(0.98, 0.98),
+                  end: const Offset(1.0, 1.0),
+                  duration: menuAnimDuration,
+                  curve: Curves.easeOutCubic,
+                ),
+              ]
+            : const [],
+        decoration: ShadDecoration(
+          color: perf.surfaceColor(
+            tokens.card,
+            translucentAlpha: menuBackdropFilter != null
+                ? (isDark ? 0.72 : 0.80)
+                : 0.92,
+          ),
+          border: ShadBorder.all(
+            color: perf.surfaceColor(tokens.border, translucentAlpha: 0.8),
+            width: 1.0,
+            radius: BorderRadius.circular(6.0),
+          ),
+        ),
+        // When ShadPopover wraps ShadDecorator inside ClipRRect(BackdropFilter),
+        // any BoxShadow on ShadDecorator gets clipped inward and muddies the
+        // frosted glass interior. Omit shadows when backdrop blur is active.
+        shadows: menuBackdropFilter != null
+            ? const []
+            : perf.shadows([
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.20),
+                  blurRadius: 16.0,
+                  offset: const Offset(0, 8),
+                  spreadRadius: -2.0,
+                ),
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.12),
+                  blurRadius: 6.0,
+                  offset: const Offset(0, 2),
+                  spreadRadius: 0,
+                ),
+              ]),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return ShadApp(
-      title: 'Lyra Desktop',
-      debugShowCheckedModeBanner: false,
-      home: ValueListenableBuilder<ThemeMode>(
-        valueListenable: _themeModeNotifier,
-        builder: (context, themeMode, _) {
-          final platformBrightness =
-              MediaQuery.maybePlatformBrightnessOf(context) ??
-              WidgetsBinding.instance.platformDispatcher.platformBrightness;
-          final isDark =
-              themeMode == ThemeMode.dark ||
-              (themeMode == ThemeMode.system &&
-                  platformBrightness == Brightness.dark);
-          final accentColor = widget.preferencesService?.accentColor ?? 'zinc';
-          final perf = _currentPerformanceConfig;
-          final systemDisableAnimations =
-              MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-          final menuAnimDuration = perf.duration(
-            const Duration(milliseconds: 100),
-            systemDisableAnimations: systemDisableAnimations,
-          );
-          final menuReverseDuration = perf.duration(
-            const Duration(milliseconds: 60),
-            systemDisableAnimations: systemDisableAnimations,
-          );
-          // ShadPopover.initState() initializes its AnimationController with
-          // Animate.defaultDuration before ShadPortal mounts ShadAnimate.
-          // Syncing Animate.defaultDuration ensures the very first open of any
-          // context menu or popover honors the scaled duration instead of 300ms.
-          Animate.defaultDuration = menuAnimDuration == Duration.zero
-              ? const Duration(milliseconds: 1)
-              : menuAnimDuration;
-          final menuBackdropFilter = perf.backdropFilter;
-          final tokens = deriveLyraThemeTokens(accentColor, isDark);
-          final colorScheme = deriveShadColorScheme(
-            accentColor,
-            isDark ? Brightness.dark : Brightness.light,
-          );
-          final shadTheme = ShadThemeData(
-            brightness: isDark ? Brightness.dark : Brightness.light,
-            colorScheme: colorScheme,
-            secondaryButtonTheme: ShadButtonTheme(
-              backgroundColor: tokens.secondary,
-              hoverBackgroundColor: tokens.isDark
-                  ? LyraColors.charcoal700
-                  : tokens.secondary.elevate(6, isDark: tokens.isDark),
-              foregroundColor: tokens.text,
-            ),
-            outlineButtonTheme: ShadButtonTheme(
-              foregroundColor: tokens.text,
-              hoverForegroundColor: tokens.text,
-              hoverBackgroundColor: tokens.accent,
-            ),
-            ghostButtonTheme: ShadButtonTheme(
-              hoverBackgroundColor: tokens.accent,
-              foregroundColor: tokens.textMuted,
-              hoverForegroundColor: tokens.text,
-            ),
-            switchTheme: ShadSwitchTheme(
-              duration:
-                  perf.duration(
-                        const Duration(milliseconds: 180),
-                        systemDisableAnimations: systemDisableAnimations,
-                      ) ==
-                      Duration.zero
-                  ? const Duration(milliseconds: 1)
-                  : perf.duration(
-                      const Duration(milliseconds: 180),
-                      systemDisableAnimations: systemDisableAnimations,
-                    ),
-            ),
-            popoverTheme: ShadPopoverTheme(
-              reverseDuration:
-                  perf.duration(
-                        const Duration(milliseconds: 30),
-                        systemDisableAnimations: systemDisableAnimations,
-                      ) ==
-                      Duration.zero
-                  ? const Duration(milliseconds: 1)
-                  : perf.duration(
-                      const Duration(milliseconds: 30),
-                      systemDisableAnimations: systemDisableAnimations,
-                    ),
-            ),
-            contextMenuTheme: ShadContextMenuTheme(
-              constraints: const BoxConstraints(minWidth: 180),
-              padding: const EdgeInsets.symmetric(
-                vertical: 4.0,
-                horizontal: 4.0,
-              ),
-              itemPadding: const EdgeInsets.symmetric(
-                horizontal: 8.0,
-                vertical: 6.0,
-              ),
-              popoverReverseDuration: menuReverseDuration,
-              filter: menuBackdropFilter,
-              effects: menuAnimDuration > Duration.zero
-                  ? [
-                      FadeEffect(
-                        duration: menuAnimDuration,
-                        curve: Curves.easeOutCubic,
-                      ),
-                      ScaleEffect(
-                        begin: const Offset(0.98, 0.98),
-                        end: const Offset(1.0, 1.0),
-                        duration: menuAnimDuration,
-                        curve: Curves.easeOutCubic,
-                      ),
-                    ]
-                  : const [],
-              decoration: ShadDecoration(
-                color: perf.surfaceColor(
-                  tokens.card,
-                  translucentAlpha: menuBackdropFilter != null
-                      ? (isDark ? 0.72 : 0.80)
-                      : 0.92,
-                ),
-                border: ShadBorder.all(
-                  color: perf.surfaceColor(
-                    tokens.border,
-                    translucentAlpha: 0.8,
-                  ),
-                  width: 1.0,
-                  radius: BorderRadius.circular(6.0),
-                ),
-              ),
-              // When ShadPopover wraps ShadDecorator inside ClipRRect(BackdropFilter),
-              // any BoxShadow on ShadDecorator gets clipped inward and muddies the
-              // frosted glass interior. Omit shadows when backdrop blur is active.
-              shadows: menuBackdropFilter != null
-                  ? const []
-                  : perf.shadows([
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.20),
-                        blurRadius: 16.0,
-                        offset: const Offset(0, 8),
-                        spreadRadius: -2.0,
-                      ),
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.12),
-                        blurRadius: 6.0,
-                        offset: const Offset(0, 2),
-                        spreadRadius: 0,
-                      ),
-                    ]),
-            ),
-          );
+    final accentColor = widget.preferencesService?.accentColor ?? 'zinc';
+    final perf = _currentPerformanceConfig;
+    final outerDisableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final outerMenuAnimDuration = perf.duration(
+      const Duration(milliseconds: 100),
+      systemDisableAnimations: outerDisableAnimations,
+    );
+    // ShadPopover.initState() initializes its AnimationController with
+    // Animate.defaultDuration before ShadPortal mounts ShadAnimate.
+    // Syncing Animate.defaultDuration ensures the very first open of any
+    // context menu or popover honors the scaled duration instead of 300ms.
+    Animate.defaultDuration = outerMenuAnimDuration == Duration.zero
+        ? const Duration(milliseconds: 1)
+        : outerMenuAnimDuration;
+    final lightTokens = deriveLyraThemeTokens(accentColor, false);
+    final darkTokens = deriveLyraThemeTokens(accentColor, true);
+    final lightShadTheme = _buildShadTheme(
+      isDark: false,
+      tokens: lightTokens,
+      accentColor: accentColor,
+      perf: perf,
+      systemDisableAnimations: outerDisableAnimations,
+    );
+    final darkShadTheme = _buildShadTheme(
+      isDark: true,
+      tokens: darkTokens,
+      accentColor: accentColor,
+      perf: perf,
+      systemDisableAnimations: outerDisableAnimations,
+    );
 
-          return ShadTheme(
-            data: shadTheme,
-            child: LyraDesignSystemScope(
-              factory: _shadcnFactory,
-              tokens: tokens,
-              performance: perf,
-              themeModeNotifier: _themeModeNotifier,
-              child: AppShell(
-                musicService: _musicService,
-                preferencesService: widget.preferencesService,
-              ),
-            ),
-          );
-        },
-      ),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: _themeModeNotifier,
+      builder: (context, themeMode, _) {
+        return ShadApp(
+          title: 'Lyra Desktop',
+          debugShowCheckedModeBanner: false,
+          themeMode: themeMode,
+          theme: lightShadTheme,
+          darkTheme: darkShadTheme,
+          home: Builder(
+            builder: (homeContext) {
+              final platformBrightness =
+                  MediaQuery.maybePlatformBrightnessOf(homeContext) ??
+                  WidgetsBinding.instance.platformDispatcher.platformBrightness;
+              final isDark =
+                  themeMode == ThemeMode.dark ||
+                  (themeMode == ThemeMode.system &&
+                      platformBrightness == Brightness.dark);
+              final systemDisableAnimations =
+                  MediaQuery.maybeDisableAnimationsOf(homeContext) ??
+                  outerDisableAnimations;
+              final menuAnimDuration = perf.duration(
+                const Duration(milliseconds: 100),
+                systemDisableAnimations: systemDisableAnimations,
+              );
+              Animate.defaultDuration = menuAnimDuration == Duration.zero
+                  ? const Duration(milliseconds: 1)
+                  : menuAnimDuration;
+              final tokens = isDark ? darkTokens : lightTokens;
+              final shadTheme =
+                  systemDisableAnimations == outerDisableAnimations
+                  ? (isDark ? darkShadTheme : lightShadTheme)
+                  : _buildShadTheme(
+                      isDark: isDark,
+                      tokens: tokens,
+                      accentColor: accentColor,
+                      perf: perf,
+                      systemDisableAnimations: systemDisableAnimations,
+                    );
+
+              return ShadTheme(
+                data: shadTheme,
+                child: LyraDesignSystemScope(
+                  factory: _shadcnFactory,
+                  tokens: tokens,
+                  performance: perf,
+                  themeModeNotifier: _themeModeNotifier,
+                  child: AppShell(
+                    musicService: _musicService,
+                    preferencesService: widget.preferencesService,
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 }

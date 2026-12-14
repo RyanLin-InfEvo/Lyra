@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +17,7 @@ import 'package:ui/design_system/widgets/lyra_input.dart';
 import 'package:ui/features/albums/album_detail_view.dart';
 import 'package:ui/features/albums/albums_view.dart';
 import 'package:ui/features/artists/artist_detail_view.dart';
+import 'package:ui/features/works/work_detail_view.dart';
 import 'package:ui/features/artists/artists_view.dart';
 import 'package:ui/features/cas_pool/cas_view.dart';
 import 'package:ui/features/common/context_menu_coordinator.dart';
@@ -29,6 +32,8 @@ import 'package:ui/features/models/work.dart';
 import 'package:ui/features/playlists/playlist_detail_view.dart';
 import 'package:ui/features/playlists/playlists_view.dart';
 import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/core/repositories/track_repository.dart';
+import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 import 'package:ui/features/settings/services/preferences_service.dart';
@@ -141,6 +146,7 @@ class _DuplicatePlaylistMusicService extends CoreMusicService {
 
 Widget _buildAppShellTest({
   MusicService? service,
+  PlaybackQueueController? playbackController,
   ValueNotifier<ThemeMode>? themeNotifier,
   Curve? nowPlayingCurve,
   Duration? nowPlayingDuration,
@@ -177,6 +183,7 @@ Widget _buildAppShellTest({
             themeModeNotifier: themeModeNotifier,
             child: AppShell(
               musicService: musicService,
+              playbackController: playbackController,
               nowPlayingCurve: nowPlayingCurve ?? LyraAnimation.defaultCurve,
               nowPlayingDuration: nowPlayingDuration ?? LyraAnimation.sheet,
               preferencesService: preferencesService,
@@ -562,9 +569,14 @@ void main() {
       expect(shellState.selectedTagId, isNull);
       expect(shellState.selectedTagIds, isEmpty);
       expect(shellState.selectedPlaylistId, isNull);
+      expect(shellState.activeTrackFilter, isNull);
+      expect(find.byType(WorkDetailView), findsOneWidget);
       expect(
-        shellState.activeTrackFilter?.label,
-        equals('Work: Hotel California'),
+        find.descendant(
+          of: find.byType(WorkDetailView),
+          matching: find.text('Hotel California'),
+        ),
+        findsOneWidget,
       );
     },
   );
@@ -1162,7 +1174,7 @@ void main() {
       await tester.pumpWidget(_buildAppShellTest());
       await tester.pumpAndSettle();
 
-      // 1. Works navigation still filters TracksView
+      // 1. Works navigation opens independent exact work_id WorkDetailView
       await tester.tap(find.text('Works'));
       await tester.pumpAndSettle();
       expect(find.byType(WorksView), findsOneWidget);
@@ -1170,27 +1182,20 @@ void main() {
       await tester.tap(find.text('Hotel California'));
       await tester.pumpAndSettle();
 
-      expect(find.byType(TracksView), findsOneWidget);
+      expect(find.byType(WorkDetailView), findsOneWidget);
       expect(
         find.descendant(
-          of: find.byType(TracksView),
+          of: find.byType(WorkDetailView),
           matching: find.text('Hotel California (Live on MTV 1994)'),
         ),
         findsOneWidget,
       );
       expect(
         find.descendant(
-          of: find.byType(TracksView),
+          of: find.byType(WorkDetailView),
           matching: find.text('So What'),
         ),
         findsNothing,
-      );
-      expect(
-        find.descendant(
-          of: find.byType(TracksView),
-          matching: find.text('Work: Hotel California'),
-        ),
-        findsOneWidget,
       );
 
       // Search text still empty
@@ -4275,12 +4280,28 @@ void main() {
         worksView.onWorkSelected?.call(firstWork);
         await tester.pumpAndSettle();
 
-        expect(shellState.activeTrackFilter?.label, 'Work: ${firstWork.title}');
+        expect(find.byType(WorkDetailView), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(WorkDetailView),
+            matching: find.text(firstWork.title),
+          ),
+          findsOneWidget,
+        );
         await shellState.reloadCatalogForTesting();
         await tester.pumpAndSettle();
-        expect(shellState.activeTrackFilter?.label, 'Work: ${firstWork.title}');
+        expect(find.byType(WorkDetailView), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(WorkDetailView),
+            matching: find.text(firstWork.title),
+          ),
+          findsOneWidget,
+        );
 
         // 2. Compound FilterBuilder OR query stays intact (no synthetic _activeTrackFilter) when a referenced tag is deleted
+        await tester.tap(find.text('Tracks').first);
+        await tester.pumpAndSettle();
         final tracksView = tester.widget<TracksView>(find.byType(TracksView));
         tracksView.onFilterQueryChanged?.call(
           const TrackFilterQuery(
@@ -4476,6 +4497,543 @@ void main() {
       },
     );
   });
+
+  group('WorkDetailView navigation and lifecycle hardening', () {
+    testWidgets('_navigateToWorkById ignores stale out-of-order response', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final service = _WorkLifecycleMusicService();
+      await tester.pumpWidget(_buildAppShellTest(service: service));
+      await tester.pumpAndSettle();
+
+      final firstCompleter = Completer<List<Work>>();
+      final secondCompleter = Completer<List<Work>>();
+      addTearDown(() {
+        if (!firstCompleter.isCompleted) firstCompleter.complete(const []);
+        if (!secondCompleter.isCompleted) secondCompleter.complete(const []);
+      });
+      service.getWorksCalls = 0;
+      service.onGetWorks = (call) =>
+          call == 1 ? firstCompleter.future : secondCompleter.future;
+
+      final shellState = tester.state<AppShellState>(find.byType(AppShell));
+      final firstNav = shellState.navigateToWorkByIdForTesting('wrk-first');
+      final secondNav = shellState.navigateToWorkByIdForTesting('wrk-second');
+
+      secondCompleter.complete(const [
+        Work(id: 'wrk-second', title: 'Second Work'),
+      ]);
+      await secondNav;
+      await tester.pumpAndSettle();
+
+      expect(shellState.selectedWorkId, 'wrk-second');
+      expect(
+        find.descendant(
+          of: find.byType(WorkDetailView),
+          matching: find.text('Second Work'),
+        ),
+        findsOneWidget,
+      );
+
+      firstCompleter.complete(const [
+        Work(id: 'wrk-first', title: 'First Work'),
+      ]);
+      await firstNav;
+      await tester.pumpAndSettle();
+
+      expect(shellState.selectedWorkId, 'wrk-second');
+      expect(
+        find.descendant(
+          of: find.byType(WorkDetailView),
+          matching: find.text('First Work'),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+      '_navigateToWorkById shows toast for missing work and formatted error on failure',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _WorkLifecycleMusicService();
+        await tester.pumpWidget(_buildAppShellTest(service: service));
+        await tester.pumpAndSettle();
+
+        final shellState = tester.state<AppShellState>(find.byType(AppShell));
+        await shellState.navigateToWorkByIdForTesting('wrk-missing');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(shellState.selectedWorkId, isNull);
+        expect(find.textContaining('Work not found'), findsOneWidget);
+
+        service.onGetWorks = (_) =>
+            Future<List<Work>>.error(Exception('lookup boom'));
+        await shellState.navigateToWorkByIdForTesting('wrk-error');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.textContaining('Failed to open work'), findsOneWidget);
+        expect(find.textContaining('lookup boom'), findsOneWidget);
+        expect(find.textContaining('Exception:'), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      '_navigateToWorkById captures album return route and restores it on back',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _WorkLifecycleMusicService()
+          ..catalogWorks = const [
+            Work(id: 'wrk-transient', title: 'Nocturne Old'),
+          ];
+        await tester.pumpWidget(_buildAppShellTest(service: service));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Albums').first);
+        await tester.pumpAndSettle();
+        final albumsView = tester.widget<AlbumsView>(find.byType(AlbumsView));
+        albumsView.onAlbumSelected?.call(albumsView.albums.first);
+        await tester.pumpAndSettle();
+        expect(find.byType(AlbumDetailView), findsOneWidget);
+
+        final shellState = tester.state<AppShellState>(find.byType(AppShell));
+        await shellState.navigateToWorkByIdForTesting('wrk-transient');
+        await tester.pumpAndSettle();
+
+        final detail = tester.widget<WorkDetailView>(
+          find.byType(WorkDetailView),
+        );
+        expect(detail.backLabel, 'Complete Nocturnes');
+
+        await tester.tap(
+          find.byKey(const Key('work_detail_back_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AlbumDetailView), findsOneWidget);
+        expect(shellState.selectedAlbumId, 'alb-w-1');
+        expect(shellState.selectedWorkId, isNull);
+      },
+    );
+
+    testWidgets(
+      'rename and delete sync transient work, playback queue, return route, and reload clears stale transient work',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const transientWork = Work(id: 'wrk-transient', title: 'Nocturne Old');
+        final service = _WorkLifecycleMusicService();
+        final playback = PlaybackQueueController();
+        addTearDown(playback.dispose);
+
+        await tester.pumpWidget(
+          _buildAppShellTest(service: service, playbackController: playback),
+        );
+        await tester.pumpAndSettle();
+
+        expect(playback.currentTrack?.workId, 'wrk-transient');
+        expect(playback.currentTrack?.workTitle, 'Nocturne Old');
+
+        await tester.tap(find.text('Albums').first);
+        await tester.pumpAndSettle();
+        final albumsView = tester.widget<AlbumsView>(find.byType(AlbumsView));
+        albumsView.onAlbumSelected?.call(albumsView.albums.first);
+        await tester.pumpAndSettle();
+        expect(find.byType(AlbumDetailView), findsOneWidget);
+
+        service.onGetWorks = (_) async => const [transientWork];
+        final shellState = tester.state<AppShellState>(find.byType(AppShell));
+        await shellState.navigateToWorkByIdForTesting(transientWork.id);
+        await tester.pumpAndSettle();
+
+        final beforeRename = tester.widget<WorkDetailView>(
+          find.byType(WorkDetailView),
+        );
+        expect(beforeRename.work.title, 'Nocturne Old');
+        final revBefore = beforeRename.reloadRevision;
+
+        beforeRename.onEditEntity!.call();
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('entity_edit_name_input')),
+          'Nocturne Renamed',
+        );
+        await tester.tap(
+          find.byKey(const Key('entity_edit_submit_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        final afterRename = tester.widget<WorkDetailView>(
+          find.byType(WorkDetailView),
+        );
+        expect(afterRename.work.title, 'Nocturne Renamed');
+        expect(afterRename.reloadRevision, greaterThan(revBefore));
+        expect(playback.currentTrack?.workTitle, 'Nocturne Renamed');
+
+        afterRename.onDeleteEntity!.call();
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('entity_delete_confirm_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(shellState.selectedWorkId, isNull);
+        expect(find.byType(AlbumDetailView), findsOneWidget);
+        expect(playback.currentTrack?.workId, isNull);
+        expect(playback.currentTrack?.workTitle, isNull);
+
+        await shellState.navigateToWorkByIdForTesting(transientWork.id);
+        await tester.pumpAndSettle();
+        expect(shellState.selectedWorkId, transientWork.id);
+
+        service.onGetWorks = (_) async => const [];
+        await shellState.reloadCatalogForTesting();
+        await tester.pumpAndSettle();
+
+        expect(shellState.selectedWorkId, isNull);
+        expect(find.byType(WorkDetailView), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'transient work stays mounted across sequential filtered queries that match then exclude it',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const existingWork = Work(id: 'wrk-existing', title: 'Existing Work');
+        const transientWork = Work(id: 'wrk-transient', title: 'Nocturne Old');
+        final service = _WorkLifecycleMusicService()
+          ..catalogWorks = const [existingWork];
+
+        await tester.pumpWidget(_buildAppShellTest(service: service));
+        await tester.pumpAndSettle();
+
+        service.onGetWorksByQuery = (query) async {
+          if (query == null || query == 'nocturne') {
+            return const [transientWork];
+          }
+          return const [existingWork];
+        };
+
+        final shellState = tester.state<AppShellState>(find.byType(AppShell));
+        await shellState.navigateToWorkByIdForTesting(transientWork.id);
+        await tester.pumpAndSettle();
+        expect(shellState.selectedWorkId, transientWork.id);
+        expect(find.byType(WorkDetailView), findsOneWidget);
+
+        await shellState.reloadCatalogForTesting(query: 'nocturne');
+        await tester.pumpAndSettle();
+        await shellState.reloadCatalogForTesting(query: 'existing');
+        await tester.pumpAndSettle();
+        expect(shellState.selectedWorkId, transientWork.id);
+        expect(find.byType(WorkDetailView), findsOneWidget);
+
+        await shellState.reloadCatalogForTesting(query: 'nocturne');
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('work_detail_back_button')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(shellState.selectedWorkId, isNull);
+
+        await shellState.navigateToWorkByIdForTesting(transientWork.id);
+        await tester.pumpAndSettle();
+        expect(shellState.selectedWorkId, transientWork.id);
+
+        await shellState.reloadCatalogForTesting(query: 'existing');
+        await tester.pumpAndSettle();
+        expect(shellState.selectedWorkId, transientWork.id);
+        expect(find.byType(WorkDetailView), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'in-flight _navigateToWorkById is canceled by detail back, playlist select, and expanding now playing',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = _WorkLifecycleMusicService()
+          ..artists = const [Artist(id: 'art-w-1', name: 'Frédéric Chopin')]
+          ..playlists = const [
+            Playlist(id: 'pl-w-1', title: 'Late Night Chopin'),
+          ]
+          ..tags = const [Tag(id: 'tag-w-1', name: 'Romantic')];
+
+        await tester.pumpWidget(_buildAppShellTest(service: service));
+        await tester.pumpAndSettle();
+        final shellState = tester.state<AppShellState>(find.byType(AppShell));
+
+        Future<void> expectCanceledBy(
+          VoidCallback triggerAction, {
+          bool settle = true,
+        }) async {
+          final completer = Completer<List<Work>>();
+          addTearDown(() {
+            if (!completer.isCompleted) completer.complete(const []);
+          });
+          service.onGetWorks = (_) => completer.future;
+          final pendingNav = shellState.navigateToWorkByIdForTesting(
+            'wrk-canceled',
+          );
+          triggerAction();
+          completer.complete(const [
+            Work(id: 'wrk-canceled', title: 'Canceled Work'),
+          ]);
+          await pendingNav;
+          if (settle) {
+            await tester.pumpAndSettle();
+          } else {
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 400));
+          }
+          expect(shellState.selectedWorkId, isNull);
+          expect(find.byType(WorkDetailView), findsNothing);
+        }
+
+        await tester.tap(
+          find
+              .descendant(
+                of: find.byType(LyraSidebar),
+                matching: find.text('Artists'),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        final artistsView = tester.widget<ArtistsView>(
+          find.byType(ArtistsView),
+        );
+        artistsView.onArtistSelected?.call(artistsView.artists.first);
+        await tester.pumpAndSettle();
+        expect(find.byType(ArtistDetailView), findsOneWidget);
+        await expectCanceledBy(() {
+          tester
+              .widget<ArtistDetailView>(find.byType(ArtistDetailView))
+              .onBack();
+        });
+        expect(find.byType(ArtistDetailView), findsNothing);
+
+        await tester.tap(
+          find
+              .descendant(
+                of: find.byType(LyraSidebar),
+                matching: find.text('Playlists'),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        final playlistsView = tester.widget<PlaylistsView>(
+          find.byType(PlaylistsView),
+        );
+        await expectCanceledBy(() {
+          playlistsView.onPlaylistSelected?.call(playlistsView.playlists.first);
+        });
+        expect(find.byType(PlaylistDetailView), findsOneWidget);
+
+        await expectCanceledBy(() {
+          tester
+              .widget<PlaylistDetailView>(find.byType(PlaylistDetailView))
+              .onBack();
+        });
+        expect(find.byType(PlaylistDetailView), findsNothing);
+
+        await tester.tap(
+          find
+              .descendant(of: find.byType(LyraSidebar), matching: find.text('Tags'))
+              .first,
+        );
+        await tester.pumpAndSettle();
+        final tagsView = tester.widget<TagsView>(find.byType(TagsView));
+        tagsView.onTagSelected?.call(tagsView.tags.first);
+        await tester.pumpAndSettle();
+        expect(find.byType(TagDetailView), findsOneWidget);
+        await expectCanceledBy(() {
+          tester.widget<TagDetailView>(find.byType(TagDetailView)).onBack();
+        });
+        expect(find.byType(TagDetailView), findsNothing);
+
+        await expectCanceledBy(() {
+          shellState.isNowPlayingExpanded = true;
+        }, settle: false);
+        expect(shellState.isNowPlayingExpanded, isTrue);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      '_handleTrackUpdated bumps WorkDetailView reloadRevision on non-workId edit and off-catalog unlink',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const openWork = Work(id: 'wrk-transient', title: 'Nocturne Old');
+        final service = _WorkLifecycleMusicService()
+          ..catalogWorks = const [openWork];
+
+        await tester.pumpWidget(_buildAppShellTest(service: service));
+        await tester.pumpAndSettle();
+
+        final shellState = tester.state<AppShellState>(find.byType(AppShell));
+        await shellState.navigateToWorkByIdForTesting(openWork.id);
+        await tester.pumpAndSettle();
+        final initialRev = tester
+            .widget<WorkDetailView>(find.byType(WorkDetailView))
+            .reloadRevision;
+
+        shellState.handleTrackUpdatedForTesting(
+          service.tracks.first.copyWith(title: 'Nocturne Edited Title'),
+        );
+        await tester.pumpAndSettle();
+        final afterTitleEditRev = tester
+            .widget<WorkDetailView>(find.byType(WorkDetailView))
+            .reloadRevision;
+        expect(afterTitleEditRev, greaterThan(initialRev));
+
+        shellState.handleTrackUpdatedForTesting(
+          const Track(
+            id: 'trk-off-catalog',
+            pcmHash: 'pcm-off-catalog',
+            title: 'Off-Catalog Recording',
+            artistName: 'Frédéric Chopin',
+            albumTitle: '',
+            durationMs: 210000,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final afterOffCatalogRev = tester
+            .widget<WorkDetailView>(find.byType(WorkDetailView))
+            .reloadRevision;
+        expect(afterOffCatalogRev, greaterThan(afterTitleEditRev));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+    );
+  });
+}
+
+class _WorkLifecycleMusicService extends CoreMusicService {
+  _WorkLifecycleMusicService() : super(bridge: MockLyraBridge());
+
+  List<Track> tracks = [
+    const Track(
+      id: 'trk-w-1',
+      pcmHash: 'pcm-w-1',
+      title: 'Nocturne Op. 9 No. 2',
+      artistName: 'Frédéric Chopin',
+      albumTitle: 'Complete Nocturnes',
+      durationMs: 264000,
+      workId: 'wrk-transient',
+      workTitle: 'Nocturne Old',
+    ),
+  ];
+  List<Album> albums = const [
+    Album(id: 'alb-w-1', title: 'Complete Nocturnes'),
+  ];
+  List<Artist> artists = const [];
+  List<Playlist> playlists = const [];
+  List<Tag> tags = const [];
+  List<Work> catalogWorks = const [];
+  Future<List<Work>> Function(int callNumber)? onGetWorks;
+  Future<List<Work>> Function(String? query)? onGetWorksByQuery;
+  int getWorksCalls = 0;
+
+  @override
+  Future<List<Track>> getTracks({String? query}) async => List.of(tracks);
+
+  @override
+  Future<List<Album>> getAlbums({String? query}) async => List.of(albums);
+
+  @override
+  Future<List<Artist>> getArtists({String? query}) async => List.of(artists);
+
+  @override
+  Future<List<Track>> getAlbumTracks(String albumId) async =>
+      albumId == 'alb-w-1' ? List.of(tracks) : const [];
+
+  @override
+  Future<List<Track>> getArtistTracks(String artistId) async => const [];
+
+  @override
+  Future<List<Playlist>> getPlaylists({String? query}) async =>
+      List.of(playlists);
+
+  @override
+  Future<List<Tag>> getTags() async => List.of(tags);
+
+  @override
+  Future<List<Work>> getWorks({String? query}) {
+    final call = ++getWorksCalls;
+    final queryHandler = onGetWorksByQuery;
+    if (queryHandler != null) {
+      return queryHandler(query);
+    }
+    final handler = onGetWorks;
+    if (handler != null) {
+      return handler(call);
+    }
+    return Future<List<Work>>.value(List.of(catalogWorks));
+  }
+
+  @override
+  Future<List<LibraryTrackItem>> queryAllLibraryTracks({
+    String? search,
+    String? sortBy,
+    String? sortDir,
+    String? artistId,
+    String? albumId,
+    String? workId,
+    String? tagId,
+    String? playlistId,
+    int pageSize = 500,
+  }) async {
+    return [
+      for (final t in tracks)
+        if (workId == null || t.workId == workId) LibraryTrackItem(track: t),
+    ];
+  }
+
+  @override
+  Future<Work> updateWork(Work work) async {
+    catalogWorks = [
+      for (final w in catalogWorks)
+        if (w.id == work.id) work else w,
+    ];
+    return work;
+  }
+
+  @override
+  Future<void> deleteWork(String workId) async {
+    catalogWorks = catalogWorks.where((w) => w.id != workId).toList();
+  }
 }
 
 class _MultiArtistSearchCatalogMusicService extends CoreMusicService {
