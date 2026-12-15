@@ -1596,5 +1596,102 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      '#23 deleting active split artist notifies onSplitArtistChanged, clears stale detail focus, and handles empty list safely',
+      (tester) async {
+        _setViewport(tester, const Size(1280, 800));
+        final artistsNotifier = ValueNotifier<List<Artist>>(
+          List<Artist>.from(_sampleArtists),
+        );
+        addTearDown(artistsNotifier.dispose);
+
+        final splitChanges = <Artist?>[];
+        await tester.pumpWidget(
+          _wrap(
+            child: ValueListenableBuilder<List<Artist>>(
+              valueListenable: artistsNotifier,
+              builder: (_, artists, _) => ArtistsView(
+                artists: artists,
+                viewMode: ArtistViewMode.split,
+                artistSplitDataBuilder: buildSplitData,
+                onSplitArtistChanged: splitChanges.add,
+                onPlayArtist: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Give focus to a control inside the right-hand detail pane.
+        final detailScopeFinder = find.byWidgetPredicate(
+          (w) =>
+              w is FocusScope &&
+              w.focusNode?.debugLabel == 'artists_split_detail_scope',
+        );
+        expect(detailScopeFinder, findsOneWidget);
+        final detailScope = tester.widget<FocusScope>(detailScopeFinder);
+        detailScope.focusNode!.requestFocus();
+        await tester.pump();
+        expect(detailScope.focusNode!.hasFocus, isTrue);
+
+        // Simulate merge/split/delete removing the currently active artist (art-1).
+        artistsNotifier.value = _sampleArtists.sublist(1);
+        await tester.pumpAndSettle();
+
+        expect(splitChanges, isNotEmpty);
+        expect(splitChanges.last?.id, 'art-2');
+        expect(detailScope.focusNode!.hasFocus, isFalse);
+
+        // ArrowDown should immediately navigate from art-2 to art-3 without
+        // being blocked by stale focus in the detail pane.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(splitChanges.last?.id, 'art-3');
+
+        // Removing all remaining artists notifies null and does not throw.
+        artistsNotifier.value = const [];
+        await tester.pumpAndSettle();
+        expect(splitChanges.last, isNull);
+        expect(find.text('No artists found'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '#24 stale parent initialSplitArtistId heals via onSplitArtistChanged even when fallback matches local active id',
+      (tester) async {
+        _setViewport(tester, const Size(1280, 800));
+        final parentIdNotifier = ValueNotifier<String?>('art-1');
+        addTearDown(parentIdNotifier.dispose);
+
+        final splitChanges = <Artist?>[];
+        await tester.pumpWidget(
+          _wrap(
+            child: ValueListenableBuilder<String?>(
+              valueListenable: parentIdNotifier,
+              builder: (_, initialId, _) => ArtistsView(
+                artists: _sampleArtists,
+                viewMode: ArtistViewMode.split,
+                initialSplitArtistId: initialId,
+                artistSplitDataBuilder: buildSplitData,
+                onSplitArtistChanged: splitChanges.add,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(splitChanges, isEmpty);
+
+        // Parent updates initialSplitArtistId to a deleted/missing ID while
+        // local _splitActiveArtistId is already art-1 (artists.first.id).
+        parentIdNotifier.value = 'art-deleted';
+        await tester.pumpAndSettle();
+
+        expect(splitChanges, hasLength(1));
+        expect(splitChanges.single?.id, 'art-1');
+      },
+    );
   });
 }

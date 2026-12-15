@@ -28,6 +28,9 @@ void main() {
         expect(probe1.fileName, 'demo.flac');
         expect(probe1.fallbackTitle, 'demo');
         expect(probe1.alreadyInCas, isFalse);
+        expect(probe1.bitDepth, 16);
+        expect(probe1.albumArtist, 'Imported Artist');
+        expect(probe1.hasEmbeddedAlbumArtist, isTrue);
         expect(probe1.hasCoverArt, isTrue);
         expect(probe1.coverThumbnailBase64, isNull);
         expect(probe1.embeddedLyrics, isNotEmpty);

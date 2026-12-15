@@ -11,22 +11,22 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
-import '../../design_system/widgets/lyra_badge.dart';
 import '../../design_system/widgets/lyra_splitter.dart';
-import '../../design_system/widgets/lyra_tooltip.dart';
 import '../../widgets/draggable_columns_overlay.dart';
-import '../../widgets/lyra_local_image.dart';
 import '../common/batch_action_toolbar.dart';
 import '../common/context_menu_coordinator.dart';
-import '../common/entity_context_menu.dart';
 import '../common/library_view_mode_toggle.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
 import '../models/track.dart';
 import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
+import 'artist_card.dart';
+import 'artist_column.dart';
+import 'artist_list_row.dart';
 import 'artist_split_pane.dart';
 
+export 'artist_column.dart';
 export 'artist_split_pane.dart'
     show
         ArtistAlbumRelease,
@@ -34,117 +34,6 @@ export 'artist_split_pane.dart'
         ArtistSingleRelease,
         ArtistSplitData,
         resolveArtistSplitReleases;
-
-/// Columns available in the Artists list and split-pane tables.
-class ArtistColumn {
-  final String name;
-  final String headerLabel;
-  final String label;
-  final double? width;
-  final int? flex;
-  final bool isMandatory;
-  final bool defaultVisible;
-  final bool alignRight;
-
-  const ArtistColumn._({
-    required this.name,
-    required this.headerLabel,
-    required this.label,
-    this.width,
-    this.flex,
-    this.isMandatory = false,
-    this.defaultVisible = true,
-    this.alignRight = false,
-  });
-
-  static const ArtistColumn avatar = ArtistColumn._(
-    name: 'avatar',
-    headerLabel: '',
-    label: 'Avatar',
-    width: 52.0,
-  );
-
-  static const ArtistColumn nameCol = ArtistColumn._(
-    name: 'name',
-    headerLabel: 'Artist',
-    label: 'Artist Name',
-    flex: 5,
-    isMandatory: true,
-  );
-
-  static const ArtistColumn role = ArtistColumn._(
-    name: 'role',
-    headerLabel: 'Role',
-    label: 'Role',
-    width: 120.0,
-    alignRight: true,
-  );
-
-  static const ArtistColumn musicbrainzId = ArtistColumn._(
-    name: 'musicbrainzId',
-    headerLabel: 'MusicBrainz ID',
-    label: 'MusicBrainz ID',
-    flex: 4,
-    defaultVisible: false,
-  );
-
-  static const ArtistColumn spotifyId = ArtistColumn._(
-    name: 'spotifyId',
-    headerLabel: 'Spotify ID',
-    label: 'Spotify ID',
-    flex: 3,
-    defaultVisible: false,
-  );
-
-  static const ArtistColumn ytmId = ArtistColumn._(
-    name: 'ytmId',
-    headerLabel: 'YouTube Music ID',
-    label: 'YouTube Music ID',
-    flex: 3,
-    defaultVisible: false,
-  );
-
-  static const ArtistColumn createdAt = ArtistColumn._(
-    name: 'createdAt',
-    headerLabel: 'Added',
-    label: 'Date Added',
-    width: 108.0,
-    defaultVisible: false,
-    alignRight: true,
-  );
-
-  static const List<ArtistColumn> values = [
-    avatar,
-    nameCol,
-    role,
-    musicbrainzId,
-    spotifyId,
-    ytmId,
-    createdAt,
-  ];
-
-  static final Set<ArtistColumn> defaultVisibleColumns = {
-    avatar,
-    nameCol,
-    role,
-  };
-
-  /// Compact default visible columns for the narrower leading pane in Split View.
-  static final Set<ArtistColumn> defaultSplitVisibleColumns = {avatar, nameCol};
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ArtistColumn &&
-          runtimeType == other.runtimeType &&
-          name == other.name;
-
-  @override
-  int get hashCode => name.hashCode;
-
-  @override
-  String toString() => 'ArtistColumn.$name';
-}
 
 /// Responsive view of musical artists and ensembles supporting Card, List, and
 /// Apple Music–inspired Split layouts with independent column preferences and
@@ -301,48 +190,13 @@ class _ArtistsViewState extends State<ArtistsView> {
   bool get _effectiveShowSplitHeader =>
       widget.showSplitHeader ?? _localShowSplitHeader;
 
-  static List<ArtistColumn> _normalizeColumnOrder(List<String>? saved) {
-    if (saved == null || saved.isEmpty) {
-      return List<ArtistColumn>.from(ArtistColumn.values);
-    }
-    final byName = {for (final c in ArtistColumn.values) c.name: c};
-    final result = <ArtistColumn>[];
-    for (final name in saved) {
-      final col = byName[name];
-      if (col != null && !result.contains(col)) {
-        result.add(col);
-      }
-    }
-    for (final col in ArtistColumn.values) {
-      if (!result.contains(col)) {
-        result.add(col);
-      }
-    }
-    return result;
-  }
+  static List<ArtistColumn> _normalizeColumnOrder(List<String>? saved) =>
+      ArtistColumn.normalizeOrder(saved);
 
   static Set<ArtistColumn> _normalizeVisibleColumns(
     Set<String>? saved, {
     required Set<ArtistColumn> defaults,
-  }) {
-    if (saved == null || saved.isEmpty) {
-      return Set<ArtistColumn>.from(defaults);
-    }
-    final byName = {for (final c in ArtistColumn.values) c.name: c};
-    final result = <ArtistColumn>{
-      for (final name in saved)
-        if (byName[name] != null) byName[name]!,
-    };
-    if (result.isEmpty) {
-      result.addAll(defaults);
-    }
-    for (final col in ArtistColumn.values) {
-      if (col.isMandatory) {
-        result.add(col);
-      }
-    }
-    return result;
-  }
+  }) => ArtistColumn.normalizeVisible(saved, defaults: defaults);
 
   bool _syncColumnsFromPreferences() {
     final prefs = widget.preferencesService;
@@ -672,11 +526,14 @@ class _ArtistsViewState extends State<ArtistsView> {
         if (mounted) LyraContextMenuCoordinator.hideActive();
       });
     }
+    final previousSplitActiveId = _splitActiveArtistId;
+    var restoredFromParent = false;
     if (widget.initialSplitArtistId != null &&
         (widget.initialSplitArtistId != oldWidget.initialSplitArtistId ||
             widget.splitArtistRestoreRevision !=
                 oldWidget.splitArtistRestoreRevision)) {
       _splitActiveArtistId = widget.initialSplitArtistId;
+      restoredFromParent = true;
     }
     _hideInactiveOverlaysPostFrame();
 
@@ -690,7 +547,28 @@ class _ArtistsViewState extends State<ArtistsView> {
     if (_selectedArtistIds.isEmpty) {
       _isModifierSelectionActive = false;
     }
+    final beforeEnsureId = _splitActiveArtistId;
     _ensureSplitActiveArtist();
+
+    final activeChanged = _splitActiveArtistId != previousSplitActiveId;
+    final fellBackFromMissing = _splitActiveArtistId != beforeEnsureId;
+    if (activeChanged || fellBackFromMissing) {
+      if (activeChanged && _detailPaneFocusNode.hasFocus) {
+        _detailPaneFocusNode.unfocus();
+      }
+      final resolvedId = _splitActiveArtistId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (activeChanged) {
+          LyraContextMenuCoordinator.hideActive();
+        }
+        if (_effectiveViewMode == ArtistViewMode.split &&
+            (!restoredFromParent || fellBackFromMissing) &&
+            _splitActiveArtistId == resolvedId) {
+          widget.onSplitArtistChanged?.call(_resolveActiveSplitArtist());
+        }
+      });
+    }
   }
 
   @override
@@ -1185,7 +1063,7 @@ class _ArtistsViewState extends State<ArtistsView> {
                         final rowKeySuffix = artist.id.isNotEmpty
                             ? artist.id
                             : 'idx_$index';
-                        return _ArtistListRow(
+                        return ArtistListRow(
                           key: ValueKey(
                             isSplitPane
                                 ? 'artist_split_row_$rowKeySuffix'
@@ -1452,7 +1330,7 @@ class _ArtistsViewState extends State<ArtistsView> {
             itemBuilder: (context, index) {
               final artist = widget.artists[index];
               final isSelected = _selectedArtistIds.contains(artist.id);
-              return _ArtistCard(
+              return ArtistCard(
                 key: ValueKey(
                   artist.id.isNotEmpty
                       ? 'artist_card_item_${artist.id}'
@@ -1677,789 +1555,6 @@ class _ArtistsViewState extends State<ArtistsView> {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// Spotify-inspired frameless circular portrait card calibrated to Lyra's
-/// semantic theme tokens and Apple HIG quiet defaults.
-class _ArtistCard extends StatefulWidget {
-  final Artist artist;
-  final MusicService? musicService;
-  final VoidCallback onTap;
-  final VoidCallback? onPlay;
-  final VoidCallback? onPlayNext;
-  final VoidCallback? onAddToQueue;
-  final VoidCallback? onManageTags;
-  final VoidCallback? onManageArtwork;
-  final VoidCallback? onRename;
-  final VoidCallback? onDelete;
-  final LyraThemeTokens tokens;
-  final bool isSelected;
-
-  const _ArtistCard({
-    super.key,
-    required this.artist,
-    this.musicService,
-    required this.onTap,
-    this.onPlay,
-    this.onPlayNext,
-    this.onAddToQueue,
-    this.onManageTags,
-    this.onManageArtwork,
-    this.onRename,
-    this.onDelete,
-    required this.tokens,
-    this.isSelected = false,
-  });
-
-  @override
-  State<_ArtistCard> createState() => _ArtistCardState();
-}
-
-class _ArtistCardState extends State<_ArtistCard> {
-  final FocusNode _cardFocusNode = FocusNode(debugLabel: 'artist_card');
-  final FocusNode _playFocusNode = FocusNode(debugLabel: 'artist_card_play');
-  bool _isHovered = false;
-  bool _isFocused = false;
-  bool _isPlayHovered = false;
-  bool _isPlayFocused = false;
-
-  @override
-  void dispose() {
-    _cardFocusNode.dispose();
-    _playFocusNode.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = widget.tokens;
-    final artist = widget.artist;
-    final isSelected = widget.isSelected;
-    final trimmedRole = artist.role?.trim() ?? '';
-    final subtitleLabel = trimmedRole.isNotEmpty ? trimmedRole : 'Artist';
-
-    final perf =
-        LyraDesignSystemScope.maybeOf(context)?.performance ??
-        const LyraPerformanceConfig.high();
-    final systemDisable = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final enableHoverMotion = perf.hoverAnimationsEnabled && !systemDisable;
-    final transitionDuration = perf.duration(
-      LyraAnimation.fast,
-      systemDisableAnimations: systemDisable,
-    );
-
-    final hoverSurface = tokens.isDark ? tokens.card : tokens.secondary;
-    final Color backgroundColor;
-    if (isSelected) {
-      backgroundColor = tokens.primary.withValues(alpha: 0.12);
-    } else if (_isHovered || _isFocused || _isPlayHovered || _isPlayFocused) {
-      backgroundColor = hoverSurface;
-    } else {
-      backgroundColor = hoverSurface.withValues(alpha: 0.0);
-    }
-
-    final Color borderColor;
-    if (_isFocused) {
-      borderColor = tokens.ring;
-    } else if (isSelected) {
-      borderColor = tokens.primary;
-    } else {
-      borderColor = tokens.primary.withValues(alpha: 0.0);
-    }
-
-    final avatarShadows = perf.shadows(const [
-      BoxShadow(
-        color: Color(0x33000000),
-        blurRadius: 12.0,
-        offset: Offset(0, 6),
-      ),
-    ]);
-    final playShadows = perf.shadows(const [
-      BoxShadow(
-        color: Color(0x40000000),
-        blurRadius: 10.0,
-        offset: Offset(0, 4),
-      ),
-    ]);
-    final showPlayButton =
-        _isHovered || _isFocused || _isPlayHovered || _isPlayFocused;
-
-    return RepaintBoundary(
-      child: LyraEntityContextMenu(
-        itemsBuilder: (menuContext) => buildArtistContextMenuItems(
-          context: menuContext,
-          artist: artist,
-          tokens: tokens,
-          onPlayNext: widget.onPlayNext,
-          onAddToQueue: widget.onAddToQueue,
-          onManageTags: widget.onManageTags,
-          onManageArtwork: widget.onManageArtwork,
-          onRename: widget.onRename,
-          onDelete: widget.onDelete,
-        ),
-        child: Semantics(
-          button: true,
-          selected: isSelected,
-          label: '${artist.displayName}, $subtitleLabel',
-          onTap: widget.onTap,
-          child: MouseRegion(
-            opaque: false,
-            onEnter: (_) {
-              if (_isHovered != true) setState(() => _isHovered = true);
-            },
-            onExit: (_) {
-              if (_isHovered != false) setState(() => _isHovered = false);
-            },
-            child: FocusableActionDetector(
-              focusNode: _cardFocusNode,
-              mouseCursor: SystemMouseCursors.click,
-              onShowFocusHighlight: (focused) {
-                if (_isFocused != focused) setState(() => _isFocused = focused);
-              },
-              shortcuts: const <ShortcutActivator, Intent>{
-                SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-                SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-              },
-              actions: <Type, Action<Intent>>{
-                ActivateIntent: CallbackAction<ActivateIntent>(
-                  onInvoke: (_) {
-                    if (!_cardFocusNode.hasPrimaryFocus) return null;
-                    widget.onTap();
-                    return null;
-                  },
-                ),
-              },
-              child: GestureDetector(
-                key: Key('artist_card_${artist.id}'),
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onTap,
-                child: AnimatedContainer(
-                  key: Key('artist_card_surface_${artist.id}'),
-                  duration: transitionDuration,
-                  curve: LyraAnimation.defaultCurve,
-                  padding: const EdgeInsets.all(LyraSpacing.md),
-                  decoration: BoxDecoration(
-                    color: backgroundColor,
-                    borderRadius: LyraRadius.xlRadius,
-                    border: Border.all(color: borderColor, width: 1.5),
-                  ),
-                  child: Stack(
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          AspectRatio(
-                            aspectRatio: 1.0,
-                            child: Stack(
-                              key: Key('artist_card_avatar_${artist.id}'),
-                              fit: StackFit.expand,
-                              children: [
-                                DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: tokens.secondary,
-                                    shape: BoxShape.circle,
-                                    boxShadow: avatarShadows.isEmpty
-                                        ? null
-                                        : avatarShadows,
-                                  ),
-                                  child: ClipOval(
-                                    child: LyraCoverImage(
-                                      entityKey: artist.id.isNotEmpty
-                                          ? 'artist:${artist.id}'
-                                          : null,
-                                      loader:
-                                          widget.musicService != null &&
-                                              artist.id.isNotEmpty
-                                          ? () => widget.musicService!
-                                                .getArtistCover(artist.id)
-                                          : null,
-                                      revisionListenable:
-                                          widget.musicService?.coverRevision,
-                                      fallback: LayoutBuilder(
-                                        builder: (context, constraints) {
-                                          final iconSize =
-                                              (constraints.maxWidth * 0.34)
-                                                  .clamp(24.0, 56.0);
-                                          return Center(
-                                            child: Icon(
-                                              LucideIcons.mic,
-                                              size: iconSize,
-                                              color: tokens.primary,
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                IgnorePointer(
-                                  child: DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: tokens.borderSubtle,
-                                        width: 1.0,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                if (widget.onPlay != null)
-                                  Positioned(
-                                    right: LyraSpacing.sm,
-                                    bottom: LyraSpacing.sm,
-                                    child: IgnorePointer(
-                                      ignoring: !showPlayButton,
-                                      child: AnimatedSlide(
-                                        offset:
-                                            showPlayButton || !enableHoverMotion
-                                            ? Offset.zero
-                                            : const Offset(0.0, 0.16),
-                                        duration: transitionDuration,
-                                        curve: LyraAnimation.defaultCurve,
-                                        child: AnimatedOpacity(
-                                          opacity: showPlayButton ? 1.0 : 0.0,
-                                          duration: transitionDuration,
-                                          curve: LyraAnimation.defaultCurve,
-                                          child: Semantics(
-                                            button: true,
-                                            label: 'Play ${artist.displayName}',
-                                            onTap: widget.onPlay,
-                                            child: LyraTooltip(
-                                              message:
-                                                  'Play ${artist.displayName}',
-                                              child: MouseRegion(
-                                                opaque: false,
-                                                onEnter: (_) {
-                                                  if (_isPlayHovered != true) {
-                                                    setState(
-                                                      () =>
-                                                          _isPlayHovered = true,
-                                                    );
-                                                  }
-                                                },
-                                                onExit: (_) {
-                                                  if (_isPlayHovered != false) {
-                                                    setState(
-                                                      () => _isPlayHovered =
-                                                          false,
-                                                    );
-                                                  }
-                                                },
-                                                child: FocusableActionDetector(
-                                                  focusNode: _playFocusNode,
-                                                  mouseCursor:
-                                                      SystemMouseCursors.click,
-                                                  onShowFocusHighlight:
-                                                      (focused) {
-                                                        if (_isPlayFocused !=
-                                                            focused) {
-                                                          setState(
-                                                            () =>
-                                                                _isPlayFocused =
-                                                                    focused,
-                                                          );
-                                                        }
-                                                      },
-                                                  shortcuts:
-                                                      const <
-                                                        ShortcutActivator,
-                                                        Intent
-                                                      >{
-                                                        SingleActivator(
-                                                          LogicalKeyboardKey
-                                                              .enter,
-                                                        ): ActivateIntent(),
-                                                        SingleActivator(
-                                                          LogicalKeyboardKey
-                                                              .space,
-                                                        ): ActivateIntent(),
-                                                      },
-                                                  actions: <Type, Action<Intent>>{
-                                                    ActivateIntent:
-                                                        CallbackAction<
-                                                          ActivateIntent
-                                                        >(
-                                                          onInvoke: (_) {
-                                                            if (!_playFocusNode
-                                                                .hasPrimaryFocus) {
-                                                              return null;
-                                                            }
-                                                            widget.onPlay!();
-                                                            return null;
-                                                          },
-                                                        ),
-                                                  },
-                                                  child: GestureDetector(
-                                                    key: Key(
-                                                      'artist_card_play_${artist.id}',
-                                                    ),
-                                                    behavior:
-                                                        HitTestBehavior.opaque,
-                                                    onTap: widget.onPlay,
-                                                    child: Container(
-                                                      width: 40.0,
-                                                      height: 40.0,
-                                                      decoration: BoxDecoration(
-                                                        color: _isPlayHovered
-                                                            ? tokens.primary
-                                                                  .withValues(
-                                                                    alpha: 0.9,
-                                                                  )
-                                                            : tokens.primary,
-                                                        shape: BoxShape.circle,
-                                                        border: _isPlayFocused
-                                                            ? tokens
-                                                                  .focusedRingBorder(
-                                                                    width: 1.5,
-                                                                  )
-                                                            : null,
-                                                        boxShadow:
-                                                            playShadows.isEmpty
-                                                            ? null
-                                                            : playShadows,
-                                                      ),
-                                                      child: Center(
-                                                        child: Transform.translate(
-                                                          offset: const Offset(
-                                                            1.5,
-                                                            0.0,
-                                                          ),
-                                                          child: Icon(
-                                                            LucideIcons.play,
-                                                            size: 18.0,
-                                                            color: tokens
-                                                                .primaryForeground,
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: LyraSpacing.md),
-                          Text(
-                            artist.displayName,
-                            style: LyraTypography.h4(
-                              tokens,
-                            ).copyWith(height: 1.3),
-                            textAlign: TextAlign.left,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: 2.0),
-                          Text(
-                            subtitleLabel,
-                            style: LyraTypography.small(tokens).copyWith(
-                              color:
-                                  (isSelected ||
-                                      _isHovered ||
-                                      _isFocused ||
-                                      _isPlayHovered ||
-                                      _isPlayFocused)
-                                  ? Color.lerp(
-                                      tokens.textMuted,
-                                      tokens.text,
-                                      0.35,
-                                    )
-                                  : tokens.textMuted,
-                              height: 1.35,
-                            ),
-                            textAlign: TextAlign.left,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                      if (isSelected)
-                        Positioned(
-                          top: 0,
-                          right: 0,
-                          child: IgnorePointer(
-                            child: Container(
-                              padding: const EdgeInsets.all(3.0),
-                              decoration: BoxDecoration(
-                                color: tokens.primary,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                LucideIcons.check,
-                                size: 12.0,
-                                color: tokens.primaryForeground,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ArtistListRow extends StatefulWidget {
-  final Artist artist;
-  final MusicService? musicService;
-  final bool isSelected;
-  final bool showLeadingAccent;
-  final bool isCompact;
-  final List<ArtistColumn> orderedVisibleColumns;
-  final double textScale;
-  final VoidCallback onTap;
-  final VoidCallback? onActivate;
-  final VoidCallback? onPlayNext;
-  final VoidCallback? onAddToQueue;
-  final VoidCallback? onManageTags;
-  final VoidCallback? onManageArtwork;
-  final VoidCallback? onRename;
-  final VoidCallback? onDelete;
-  final LyraThemeTokens tokens;
-
-  const _ArtistListRow({
-    super.key,
-    required this.artist,
-    this.musicService,
-    required this.isSelected,
-    this.showLeadingAccent = false,
-    this.isCompact = false,
-    required this.orderedVisibleColumns,
-    required this.textScale,
-    required this.onTap,
-    this.onActivate,
-    this.onPlayNext,
-    this.onAddToQueue,
-    this.onManageTags,
-    this.onManageArtwork,
-    this.onRename,
-    this.onDelete,
-    required this.tokens,
-  });
-
-  @override
-  State<_ArtistListRow> createState() => _ArtistListRowState();
-}
-
-class _ArtistListRowState extends State<_ArtistListRow> {
-  final FocusNode _focusNode = FocusNode(debugLabel: 'artist_list_row');
-  bool _isHovered = false;
-  bool _isFocused = false;
-
-  @override
-  void dispose() {
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  String _formatDate(DateTime? dt) {
-    if (dt == null) return '-';
-    final y = dt.year.toString().padLeft(4, '0');
-    final m = dt.month.toString().padLeft(2, '0');
-    final d = dt.day.toString().padLeft(2, '0');
-    return '$y-$m-$d';
-  }
-
-  Widget _buildCell(ArtistColumn col, LyraThemeTokens tokens) {
-    final artist = widget.artist;
-    final mutedInk = (widget.isSelected || _isHovered || _isFocused)
-        ? Color.lerp(tokens.textMuted, tokens.text, 0.35)!
-        : tokens.textMuted;
-    final avatarColWidth = widget.isCompact ? 40.0 : (col.width ?? 52.0);
-    final avatarSize = widget.isCompact ? 32.0 : 40.0;
-    final avatarIconSize = widget.isCompact ? 15.0 : 18.0;
-
-    switch (col.name) {
-      case 'avatar':
-        return SizedBox(
-          width: avatarColWidth,
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Container(
-              width: avatarSize,
-              height: avatarSize,
-              decoration: BoxDecoration(
-                color: tokens.secondary,
-                shape: BoxShape.circle,
-                border: Border.all(color: tokens.border, width: 1.0),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: LyraCoverImage(
-                entityKey: artist.id.isNotEmpty ? 'artist:${artist.id}' : null,
-                loader: widget.musicService != null && artist.id.isNotEmpty
-                    ? () => widget.musicService!.getArtistCover(artist.id)
-                    : null,
-                revisionListenable: widget.musicService?.coverRevision,
-                width: avatarSize,
-                height: avatarSize,
-                borderRadius: BorderRadius.circular(avatarSize / 2),
-                fallback: Center(
-                  child: Icon(
-                    LucideIcons.mic,
-                    size: avatarIconSize,
-                    color: tokens.primary,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      case 'name':
-        return Expanded(
-          flex: col.flex ?? 5,
-          child: Text(
-            artist.displayName,
-            style: LyraTypography.p(tokens).copyWith(
-              fontWeight: widget.showLeadingAccent
-                  ? FontWeight.w600
-                  : FontWeight.w500,
-              fontSize: widget.isCompact ? 13.0 : 14.0,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        );
-      case 'role':
-        return SizedBox(
-          width: (col.width ?? 120.0) * widget.textScale,
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: artist.role != null && artist.role!.trim().isNotEmpty
-                ? LyraBadge.secondary(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6.0,
-                      vertical: 2.0,
-                    ),
-                    child: Text(
-                      artist.role!.trim(),
-                      style: LyraTypography.small(
-                        tokens,
-                      ).copyWith(fontSize: 10.5, fontWeight: FontWeight.w500),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  )
-                : Text(
-                    'Artist',
-                    style: LyraTypography.small(
-                      tokens,
-                    ).copyWith(color: mutedInk),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-          ),
-        );
-      case 'musicbrainzId':
-        return Expanded(
-          flex: col.flex ?? 4,
-          child: Text(
-            artist.musicbrainzId != null &&
-                    artist.musicbrainzId!.trim().isNotEmpty
-                ? artist.musicbrainzId!
-                : '-',
-            style: LyraTypography.mono(
-              tokens,
-              fontSize: 11.0,
-            ).copyWith(color: mutedInk),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        );
-      case 'spotifyId':
-        return Expanded(
-          flex: col.flex ?? 3,
-          child: Text(
-            artist.spotifyId != null && artist.spotifyId!.trim().isNotEmpty
-                ? artist.spotifyId!
-                : '-',
-            style: LyraTypography.mono(
-              tokens,
-              fontSize: 11.0,
-            ).copyWith(color: mutedInk),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        );
-      case 'ytmId':
-        return Expanded(
-          flex: col.flex ?? 3,
-          child: Text(
-            artist.ytmId != null && artist.ytmId!.trim().isNotEmpty
-                ? artist.ytmId!
-                : '-',
-            style: LyraTypography.mono(
-              tokens,
-              fontSize: 11.0,
-            ).copyWith(color: mutedInk),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        );
-      case 'createdAt':
-        return SizedBox(
-          width: (col.width ?? 108.0) * widget.textScale,
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              _formatDate(artist.createdAt),
-              style: LyraTypography.small(tokens).copyWith(
-                color: mutedInk,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        );
-      default:
-        return const SizedBox.shrink();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = widget.tokens;
-    final artist = widget.artist;
-    final isSelected = widget.isSelected;
-    final horizontalPadding = widget.isCompact
-        ? LyraSpacing.md
-        : LyraSpacing.xl;
-    final verticalPadding = widget.isCompact ? LyraSpacing.xs : LyraSpacing.sm;
-    final colGap = widget.isCompact ? 8.0 : 12.0;
-    final rowBg = isSelected
-        ? (_isHovered ? tokens.surfaceElevatedHover : tokens.surfaceElevated)
-        : (_isHovered ? tokens.secondary.withValues(alpha: 0.5) : null);
-
-    return RepaintBoundary(
-      child: LyraEntityContextMenu(
-        itemsBuilder: (menuContext) => buildArtistContextMenuItems(
-          context: menuContext,
-          artist: artist,
-          tokens: tokens,
-          onPlayNext: widget.onPlayNext,
-          onAddToQueue: widget.onAddToQueue,
-          onManageTags: widget.onManageTags,
-          onManageArtwork: widget.onManageArtwork,
-          onRename: widget.onRename,
-          onDelete: widget.onDelete,
-        ),
-        child: Semantics(
-          button: true,
-          selected: isSelected,
-          label: artist.displayName,
-          onTap: widget.onTap,
-          child: MouseRegion(
-            opaque: false,
-            onEnter: (_) {
-              if (!_isHovered) setState(() => _isHovered = true);
-            },
-            onExit: (_) {
-              if (_isHovered) setState(() => _isHovered = false);
-            },
-            child: FocusableActionDetector(
-              focusNode: _focusNode,
-              mouseCursor: SystemMouseCursors.click,
-              onShowFocusHighlight: (focused) {
-                if (_isFocused != focused) setState(() => _isFocused = focused);
-              },
-              shortcuts: const <ShortcutActivator, Intent>{
-                SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-                SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-              },
-              actions: <Type, Action<Intent>>{
-                ActivateIntent: CallbackAction<ActivateIntent>(
-                  onInvoke: (_) {
-                    if (!_focusNode.hasPrimaryFocus) return null;
-                    (widget.onActivate ?? widget.onTap)();
-                    return null;
-                  },
-                ),
-              },
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  _focusNode.requestFocus();
-                  widget.onTap();
-                },
-                child: Stack(
-                  children: [
-                    Container(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: horizontalPadding,
-                        vertical: verticalPadding,
-                      ),
-                      decoration: BoxDecoration(
-                        color: rowBg,
-                        border: Border(
-                          bottom: BorderSide(
-                            color: isSelected
-                                ? tokens.primary.withValues(alpha: 0.3)
-                                : tokens.border.withValues(alpha: 0.4),
-                            width: 1.0,
-                          ),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          for (
-                            int i = 0;
-                            i < widget.orderedVisibleColumns.length;
-                            i++
-                          ) ...[
-                            if (i > 0) SizedBox(width: colGap),
-                            _buildCell(widget.orderedVisibleColumns[i], tokens),
-                          ],
-                        ],
-                      ),
-                    ),
-                    if (widget.showLeadingAccent)
-                      Positioned(
-                        left: 2.0,
-                        top: 0,
-                        bottom: 0,
-                        child: IgnorePointer(
-                          child: Center(
-                            child: Container(
-                              width: 2.5,
-                              height: 22.0,
-                              decoration: BoxDecoration(
-                                color: tokens.primary,
-                                borderRadius: LyraRadius.fullRadius,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (_isFocused)
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              border: tokens.focusedRingBorder(width: 1.5),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

@@ -1,19 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import 'dart:math' as math;
-import 'package:flutter/material.dart'
-    show
-        Colors,
-        InkWell,
-        Material,
-        RoundSliderOverlayShape,
-        RoundSliderThumbShape,
-        SelectionArea,
-        Slider,
-        SliderTheme,
-        showDialog;
-import 'package:flutter/services.dart';
+import 'package:flutter/material.dart' show showDialog;
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' show ShadContextMenuItem, ShadTheme;
@@ -37,23 +25,26 @@ import '../../widgets/lyra_local_image.dart';
 import '../common/dialogs/dialogs.dart';
 import '../common/entity_context_menu.dart'
     show LyraPopupMenuButton, buildContextMenuDivider;
+import '../models/album.dart';
 import '../models/asset.dart';
-import '../models/work.dart';
 import '../models/audio.dart';
 import '../models/audio_asset_selector.dart';
-import 'audio_asset_list_section.dart';
-import 'audio_family_link_dialog.dart';
-import 'audio_version_compare_dialog.dart';
-import '../models/album.dart';
 import '../models/image_asset.dart';
 import '../models/source_data.dart';
 import '../models/tag.dart';
 import '../models/track.dart';
+import '../models/work.dart';
 import '../player/controllers/playback_queue_controller.dart';
-import '../player/views/components/waveform_scrubber.dart';
 import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
-import '../settings/settings_view.dart';
+import 'audio_asset_list_section.dart' show kLyraSingleLineControlCharPattern;
+import 'audio_family_link_dialog.dart';
+import 'audio_version_compare_dialog.dart';
+import 'inspector_autocomplete_field.dart';
+import 'inspector_common_widgets.dart';
+import 'inspector_image_preview.dart';
+import 'inspector_metadata_diff_dialog.dart';
+import 'inspector_specs_and_provenance_sections.dart';
 
 /// Audio entity-centric property inspector drawer displaying deep acoustic specifications,
 /// Single-Level Star Topology audio versions, CAS storage properties, and digital provenance.
@@ -903,57 +894,57 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     return errors.isEmpty;
   }
 
-  List<_FieldDiff> _computeFieldDiffs() {
+  List<InspectorFieldDiff> _computeFieldDiffs() {
     if (_track == null) return [];
 
-    final List<_FieldDiff> diffs = [
-      _FieldDiff(
+    final List<InspectorFieldDiff> diffs = [
+      InspectorFieldDiff(
         label: 'Title',
         oldValue: _track!.title,
         newValue: _titleController.text.trim(),
       ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'Artist',
         oldValue: _track!.artistName,
         newValue: _artistController.text.trim(),
       ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'Album',
         oldValue: _track!.albumTitle,
         newValue: _albumController.text.trim(),
       ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'Work',
         oldValue: _track!.workTitle,
         newValue: _workController.text.trim(),
       ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'Year',
         oldValue: _track!.recordingYear?.toString(),
         newValue: _yearController.text.trim(),
       ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'Track No.',
         oldValue: _track!.trackNumber?.toString(),
         newValue: _trackNumberController.text.trim(),
       ),
       if (_showDiscNumberField)
-        _FieldDiff(
+        InspectorFieldDiff(
           label: 'Disc No.',
           oldValue: _track!.discNumber?.toString(),
           newValue: _discNumberController.text.trim(),
         ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'Genre',
         oldValue: _track!.genre,
         newValue: _genreController.text.trim(),
       ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'ISWC',
         oldValue: _track!.iswc,
         newValue: _iswcController.text.trim(),
       ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'ISRC',
         oldValue: _track!.isrc,
         newValue: _isrcController.text.trim(),
@@ -1001,7 +992,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             tokens: scope.tokens,
             performance: scope.performance,
             themeModeNotifier: scope.themeModeNotifier,
-            child: _MetadataDiffDialog(
+            child: InspectorMetadataDiffDialog(
               diffs: diffs,
               onConfirm: () {
                 if (popped) return;
@@ -1733,18 +1724,18 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         : (activeAsset?.fileHash == fileHash ? _sourceData : null);
     final isAmending = baseline != null;
 
-    final diffs = <_FieldDiff>[
-      _FieldDiff(
+    final diffs = <InspectorFieldDiff>[
+      InspectorFieldDiff(
         label: 'Source Type',
         oldValue: baseline?.sourceType ?? '',
         newValue: trimmedType,
       ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'Original Path',
         oldValue: baseline?.originalPath ?? '',
         newValue: trimmedPath,
       ),
-      _FieldDiff(
+      InspectorFieldDiff(
         label: 'Source Note',
         oldValue: baseline?.note ?? '',
         newValue: trimmedNote,
@@ -1776,7 +1767,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           tokens: scope.tokens,
           performance: scope.performance,
           themeModeNotifier: scope.themeModeNotifier,
-          child: _MetadataDiffDialog(
+          child: InspectorMetadataDiffDialog(
             diffs: diffs,
             title: isAmending
                 ? 'Confirm Provenance Amendment'
@@ -1974,7 +1965,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
               style: LyraTypography.muted(tokens),
             ),
             actions: [
-              _wrapDialogActions(ctx, [
+              wrapInspectorDialogActions(ctx, [
                 LyraButton.outline(
                   size: LyraButtonSize.sm,
                   onPressed: () => Navigator.of(ctx).pop(false),
@@ -2086,7 +2077,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
               style: LyraTypography.muted(tokens),
             ),
             actions: [
-              _wrapDialogActions(ctx, [
+              wrapInspectorDialogActions(ctx, [
                 LyraButton.outline(
                   size: LyraButtonSize.sm,
                   onPressed: () => Navigator.of(ctx).pop(false),
@@ -2489,82 +2480,14 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     }
   }
 
-  String _formatSourceType(String sourceType) {
-    final normalized = sourceType.trim();
-    switch (normalized.toLowerCase().replaceAll('-', '_')) {
-      case 'cd_rip':
-        return 'CD-Rip';
-      case 'studio_master':
-        return 'Studio Master';
-      case 'vinyl_rip':
-        return 'Vinyl Rip';
-      case 'digital_download':
-        return 'Digital Download';
-      case 'web_dl':
-        return 'Web DL';
-      case 'tape_transfer':
-      case 'tape':
-        return 'Master Tape';
-      case 'streaming':
-        return 'Stream Capture';
-      default:
-        if (normalized.isEmpty) return '—';
-        return normalized
-            .replaceAll('_', ' ')
-            .split(' ')
-            .map(
-              (w) =>
-                  w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '',
-            )
-            .join(' ');
-    }
-  }
-
-  String _formatChannels(int channels) {
-    switch (channels) {
-      case 1:
-        return '1.0 Mono';
-      case 2:
-        return '2.0 Stereo';
-      case 6:
-        return '5.1 Surround';
-      case 8:
-        return '7.1 Surround';
-      default:
-        return channels > 0 ? '$channels Channels' : '—';
-    }
-  }
-
-  String _formatSampleRate(int sampleRate) {
-    if (sampleRate <= 0) return '—';
-    final khz = (sampleRate / 1000).toStringAsFixed(
-      sampleRate % 1000 == 0 ? 0 : 1,
-    );
-    return '$khz kHz';
-  }
-
-  String _formatBitDepth(int bitDepth) {
-    if (bitDepth <= 0) return '—';
-    if (bitDepth == 32) return '32-bit Float';
-    return '$bitDepth-bit PCM';
-  }
-
-  String _formatAudioContainer(Audio v) {
-    return describeAudioContainer(
+  String _formatVersionLabel(Audio v) {
+    return formatInspectorVersionLabel(
       v,
       preferredFileHash: _selectedAudio?.pcmHash == v.pcmHash
           ? _resolvedAsset?.fileHash
           : null,
       fallbackTrackFormat: _track?.format,
     );
-  }
-
-  String _formatVersionLabel(Audio v) {
-    final container = _formatAudioContainer(v);
-    if (v.bitDepth > 0 && v.sampleRate > 0) {
-      return '$container · ${v.formattedQuality}';
-    }
-    return container;
   }
 
   @override
@@ -2606,19 +2529,31 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Image Preview Surface (Hero Artwork & Lightbox Expand)
-            _ImagePreviewSurface(
+            InspectorImagePreviewSurface(
               asset: effectiveAsset!,
               imageAsset: _resolvedImageAsset,
               tokens: tokens,
             ),
-            _buildSectionDivider(tokens),
+            InspectorSectionDivider(tokens: tokens),
 
             // Image Specifications (Tier 3 Image Metadata)
-            _buildImageSpecificationsSection(tokens),
-            _buildSectionDivider(tokens),
+            InspectorImageSpecsSection(
+              imageAsset: _resolvedImageAsset,
+              tokens: tokens,
+            ),
+            InspectorSectionDivider(tokens: tokens),
 
             // Section 2: File Storage (CAS Asset Reference - Tier 4)
-            _buildCasAssetSection(tokens),
+            InspectorCasAssetSection(
+              selectedAudio: _selectedAudio,
+              resolvedAsset: _resolvedAsset,
+              fallbackAsset: widget.asset,
+              onSelectAsset: _selectAsset,
+              onDeleteAsset: widget.musicService != null
+                  ? _handleDeleteAsset
+                  : null,
+              tokens: tokens,
+            ),
             if (_switchAudioErrorMessage != null) ...[
               const SizedBox(height: LyraSpacing.xs),
               Container(
@@ -2642,10 +2577,21 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                 ),
               ),
             ],
-            _buildSectionDivider(tokens),
+            InspectorSectionDivider(tokens: tokens),
 
             // Section 3: Source Information (SourceData - Tier 4)
-            _buildProvenanceSection(tokens),
+            InspectorProvenanceSection(
+              sourceData: _sourceData,
+              inspectedAsset: _resolveInspectedAsset(),
+              canWrite: widget.musicService != null,
+              isAddingSourceData: _isAddingSourceData,
+              onStartAddingSourceData: () =>
+                  setState(() => _isAddingSourceData = true),
+              onCancelAddingSourceData: () =>
+                  setState(() => _isAddingSourceData = false),
+              onSubmitSourceData: _handleCreateSourceData,
+              tokens: tokens,
+            ),
 
             const SizedBox(height: LyraSpacing.lg),
           ],
@@ -2731,12 +2677,17 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                 ),
               ),
             ),
-            _buildSectionDivider(tokens),
+            InspectorSectionDivider(tokens: tokens),
           ],
 
           if (_track != null && widget.musicService != null) ...[
-            _buildTrackTagsSection(tokens),
-            _buildSectionDivider(tokens),
+            InspectorTrackTagsSection(
+              tags: _trackTags,
+              onManageTags: _openManageTagsDialog,
+              onManageTexts: widget.onManageTexts,
+              tokens: tokens,
+            ),
+            InspectorSectionDivider(tokens: tokens),
           ],
 
           // Audio Version Selector (Star Topology) with loading stability & smooth geometric transition
@@ -2751,7 +2702,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _buildAudioVersionSection(tokens),
-                      _buildSectionDivider(tokens),
+                      InspectorSectionDivider(tokens: tokens),
                     ],
                   )
                 : showAudioVersionsSkeleton
@@ -2760,27 +2711,55 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _buildAudioVersionSkeleton(tokens),
-                      _buildSectionDivider(tokens),
+                      InspectorSectionDivider(tokens: tokens),
                     ],
                   )
                 : const SizedBox.shrink(),
           ),
 
           // Section 1: Audio Specifications (Audio - Tier 3)
-          _buildAcousticSpecificationsSection(tokens),
+          InspectorAcousticSpecsSection(
+            selectedAudio: _selectedAudio,
+            track: _track,
+            isLoading: _isLoading,
+            waveform: _waveform,
+            playbackController: widget.playbackController,
+            preferencesService: widget.preferencesService,
+            tokens: tokens,
+          ),
 
-          _buildSectionDivider(tokens),
+          InspectorSectionDivider(tokens: tokens),
 
           // Section 2: File Storage (CAS Asset Reference - Tier 4)
-          _buildCasAssetSection(tokens),
+          InspectorCasAssetSection(
+            selectedAudio: _selectedAudio,
+            resolvedAsset: _resolvedAsset,
+            fallbackAsset: widget.asset,
+            onSelectAsset: _selectAsset,
+            onDeleteAsset: widget.musicService != null
+                ? _handleDeleteAsset
+                : null,
+            tokens: tokens,
+          ),
 
-          _buildSectionDivider(tokens),
+          InspectorSectionDivider(tokens: tokens),
 
           // Section 3: Source Information (SourceData - Tier 4)
-          _buildProvenanceSection(tokens),
+          InspectorProvenanceSection(
+            sourceData: _sourceData,
+            inspectedAsset: _resolveInspectedAsset(),
+            canWrite: widget.musicService != null,
+            isAddingSourceData: _isAddingSourceData,
+            onStartAddingSourceData: () =>
+                setState(() => _isAddingSourceData = true),
+            onCancelAddingSourceData: () =>
+                setState(() => _isAddingSourceData = false),
+            onSubmitSourceData: _handleCreateSourceData,
+            tokens: tokens,
+          ),
 
           if (_track != null && widget.onDeleteTrack != null) ...[
-            _buildSectionDivider(tokens),
+            InspectorSectionDivider(tokens: tokens),
             Align(
               alignment: Alignment.centerLeft,
               child: LyraButton.outline(
@@ -2808,102 +2787,11 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     );
   }
 
-  Widget _buildSectionDivider(LyraThemeTokens tokens) {
-    return Container(
-      height: 1.0,
-      margin: const EdgeInsets.symmetric(vertical: LyraSpacing.lg),
-      color: tokens.border,
-    );
-  }
-
-  Widget _buildTrackTagsSection(LyraThemeTokens tokens) {
-    return Column(
-      key: const Key('inspector_tags_section'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: _buildSectionHeader(
-                icon: LucideIcons.tag,
-                title: 'Tags',
-                tokens: tokens,
-              ),
-            ),
-            if (widget.onManageTexts != null) ...[
-              LyraButton.outline(
-                key: const Key('inspector_manage_texts_button'),
-                size: LyraButtonSize.sm,
-                onPressed: widget.onManageTexts,
-                child: const Text('Texts'),
-              ),
-              const SizedBox(width: LyraSpacing.xs),
-            ],
-            LyraButton.outline(
-              key: const Key('inspector_manage_tags_button'),
-              size: LyraButtonSize.sm,
-              onPressed: _openManageTagsDialog,
-              child: const Text('Manage Tags'),
-            ),
-          ],
-        ),
-        const SizedBox(height: LyraSpacing.sm),
-        if (_trackTags.isEmpty)
-          Text('No tags assigned', style: LyraTypography.muted(tokens))
-        else
-          Wrap(
-            spacing: LyraSpacing.xs,
-            runSpacing: LyraSpacing.xs,
-            children: [
-              for (final tag in _trackTags)
-                LyraBadge.outline(
-                  child: Text(
-                    tag.displayName,
-                    style: LyraTypography.small(
-                      tokens,
-                    ).copyWith(color: tokens.text),
-                  ),
-                ),
-            ],
-          ),
-      ],
-    );
-  }
-
-  Widget _buildSectionHeader({
-    required IconData icon,
-    required String title,
-    Widget? trailing,
-    required LyraThemeTokens tokens,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: LyraSpacing.sm),
-      child: Row(
-        children: [
-          Icon(icon, size: 15.0, color: tokens.primary),
-          const SizedBox(width: LyraSpacing.xs),
-          Expanded(
-            child: Text(
-              title,
-              style: LyraTypography.small(tokens).copyWith(
-                fontWeight: FontWeight.bold,
-                color: tokens.textMuted,
-                fontSize: 13.0,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          ?trailing,
-        ],
-      ),
-    );
-  }
-
   Widget _buildEditMetadataForm(LyraThemeTokens tokens) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildSectionHeader(
+        InspectorSectionHeader(
           icon: LucideIcons.tag,
           title: 'Edit Metadata',
           tokens: tokens,
@@ -2992,7 +2880,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           ),
         ),
         const SizedBox(height: 4.0),
-        _MetadataAutocompleteField(
+        InspectorMetadataAutocompleteField(
           inputKey: const Key('inspector_edit_artist_input'),
           controller: _artistController,
           focusNode: _artistFocusNode,
@@ -3011,7 +2899,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           ),
         ),
         const SizedBox(height: 4.0),
-        _MetadataAutocompleteField(
+        InspectorMetadataAutocompleteField(
           inputKey: const Key('inspector_edit_album_input'),
           controller: _albumController,
           focusNode: _albumFocusNode,
@@ -3031,7 +2919,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             ),
           ),
           const SizedBox(height: 4.0),
-          _MetadataAutocompleteField(
+          InspectorMetadataAutocompleteField(
             inputKey: const Key('inspector_edit_work_input'),
             controller: _workController,
             focusNode: _workFocusNode,
@@ -3694,7 +3582,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       key: const Key('audio_versions_section'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildSectionHeader(
+        InspectorSectionHeader(
           icon: LucideIcons.layers,
           title: 'Audio Versions',
           trailing: widget.musicService != null
@@ -3869,7 +3757,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                                     ],
                                   ),
                                   Text(
-                                    '${_formatChannels(v.channels)} • ${v.shortPcmHash}${v.assets.isEmpty ? ' • No file' : ''}',
+                                    '${formatInspectorChannels(v.channels)} • ${v.shortPcmHash}${v.assets.isEmpty ? ' • No file' : ''}',
                                     style: LyraTypography.mono(
                                       tokens,
                                       fontSize: 11.5,
@@ -3912,7 +3800,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                             ),
                           ),
                       ],
-                      child: _VersionMenuTrigger(
+                      child: InspectorVersionMenuTrigger(
                         tokens: tokens,
                         enabled: !_isMutatingFamily && !_isSwitchingActive,
                       ),
@@ -4022,2192 +3910,6 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           textAlign: TextAlign.center,
         ),
       ],
-    );
-  }
-
-  Widget _buildAcousticSpecificationsSection(LyraThemeTokens tokens) {
-    final audio = _selectedAudio;
-    final track = _track;
-
-    final sampleRate = audio?.sampleRate ?? track?.sampleRate ?? 0;
-    final bitDepth = audio?.bitDepth ?? track?.bitDepth ?? 0;
-    final channels = audio?.channels ?? 0;
-    final pcmHash = audio?.pcmHash.isNotEmpty == true
-        ? audio!.pcmHash
-        : (track?.pcmHash.isNotEmpty == true ? track!.pcmHash : '');
-
-    final currentPlaying = widget.playbackController?.currentTrack;
-    final bool isPlayingThis =
-        (currentPlaying != null &&
-            track != null &&
-            currentPlaying.id == track.id) ||
-        (pcmHash.isNotEmpty && currentPlaying?.pcmHash == pcmHash);
-
-    final hasLoudness =
-        audio != null &&
-        (audio.integratedLoudness != 0.0 || audio.truePeak != 0.0);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSectionHeader(
-          icon: LucideIcons.activity,
-          title: 'Audio Specifications',
-          trailing: _isLoading
-              ? LyraSpinner(size: 14.0, color: tokens.textMuted)
-              : null,
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Sample Rate',
-          value: sampleRate > 0 ? _formatSampleRate(sampleRate) : '—',
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Bit Depth',
-          value: bitDepth > 0 ? _formatBitDepth(bitDepth) : '—',
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Channels',
-          value: channels > 0 ? _formatChannels(channels) : '—',
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Integrated Loudness',
-          value: hasLoudness
-              ? '${audio.integratedLoudness.toStringAsFixed(1)} LUFS'
-              : '—',
-          subtitle: hasLoudness ? null : 'Not analyzed',
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'True Peak',
-          value: hasLoudness
-              ? '${audio.truePeak >= 0 ? "+" : ""}${audio.truePeak.toStringAsFixed(1)} dBTP'
-              : '—',
-          subtitle: hasLoudness
-              ? (audio.truePeak > 0.0 ? 'Over 0 dBTP' : null)
-              : 'Not analyzed',
-          valueColor: hasLoudness && audio.truePeak > 0.0
-              ? tokens.destructive
-              : null,
-          tokens: tokens,
-        ),
-        if (pcmHash.isNotEmpty) ...[
-          const SizedBox(height: LyraSpacing.sm),
-          _buildHashBox(
-            label: 'PCM Hash',
-            hash: pcmHash,
-            fieldId: 'pcm_hash',
-            tokens: tokens,
-          ),
-        ] else ...[
-          _buildPropertyRow(
-            label: 'PCM Hash',
-            value: '—',
-            subtitle: 'Not available',
-            tokens: tokens,
-          ),
-        ],
-        if (widget.preferencesService?.showInspectorWaveform ?? true) ...[
-          const SizedBox(height: LyraSpacing.md),
-          Container(
-            padding: const EdgeInsets.all(LyraSpacing.sm),
-            decoration: BoxDecoration(
-              color: tokens.secondary.withValues(alpha: 0.4),
-              borderRadius: LyraRadius.mdRadius,
-              border: Border.all(color: tokens.border, width: 1.0),
-            ),
-            child: WaveformScrubber(
-              waveform: _waveform,
-              desiredBarSpacing: densityToBarSpacing(
-                pointsToDensityPercent(
-                  widget.preferencesService?.inspectorWaveformPoints ?? 100,
-                  WaveformTarget.inspector,
-                ),
-              ),
-              playbackController: isPlayingThis
-                  ? widget.playbackController
-                  : null,
-              position: isPlayingThis ? null : Duration.zero,
-              duration: isPlayingThis
-                  ? null
-                  : (track?.duration ?? (audio?.duration ?? Duration.zero)),
-              height: 56.0,
-              isInteractive: isPlayingThis,
-              enablePulseAnimation:
-                  widget.preferencesService?.inspectorWaveformPulseAnimation ??
-                  true,
-              enableHoverTimeGuide:
-                  widget.preferencesService?.inspectorWaveformHoverTimeGuide ??
-                  true,
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildDominantColorRow(String? hexColor, LyraThemeTokens tokens) {
-    if (hexColor == null || hexColor.isEmpty) {
-      return Text('—', style: LyraTypography.muted(tokens));
-    }
-
-    Color? parsedColor;
-    final cleanHex = hexColor.replaceFirst('#', '').trim();
-    final val = int.tryParse(
-      cleanHex.length == 6
-          ? 'FF$cleanHex'
-          : (cleanHex.length == 8 ? cleanHex : ''),
-      radix: 16,
-    );
-    if (val != null) parsedColor = Color(val);
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        LyraTooltip(
-          message: 'Copy hex $hexColor',
-          child: GestureDetector(
-            key: const Key('dominant_color_swatch'),
-            onTap: () => Clipboard.setData(ClipboardData(text: hexColor)),
-            child: Container(
-              width: 20.0,
-              height: 20.0,
-              decoration: BoxDecoration(
-                color: parsedColor ?? tokens.muted,
-                borderRadius: BorderRadius.circular(4.0),
-                border: Border.all(color: tokens.border, width: 1.0),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(width: LyraSpacing.sm),
-        Text(
-          hexColor,
-          style: LyraTypography.mono(
-            tokens,
-            fontSize: 12.0,
-          ).copyWith(fontWeight: FontWeight.w600, color: tokens.text),
-        ),
-        const SizedBox(width: LyraSpacing.xs),
-        LyraCopyButton.icon(
-          text: hexColor,
-          tooltip: 'Copy hex color',
-          copiedTooltip: 'Copied hex color',
-          size: 24.0,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildImageSpecificationsSection(LyraThemeTokens tokens) {
-    final image = _resolvedImageAsset;
-    final dimensionsText = image != null && image.width > 0 && image.height > 0
-        ? '${image.width} × ${image.height} px (${image.megapixels})'
-        : '—';
-
-    final aspectRatioText = image?.formattedAspectRatio ?? '—';
-    final colorFormatText = image?.displayColorFormat ?? '24-bit RGB';
-    final roleText = _formatRoleLabel(image?.role);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSectionHeader(
-          icon: LucideIcons.sliders,
-          title: 'Image Specifications',
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Dimensions',
-          value: dimensionsText,
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Aspect Ratio',
-          value: aspectRatioText,
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Color Depth',
-          value: colorFormatText,
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Dominant Color',
-          value: image?.dominantColor ?? '—',
-          customValue: _buildDominantColorRow(image?.dominantColor, tokens),
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Role',
-          value: roleText,
-          customValue: LyraBadge.secondary(
-            padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 2.0),
-            child: Text(
-              roleText,
-              style: LyraTypography.small(
-                tokens,
-              ).copyWith(fontSize: 11.0, fontWeight: FontWeight.w600),
-            ),
-          ),
-          tokens: tokens,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildCasAssetSection(LyraThemeTokens tokens) {
-    final audioAssets = _selectedAudio?.assets ?? const <Asset>[];
-    final asset =
-        _resolvedAsset ?? widget.asset ?? selectPreferredAsset(audioAssets);
-    final fileHash = asset?.fileHash ?? '';
-    final hasAsset = asset != null;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSectionHeader(
-          icon: LucideIcons.database,
-          title: 'File Storage',
-          tokens: tokens,
-        ),
-        if (audioAssets.length > 1) ...[
-          AudioAssetListSection(
-            assets: audioAssets,
-            selectedFileHash: fileHash,
-            onSelectAsset: _selectAsset,
-            onDeleteAsset: widget.musicService != null
-                ? _handleDeleteAsset
-                : null,
-          ),
-          const SizedBox(height: LyraSpacing.sm),
-        ],
-        _buildPropertyRow(
-          label: 'File Size',
-          value: hasAsset && asset.fileSize > 0 ? asset.formattedSize : '—',
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'MIME Type',
-          value: hasAsset && asset.mimeType.isNotEmpty ? asset.mimeType : '—',
-          tokens: tokens,
-        ),
-        if (fileHash.isNotEmpty) ...[
-          const SizedBox(height: LyraSpacing.sm),
-          _buildHashBox(
-            label: 'File Hash',
-            hash: fileHash,
-            fieldId: 'cas_hash',
-            tokens: tokens,
-          ),
-        ] else ...[
-          _buildPropertyRow(
-            label: 'File Hash',
-            value: '—',
-            subtitle: 'Not registered in CAS',
-            tokens: tokens,
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildProvenanceSection(LyraThemeTokens tokens) {
-    final sourceData = _sourceData;
-    final asset = _resolveInspectedAsset();
-    final hasWritableAsset =
-        widget.musicService != null && (asset?.fileHash.isNotEmpty == true);
-    final hasExistingSource = sourceData != null;
-
-    final sourceType = sourceData?.sourceType ?? '';
-    final originalPath = sourceData?.originalPath ?? '';
-    final createdAt = sourceData?.createdAt ?? asset?.createdAt;
-    final note = sourceData?.note ?? '';
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSectionHeader(
-          icon: LucideIcons.shieldCheck,
-          title: 'Source Information',
-          trailing:
-              hasWritableAsset && !hasExistingSource && !_isAddingSourceData
-              ? LyraButton.ghost(
-                  key: const Key('inspector_add_source_button'),
-                  size: LyraButtonSize.sm,
-                  onPressed: () => setState(() => _isAddingSourceData = true),
-                  child: const Text('Add Record'),
-                )
-              : null,
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Source Type',
-          value: sourceType.isNotEmpty ? _formatSourceType(sourceType) : '—',
-          tokens: tokens,
-        ),
-        _buildPropertyRow(
-          label: 'Timestamp',
-          value: createdAt != null
-              ? '${createdAt.toUtc().toIso8601String().replaceAll('T', ' ').substring(0, 19)} UTC'
-              : '—',
-          isMono: createdAt != null,
-          tokens: tokens,
-        ),
-        if (originalPath.isNotEmpty) ...[
-          const SizedBox(height: 2.0),
-          _buildOriginalPathBox(originalPath, tokens),
-        ] else ...[
-          _buildPropertyRow(
-            label: 'Original File Path',
-            value: '—',
-            tokens: tokens,
-          ),
-        ],
-        if (note.isNotEmpty) ...[
-          const SizedBox(height: LyraSpacing.sm),
-          Text(
-            'Ingestion Note',
-            style: LyraTypography.small(tokens).copyWith(
-              fontWeight: FontWeight.bold,
-              color: tokens.textMuted,
-              fontSize: 12.0,
-            ),
-          ),
-          const SizedBox(height: 4.0),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(LyraSpacing.sm),
-            decoration: BoxDecoration(
-              color: tokens.secondary.withValues(alpha: 0.5),
-              borderRadius: LyraRadius.smRadius,
-              border: Border.all(color: tokens.border, width: 1.0),
-            ),
-            child: SelectionArea(
-              child: Text(
-                note,
-                style: LyraTypography.mono(
-                  tokens,
-                  fontSize: 12.0,
-                ).copyWith(height: 1.4, color: tokens.text),
-              ),
-            ),
-          ),
-        ],
-        if (!_isAddingSourceData && hasWritableAsset && hasExistingSource) ...[
-          const SizedBox(height: LyraSpacing.sm),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.only(top: LyraSpacing.xs),
-            decoration: BoxDecoration(
-              border: Border(
-                top: BorderSide(
-                  color: tokens.border.withValues(alpha: 0.5),
-                  width: 1.0,
-                ),
-              ),
-            ),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: LyraButton.outline(
-                key: const Key('inspector_amend_source_button'),
-                size: LyraButtonSize.sm,
-                onPressed: () => setState(() => _isAddingSourceData = true),
-                child: const Text('Amend Provenance…'),
-              ),
-            ),
-          ),
-        ],
-        if (_isAddingSourceData && hasWritableAsset)
-          AssetProvenanceForm(
-            key: ValueKey('provenance_form_${asset!.fileHash}'),
-            fileHash: asset.fileHash,
-            initialSourceType: sourceType,
-            initialOriginalPath: sourceData?.originalPath ?? '',
-            initialNote: note,
-            isAmending: hasExistingSource,
-            onSubmit:
-                ({
-                  required String sourceType,
-                  required String originalPath,
-                  required String note,
-                }) => _handleCreateSourceData(
-                  fileHash: asset.fileHash,
-                  sourceType: sourceType,
-                  originalPath: originalPath,
-                  note: note,
-                ),
-            onCancel: () => setState(() => _isAddingSourceData = false),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildPropertyRow({
-    required String label,
-    required String value,
-    String? subtitle,
-    Color? valueColor,
-    bool isMono = false,
-    Widget? customValue,
-    required LyraThemeTokens tokens,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3.0),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final labelWidth = constraints.maxWidth < 280 ? 95.0 : 135.0;
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: labelWidth,
-                child: Text(
-                  label,
-                  style: LyraTypography.small(tokens).copyWith(
-                    fontSize: 12.0,
-                    fontWeight: FontWeight.bold,
-                    color: tokens.textMuted,
-                  ),
-                ),
-              ),
-              const SizedBox(width: LyraSpacing.xs),
-              Expanded(
-                child:
-                    customValue ??
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          value,
-                          style:
-                              (isMono
-                                      ? LyraTypography.mono(
-                                          tokens,
-                                          fontSize: 12.0,
-                                        )
-                                      : LyraTypography.p(tokens).copyWith(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w600,
-                                        ))
-                                  .copyWith(color: valueColor ?? tokens.text),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        if (subtitle != null && subtitle.isNotEmpty) ...[
-                          const SizedBox(height: 1.0),
-                          Text(
-                            subtitle,
-                            style: LyraTypography.muted(
-                              tokens,
-                            ).copyWith(fontSize: 11.0),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ],
-                    ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildHashBox({
-    required String label,
-    required String hash,
-    required String fieldId,
-    required LyraThemeTokens tokens,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: LyraTypography.small(tokens).copyWith(
-            fontWeight: FontWeight.bold,
-            color: tokens.textMuted,
-            fontSize: 12.0,
-          ),
-        ),
-        const SizedBox(height: 4.0),
-        Container(
-          padding: const EdgeInsets.symmetric(
-            horizontal: LyraSpacing.sm,
-            vertical: LyraSpacing.xs,
-          ),
-          decoration: BoxDecoration(
-            color: tokens.secondary.withValues(alpha: 0.5),
-            borderRadius: LyraRadius.smRadius,
-            border: Border.all(color: tokens.border, width: 1.0),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  hash,
-                  style: LyraTypography.mono(tokens, fontSize: 12.0),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: LyraSpacing.xs),
-              LyraCopyButton(text: hash),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildOriginalPathBox(String path, LyraThemeTokens tokens) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Original File Path',
-          style: LyraTypography.small(tokens).copyWith(
-            fontWeight: FontWeight.bold,
-            color: tokens.textMuted,
-            fontSize: 12.0,
-          ),
-        ),
-        const SizedBox(height: 4.0),
-        Container(
-          padding: const EdgeInsets.symmetric(
-            horizontal: LyraSpacing.sm,
-            vertical: LyraSpacing.xs,
-          ),
-          decoration: BoxDecoration(
-            color: tokens.secondary.withValues(alpha: 0.5),
-            borderRadius: LyraRadius.smRadius,
-            border: Border.all(color: tokens.border, width: 1.0),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  path,
-                  style: LyraTypography.mono(tokens, fontSize: 12.0),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: LyraSpacing.xs),
-              LyraCopyButton(text: path),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-Widget _wrapDialogActions(
-  BuildContext context,
-  List<Widget> actions, {
-  required double dialogMaxWidth,
-}) {
-  final maxInnerWidth = (dialogMaxWidth - 48.0).clamp(0.0, double.infinity);
-  final viewportWidth = MediaQuery.maybeSizeOf(context)?.width;
-  final maxRowWidth = viewportWidth != null
-      ? (viewportWidth - 48.0).clamp(0.0, maxInnerWidth)
-      : maxInnerWidth;
-  return ConstrainedBox(
-    constraints: BoxConstraints(maxWidth: maxRowWidth),
-    child: Wrap(
-      alignment: WrapAlignment.end,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: LyraSpacing.sm,
-      runSpacing: LyraSpacing.xs,
-      children: actions,
-    ),
-  );
-}
-
-class _FieldDiff {
-  final String label;
-  final String? oldValue;
-  final String? newValue;
-
-  const _FieldDiff({
-    required this.label,
-    required this.oldValue,
-    required this.newValue,
-  });
-
-  bool get isChanged {
-    final oldNorm = (oldValue?.trim().isEmpty ?? true)
-        ? null
-        : oldValue!.trim();
-    final newNorm = (newValue?.trim().isEmpty ?? true)
-        ? null
-        : newValue!.trim();
-    return oldNorm != newNorm;
-  }
-}
-
-class _MetadataDiffDialog extends StatefulWidget {
-  final List<_FieldDiff> diffs;
-  final VoidCallback onConfirm;
-  final VoidCallback onCancel;
-  final String title;
-  final String? description;
-  final String confirmLabel;
-  final String? warningBanner;
-
-  const _MetadataDiffDialog({
-    required this.diffs,
-    required this.onConfirm,
-    required this.onCancel,
-    this.title = 'Confirm Metadata Changes',
-    this.description,
-    this.confirmLabel = 'Confirm & Save',
-    this.warningBanner,
-  });
-
-  @override
-  State<_MetadataDiffDialog> createState() => _MetadataDiffDialogState();
-}
-
-class _MetadataDiffDialogState extends State<_MetadataDiffDialog> {
-  bool _popped = false;
-
-  void _handleConfirm() {
-    if (_popped) return;
-    setState(() {
-      _popped = true;
-    });
-    widget.onConfirm();
-  }
-
-  void _handleCancel() {
-    if (_popped) return;
-    setState(() {
-      _popped = true;
-    });
-    widget.onCancel();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    const dialogMaxWidth = 540.0;
-    final tokens = LyraDesignSystemScope.of(context).tokens;
-    final warningText = widget.warningBanner?.trim();
-
-    return Center(
-      key: const Key('metadata_diff_dialog'),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: dialogMaxWidth),
-        child: LyraDialog(
-          constraints: const BoxConstraints(maxWidth: dialogMaxWidth),
-          onClose: _handleCancel,
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(LyraSpacing.xs),
-                decoration: BoxDecoration(
-                  color: tokens.secondary,
-                  borderRadius: LyraRadius.smRadius,
-                ),
-                child: Icon(
-                  LucideIcons.gitCompare,
-                  size: 18.0,
-                  color: tokens.primary,
-                ),
-              ),
-              const SizedBox(width: LyraSpacing.sm),
-              Expanded(
-                child: Text(widget.title, style: LyraTypography.h3(tokens)),
-              ),
-            ],
-          ),
-          description: Text(
-            widget.description ??
-                (widget.diffs.isEmpty
-                    ? 'No fields have been modified.'
-                    : 'Review the ${widget.diffs.length} modified ${widget.diffs.length == 1 ? "field" : "fields"} before applying changes to the database.'),
-            style: LyraTypography.muted(tokens),
-          ),
-          actions: [
-            _wrapDialogActions(context, [
-              LyraButton.outline(
-                key: const Key('diff_dialog_cancel_button'),
-                size: LyraButtonSize.sm,
-                onPressed: _popped ? null : _handleCancel,
-                child: const Text('Cancel'),
-              ),
-              LyraButton.primary(
-                key: const Key('diff_dialog_confirm_button'),
-                size: LyraButtonSize.sm,
-                onPressed: _popped ? null : _handleConfirm,
-                leading: _popped ? LyraSpinner(size: 14.0) : null,
-                child: Text(widget.confirmLabel),
-              ),
-            ], dialogMaxWidth: dialogMaxWidth),
-          ],
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (warningText != null && warningText.isNotEmpty) ...[
-                Container(
-                  key: const Key('diff_dialog_warning_banner'),
-                  padding: const EdgeInsets.all(LyraSpacing.sm),
-                  decoration: BoxDecoration(
-                    color: tokens.warning.withValues(alpha: 0.12),
-                    borderRadius: LyraRadius.smRadius,
-                    border: Border.all(
-                      color: tokens.warning.withValues(alpha: 0.45),
-                      width: 1.0,
-                    ),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 1.0),
-                        child: Icon(
-                          LucideIcons.alertCircle,
-                          size: 15.0,
-                          color: tokens.warning,
-                        ),
-                      ),
-                      const SizedBox(width: LyraSpacing.xs),
-                      Expanded(
-                        child: Text(
-                          warningText,
-                          style: LyraTypography.small(tokens).copyWith(
-                            color: tokens.text,
-                            fontSize: 12.0,
-                            height: 1.35,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: LyraSpacing.sm),
-              ],
-              if (widget.diffs.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: LyraSpacing.lg),
-                  child: Center(
-                    child: Text(
-                      'No changes detected.',
-                      style: LyraTypography.muted(tokens),
-                    ),
-                  ),
-                )
-              else ...[
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: LyraSpacing.sm,
-                    vertical: LyraSpacing.xs,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.secondary.withValues(alpha: 0.5),
-                    borderRadius: LyraRadius.smRadius,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'ORIGINAL (BEFORE)',
-                          style: LyraTypography.small(tokens).copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: tokens.textMuted,
-                            fontSize: 11.0,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: LyraSpacing.md),
-                      Expanded(
-                        child: Text(
-                          'MODIFIED (AFTER)',
-                          style: LyraTypography.small(tokens).copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: tokens.textMuted,
-                            fontSize: 11.0,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: LyraSpacing.sm),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 280.0),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: widget.diffs.map((diff) {
-                        return Padding(
-                          padding: const EdgeInsets.only(
-                            bottom: LyraSpacing.sm,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                diff.label.toUpperCase(),
-                                style: LyraTypography.small(tokens).copyWith(
-                                  fontWeight: FontWeight.bold,
-                                  color: tokens.textMuted,
-                                  fontSize: 10.0,
-                                ),
-                              ),
-                              const SizedBox(height: 3.0),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: _buildBeforeCell(diff, tokens),
-                                  ),
-                                  const SizedBox(width: LyraSpacing.md),
-                                  Expanded(
-                                    child: _buildAfterCell(diff, tokens),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildBeforeCell(_FieldDiff diff, LyraThemeTokens tokens) {
-    final oldText = diff.oldValue?.trim();
-    final isEmpty = oldText == null || oldText.isEmpty;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: LyraSpacing.sm,
-        vertical: LyraSpacing.xs + 2.0,
-      ),
-      decoration: BoxDecoration(
-        color: tokens.destructive.withValues(alpha: 0.08),
-        borderRadius: LyraRadius.smRadius,
-        border: Border.all(
-          color: tokens.destructive.withValues(alpha: 0.25),
-          width: 1.0,
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 1.0),
-            decoration: BoxDecoration(
-              color: tokens.destructive.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(3.0),
-            ),
-            child: Text(
-              '-',
-              style: TextStyle(
-                color: tokens.destructive,
-                fontWeight: FontWeight.bold,
-                fontSize: 12.0,
-              ),
-            ),
-          ),
-          const SizedBox(width: LyraSpacing.xs),
-          Expanded(
-            child: Text(
-              isEmpty ? 'None' : oldText,
-              style: LyraTypography.small(tokens).copyWith(
-                color: isEmpty ? tokens.textMuted : tokens.destructive,
-                fontStyle: isEmpty ? FontStyle.italic : FontStyle.normal,
-                decoration: isEmpty ? null : TextDecoration.lineThrough,
-                decorationColor: tokens.destructive.withValues(alpha: 0.6),
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAfterCell(_FieldDiff diff, LyraThemeTokens tokens) {
-    final newText = diff.newValue?.trim();
-    final isCleared = newText == null || newText.isEmpty;
-    final emeraldColor = tokens.success;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: LyraSpacing.sm,
-        vertical: LyraSpacing.xs + 2.0,
-      ),
-      decoration: BoxDecoration(
-        color: isCleared
-            ? tokens.destructive.withValues(alpha: 0.08)
-            : emeraldColor.withValues(alpha: 0.08),
-        borderRadius: LyraRadius.smRadius,
-        border: Border.all(
-          color: isCleared
-              ? tokens.destructive.withValues(alpha: 0.25)
-              : emeraldColor.withValues(alpha: 0.35),
-          width: 1.0,
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 1.0),
-            decoration: BoxDecoration(
-              color: isCleared
-                  ? tokens.destructive.withValues(alpha: 0.15)
-                  : emeraldColor.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(3.0),
-            ),
-            child: Text(
-              isCleared ? '×' : '+',
-              style: TextStyle(
-                color: isCleared ? tokens.destructive : emeraldColor,
-                fontWeight: FontWeight.bold,
-                fontSize: 12.0,
-              ),
-            ),
-          ),
-          const SizedBox(width: LyraSpacing.xs),
-          Expanded(
-            child: Text(
-              isCleared ? 'Cleared' : newText,
-              style: LyraTypography.small(tokens).copyWith(
-                color: isCleared ? tokens.destructive : emeraldColor,
-                fontStyle: isCleared ? FontStyle.italic : FontStyle.normal,
-                fontWeight: isCleared ? FontWeight.normal : FontWeight.w600,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _AutocompleteOption {
-  final String label;
-  final String value;
-  final bool isCreate;
-
-  const _AutocompleteOption({
-    required this.label,
-    required this.value,
-    this.isCreate = false,
-  });
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is _AutocompleteOption &&
-          runtimeType == other.runtimeType &&
-          value == other.value &&
-          isCreate == other.isCreate;
-
-  @override
-  int get hashCode => Object.hash(value, isCreate);
-
-  @override
-  String toString() => isCreate ? 'Create "$value"' : value;
-}
-
-class _MetadataAutocompleteField extends StatefulWidget {
-  final Key? inputKey;
-  final TextEditingController controller;
-  final FocusNode focusNode;
-  final String placeholder;
-  final List<String> suggestions;
-  final IconData itemIcon;
-  final LyraThemeTokens tokens;
-
-  const _MetadataAutocompleteField({
-    this.inputKey,
-    required this.controller,
-    required this.focusNode,
-    required this.placeholder,
-    required this.suggestions,
-    required this.itemIcon,
-    required this.tokens,
-  });
-
-  @override
-  State<_MetadataAutocompleteField> createState() =>
-      _MetadataAutocompleteFieldState();
-}
-
-class _MetadataAutocompleteFieldState
-    extends State<_MetadataAutocompleteField> {
-  final OverlayPortalController _overlayController = OverlayPortalController();
-  final LayerLink _layerLink = LayerLink();
-  final Object _tapRegionGroupId = Object();
-  double _fieldWidth = 0.0;
-  List<_AutocompleteOption> _options = [];
-  int _highlightedIndex = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.controller.addListener(_handleTextChanged);
-    widget.focusNode.addListener(_handleFocusChanged);
-  }
-
-  @override
-  void didUpdateWidget(covariant _MetadataAutocompleteField oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller) {
-      oldWidget.controller.removeListener(_handleTextChanged);
-      widget.controller.addListener(_handleTextChanged);
-    }
-    if (oldWidget.focusNode != widget.focusNode) {
-      oldWidget.focusNode.removeListener(_handleFocusChanged);
-      widget.focusNode.addListener(_handleFocusChanged);
-    }
-    if (oldWidget.suggestions != widget.suggestions) {
-      _computeOptions();
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.controller.removeListener(_handleTextChanged);
-    widget.focusNode.removeListener(_handleFocusChanged);
-    // Note: Do not call _overlayController.hide() here.
-    // OverlayPortal automatically unmounts its overlay child when unmounted.
-    super.dispose();
-  }
-
-  void _handleTextChanged() {
-    if (!mounted) return;
-    _computeOptions();
-  }
-
-  void _handleFocusChanged() {
-    if (!mounted) return;
-    if (widget.focusNode.hasFocus) {
-      _computeOptions();
-    } else {
-      _closeOptions();
-    }
-  }
-
-  void _closeOptions() {
-    if (!mounted) return;
-    if (_overlayController.isShowing) {
-      _overlayController.hide();
-    }
-    if (_options.isNotEmpty) {
-      setState(() {
-        _options = [];
-        _highlightedIndex = 0;
-      });
-    }
-  }
-
-  void _computeOptions() {
-    if (!mounted) return;
-    final query = widget.controller.text.trim();
-    if (query.isEmpty || !widget.focusNode.hasFocus) {
-      _closeOptions();
-      return;
-    }
-
-    final qLower = query.toLowerCase();
-    final matched = widget.suggestions
-        .where((s) => s.toLowerCase().contains(qLower))
-        .map((s) => _AutocompleteOption(label: s, value: s, isCreate: false))
-        .toList();
-
-    final hasExactMatch = widget.suggestions.any(
-      (s) => s.toLowerCase() == qLower,
-    );
-
-    List<_AutocompleteOption> computed = matched;
-    if (!hasExactMatch) {
-      computed = [
-        ...matched,
-        _AutocompleteOption(
-          label: 'Create "$query"',
-          value: query,
-          isCreate: true,
-        ),
-      ];
-    }
-
-    setState(() {
-      _options = computed;
-      _highlightedIndex = 0;
-    });
-
-    if (computed.isNotEmpty && widget.focusNode.hasFocus) {
-      if (!_overlayController.isShowing) {
-        _overlayController.show();
-      }
-    } else {
-      if (_overlayController.isShowing) {
-        _overlayController.hide();
-      }
-    }
-  }
-
-  void _onSelectOption(_AutocompleteOption option) {
-    widget.controller.text = option.value;
-    widget.controller.selection = TextSelection.collapsed(
-      offset: option.value.length,
-    );
-    _closeOptions();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = widget.tokens;
-
-    return CompositedTransformTarget(
-      link: _layerLink,
-      child: OverlayPortal(
-        controller: _overlayController,
-        overlayChildBuilder: (context) {
-          return CompositedTransformFollower(
-            link: _layerLink,
-            showWhenUnlinked: false,
-            targetAnchor: Alignment.bottomLeft,
-            followerAnchor: Alignment.topLeft,
-            offset: const Offset(0, 4.0),
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: TapRegion(
-                groupId: _tapRegionGroupId,
-                child: Material(
-                  color: Colors.transparent,
-                  child: Container(
-                    width: _fieldWidth > 0 ? _fieldWidth : 320.0,
-                    decoration: BoxDecoration(
-                      color: tokens.card,
-                      borderRadius: LyraRadius.mdRadius,
-                      border: Border.all(color: tokens.border, width: 1.0),
-                      boxShadow: [
-                        BoxShadow(
-                          color: tokens.text.withValues(alpha: 0.12),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: LyraRadius.mdRadius,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 200.0),
-                        child: ListView.builder(
-                          padding: const EdgeInsets.symmetric(vertical: 4.0),
-                          shrinkWrap: true,
-                          itemCount: _options.length,
-                          itemBuilder: (context, index) {
-                            final option = _options[index];
-                            final isHighlighted = index == _highlightedIndex;
-                            return _AutocompleteItemTile(
-                              key: Key(
-                                'autocomplete_option_${option.isCreate ? "create_" : ""}${option.value}',
-                              ),
-                              option: option,
-                              isHighlighted: isHighlighted,
-                              tokens: tokens,
-                              icon: option.isCreate
-                                  ? LucideIcons.plus
-                                  : widget.itemIcon,
-                              onTap: () => _onSelectOption(option),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            _fieldWidth = constraints.maxWidth;
-            return TapRegion(
-              groupId: _tapRegionGroupId,
-              onTapOutside: (_) => _closeOptions(),
-              child: Focus(
-                onKeyEvent: (node, event) {
-                  if (event is KeyDownEvent) {
-                    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                      if (_options.isNotEmpty) {
-                        setState(() {
-                          _highlightedIndex =
-                              (_highlightedIndex + 1) % _options.length;
-                        });
-                        return KeyEventResult.handled;
-                      }
-                    } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                      if (_options.isNotEmpty) {
-                        setState(() {
-                          _highlightedIndex =
-                              (_highlightedIndex - 1 + _options.length) %
-                              _options.length;
-                        });
-                        return KeyEventResult.handled;
-                      }
-                    } else if (event.logicalKey == LogicalKeyboardKey.escape) {
-                      if (_overlayController.isShowing) {
-                        _closeOptions();
-                        return KeyEventResult.handled;
-                      }
-                    }
-                  }
-                  return KeyEventResult.ignored;
-                },
-                child: LyraInput(
-                  key: widget.inputKey,
-                  controller: widget.controller,
-                  focusNode: widget.focusNode,
-                  placeholder: widget.placeholder,
-                  groupId: _tapRegionGroupId,
-                  onSubmitted: (_) {
-                    if (_options.isNotEmpty) {
-                      _onSelectOption(
-                        _options[_highlightedIndex.clamp(
-                          0,
-                          _options.length - 1,
-                        )],
-                      );
-                    }
-                  },
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _AutocompleteItemTile extends StatefulWidget {
-  final _AutocompleteOption option;
-  final bool isHighlighted;
-  final LyraThemeTokens tokens;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _AutocompleteItemTile({
-    super.key,
-    required this.option,
-    required this.isHighlighted,
-    required this.tokens,
-    required this.icon,
-    required this.onTap,
-  });
-
-  @override
-  State<_AutocompleteItemTile> createState() => _AutocompleteItemTileState();
-}
-
-class _AutocompleteItemTileState extends State<_AutocompleteItemTile> {
-  bool _isHovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = widget.tokens;
-    final option = widget.option;
-    final isSelected = widget.isHighlighted || _isHovered;
-
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(
-            horizontal: LyraSpacing.md,
-            vertical: LyraSpacing.xs + 2.0,
-          ),
-          color: isSelected ? tokens.accent : Colors.transparent,
-          child: Row(
-            children: [
-              Icon(
-                widget.icon,
-                size: 14.0,
-                color: option.isCreate ? tokens.primary : tokens.textMuted,
-              ),
-              const SizedBox(width: LyraSpacing.sm),
-              Expanded(
-                child: option.isCreate
-                    ? Text.rich(
-                        TextSpan(
-                          text: 'Create ',
-                          style: LyraTypography.small(
-                            tokens,
-                          ).copyWith(color: tokens.textMuted),
-                          children: [
-                            TextSpan(
-                              text: '"${option.value}"',
-                              style: LyraTypography.small(tokens).copyWith(
-                                fontWeight: FontWeight.bold,
-                                color: tokens.primary,
-                              ),
-                            ),
-                          ],
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      )
-                    : Text(
-                        option.label,
-                        style: LyraTypography.small(tokens).copyWith(
-                          fontWeight: isSelected
-                              ? FontWeight.w600
-                              : FontWeight.normal,
-                          color: tokens.text,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-              ),
-              if (option.isCreate)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6.0,
-                    vertical: 2.0,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.secondary,
-                    borderRadius: LyraRadius.smRadius,
-                  ),
-                  child: Text(
-                    'New',
-                    style: LyraTypography.small(tokens).copyWith(
-                      fontSize: 10.0,
-                      fontWeight: FontWeight.bold,
-                      color: tokens.primary,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-IconData _getRoleIcon(String? role) {
-  switch (role?.toLowerCase()) {
-    case 'front':
-    case 'front_cover':
-    case 'cover':
-      return LucideIcons.disc;
-    case 'back':
-    case 'back_cover':
-    case 'liner_notes':
-    case 'booklet':
-      return LucideIcons.bookOpen;
-    case 'artist':
-    case 'artist_avatar':
-    case 'band':
-      return LucideIcons.user;
-    case 'icon':
-    case 'logo':
-      return LucideIcons.sparkles;
-    case 'illustration':
-      return LucideIcons.palette;
-    default:
-      return LucideIcons.image;
-  }
-}
-
-String _formatRoleLabel(String? role) {
-  if (role == null || role.isEmpty) return 'Artwork';
-  switch (role.toLowerCase()) {
-    case 'front':
-    case 'front_cover':
-    case 'cover':
-      return 'Front Cover';
-    case 'back':
-    case 'back_cover':
-      return 'Back Cover';
-    case 'liner_notes':
-    case 'booklet':
-      return 'Booklet';
-    case 'artist':
-    case 'artist_avatar':
-    case 'band':
-      return 'Artist';
-    case 'icon':
-    case 'logo':
-      return 'Logo';
-    case 'illustration':
-      return 'Illustration';
-    default:
-      return role
-          .split(RegExp(r'[_\s]+'))
-          .where((part) => part.isNotEmpty)
-          .map(
-            (part) => part[0].toUpperCase() + part.substring(1).toLowerCase(),
-          )
-          .join(' ');
-  }
-}
-
-class _SubtleGridPainter extends CustomPainter {
-  final Color gridColor;
-  static const double cellSize = 16.0;
-
-  const _SubtleGridPainter({required this.gridColor});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.width <= 0 || size.height <= 0) return;
-    canvas.clipRect(Offset.zero & size);
-
-    final paint = Paint()
-      ..color = gridColor
-      ..style = PaintingStyle.fill;
-
-    final numX = (size.width / cellSize).ceil();
-    final numY = (size.height / cellSize).ceil();
-
-    for (int i = 0; i < numX; i++) {
-      for (int j = 0; j < numY; j++) {
-        if ((i + j) % 2 == 0) {
-          final w = math.max(
-            0.0,
-            math.min(cellSize, size.width - i * cellSize),
-          );
-          final h = math.max(
-            0.0,
-            math.min(cellSize, size.height - j * cellSize),
-          );
-          if (w > 0 && h > 0) {
-            canvas.drawRect(
-              Rect.fromLTWH(i * cellSize, j * cellSize, w, h),
-              paint,
-            );
-          }
-        }
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _SubtleGridPainter oldDelegate) =>
-      oldDelegate.gridColor != gridColor;
-}
-
-Widget _buildArtworkGraphic(
-  Asset asset,
-  ImageAsset? imageAsset,
-  LyraThemeTokens tokens, {
-  bool isHero = false,
-}) {
-  Color? dominantColor;
-  final hex = imageAsset?.dominantColor;
-  if (hex != null) {
-    final cleanHex = hex.replaceFirst('#', '').trim();
-    final val = int.tryParse(
-      cleanHex.length == 6
-          ? 'FF$cleanHex'
-          : (cleanHex.length == 8 ? cleanHex : ''),
-      radix: 16,
-    );
-    if (val != null) dominantColor = Color(val);
-  }
-
-  final icon = _getRoleIcon(imageAsset?.role);
-  final iconSize = isHero ? 56.0 : 36.0;
-  final roleText = _formatRoleLabel(imageAsset?.role);
-
-  return Container(
-    decoration: BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [
-          (dominantColor ?? tokens.primary).withValues(alpha: 0.20),
-          (dominantColor ?? tokens.secondary).withValues(alpha: 0.08),
-        ],
-      ),
-    ),
-    child: Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: EdgeInsets.all(isHero ? LyraSpacing.md : LyraSpacing.sm),
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: tokens.card.withValues(alpha: 0.75),
-              border: Border.all(
-                color: (dominantColor ?? tokens.border).withValues(alpha: 0.5),
-              ),
-            ),
-            child: Icon(
-              icon,
-              size: iconSize,
-              color: dominantColor ?? tokens.primary,
-            ),
-          ),
-          const SizedBox(height: LyraSpacing.xs),
-          Text(
-            roleText,
-            style: LyraTypography.small(tokens).copyWith(
-              fontWeight: FontWeight.w600,
-              fontSize: isHero ? 13.0 : 11.5,
-              color: tokens.text,
-            ),
-          ),
-          if (imageAsset != null &&
-              imageAsset.width > 0 &&
-              imageAsset.height > 0) ...[
-            const SizedBox(height: 2.0),
-            Text(
-              '${imageAsset.width} × ${imageAsset.height}',
-              style: LyraTypography.mono(
-                tokens,
-                fontSize: isHero ? 11.0 : 10.0,
-              ).copyWith(color: tokens.textMuted),
-            ),
-          ],
-        ],
-      ),
-    ),
-  );
-}
-
-class _ImagePreviewSurface extends StatelessWidget {
-  final Asset asset;
-  final ImageAsset? imageAsset;
-  final LyraThemeTokens tokens;
-
-  const _ImagePreviewSurface({
-    required this.asset,
-    required this.imageAsset,
-    required this.tokens,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final aspectRatio =
-        (imageAsset != null && imageAsset!.width > 0 && imageAsset!.height > 0)
-        ? (imageAsset!.width / imageAsset!.height).clamp(0.75, 1.77)
-        : 1.0;
-
-    return Container(
-      key: const Key('image_preview_surface'),
-      decoration: BoxDecoration(
-        color: tokens.card,
-        borderRadius: LyraRadius.mdRadius,
-        border: Border.all(color: tokens.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 240.0, minHeight: 160.0),
-        child: AspectRatio(
-          aspectRatio: aspectRatio,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              CustomPaint(
-                painter: _SubtleGridPainter(
-                  gridColor: tokens.border.withValues(alpha: 0.25),
-                ),
-              ),
-              LyraLocalImage(
-                key: const Key('image_preview_local_image'),
-                filePath: imageAsset?.filePath,
-                fit: BoxFit.contain,
-                semanticLabel: _formatRoleLabel(imageAsset?.role),
-                fallback: _buildArtworkGraphic(asset, imageAsset, tokens),
-              ),
-              Positioned.fill(
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    key: const Key('image_preview_inkwell'),
-                    borderRadius: LyraRadius.mdRadius,
-                    onTap: () {
-                      final scope = LyraDesignSystemScope.of(context);
-                      final shadTheme = ShadTheme.of(context);
-                      showDialog<void>(
-                        context: context,
-                        barrierDismissible: true,
-                        barrierLabel: 'Dismiss',
-                        builder: (dialogCtx) => ShadTheme(
-                          data: shadTheme,
-                          child: LyraDesignSystemScope(
-                            factory: scope.factory,
-                            tokens: scope.tokens,
-                            performance: scope.performance,
-                            themeModeNotifier: scope.themeModeNotifier,
-                            child: _ImageLightboxDialog(
-                              asset: asset,
-                              imageAsset: imageAsset,
-                              tokens: tokens,
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                    child: Align(
-                      alignment: Alignment.bottomRight,
-                      child: Padding(
-                        padding: const EdgeInsets.all(LyraSpacing.sm),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8.0,
-                            vertical: 4.0,
-                          ),
-                          decoration: BoxDecoration(
-                            color: tokens.card.withValues(alpha: 0.85),
-                            borderRadius: LyraRadius.smRadius,
-                            border: Border.all(color: tokens.border),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                LucideIcons.maximize2,
-                                size: 12.0,
-                                color: tokens.textMuted,
-                              ),
-                              const SizedBox(width: 4.0),
-                              Text(
-                                'Expand',
-                                style: LyraTypography.small(tokens).copyWith(
-                                  fontSize: 11.0,
-                                  color: tokens.textMuted,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ImageLightboxDialog extends StatefulWidget {
-  final Asset asset;
-  final ImageAsset? imageAsset;
-  final LyraThemeTokens tokens;
-
-  const _ImageLightboxDialog({
-    required this.asset,
-    required this.imageAsset,
-    required this.tokens,
-  });
-
-  @override
-  State<_ImageLightboxDialog> createState() => _ImageLightboxDialogState();
-}
-
-class _ImageLightboxDialogState extends State<_ImageLightboxDialog> {
-  late final TransformationController _transformationController;
-  final GlobalKey _viewerKey = GlobalKey();
-  double _currentScale = 1.0;
-
-  @override
-  void initState() {
-    super.initState();
-    _transformationController = TransformationController();
-    _transformationController.addListener(_onTransformationChanged);
-  }
-
-  double _getScale() {
-    final s = _transformationController.value.storage;
-    return math.sqrt(s[0] * s[0] + s[1] * s[1]);
-  }
-
-  void _onTransformationChanged() {
-    if (!mounted) return;
-    final scale = _getScale();
-    final clamped = scale.clamp(0.25, 8.0);
-    if ((_currentScale - clamped).abs() > 0.001) {
-      setState(() {
-        _currentScale = clamped;
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _transformationController.removeListener(_onTransformationChanged);
-    _transformationController.dispose();
-    super.dispose();
-  }
-
-  void _resetZoom() {
-    _transformationController.value = Matrix4.identity();
-  }
-
-  void _setScale(double targetScale) {
-    final target = targetScale.clamp(0.25, 8.0);
-    final current = _getScale();
-    if ((current - target).abs() < 0.001) return;
-
-    final renderBox =
-        _viewerKey.currentContext?.findRenderObject() as RenderBox?;
-    final size = renderBox?.hasSize == true ? renderBox!.size : null;
-    if (size != null && size.width > 0 && size.height > 0) {
-      final cx = size.width / 2.0;
-      final cy = size.height / 2.0;
-      final tx = _transformationController.value.storage[12];
-      final ty = _transformationController.value.storage[13];
-      if (current > 0) {
-        final childX = (cx - tx) / current;
-        final childY = (cy - ty) / current;
-        final newTx = cx - childX * target;
-        final newTy = cy - childY * target;
-        _transformationController.value = Matrix4.identity()
-          ..translateByDouble(newTx, newTy, 0.0, 1.0)
-          ..scaleByDouble(target, target, target, 1.0);
-      } else {
-        _transformationController.value = Matrix4.identity()
-          ..translateByDouble(cx, cy, 0.0, 1.0)
-          ..scaleByDouble(target, target, target, 1.0)
-          ..translateByDouble(-cx, -cy, 0.0, 1.0);
-      }
-    } else {
-      _transformationController.value = Matrix4.diagonal3Values(
-        target,
-        target,
-        target,
-      );
-    }
-  }
-
-  void _zoomIn() {
-    final next = (_currentScale + 0.25).clamp(0.25, 8.0);
-    _setScale(next);
-  }
-
-  void _zoomOut() {
-    final next = (_currentScale - 0.25).clamp(0.25, 8.0);
-    _setScale(next);
-  }
-
-  ShadContextMenuItem _buildZoomMenuItem(
-    LyraThemeTokens tokens,
-    String label,
-    double value,
-  ) {
-    final isSelected = value < 0
-        ? (_currentScale - 1.0).abs() < 0.05
-        : (_currentScale - value).abs() < 0.05;
-
-    return ShadContextMenuItem(
-      height: 32.0,
-      onPressed: () {
-        if (value < 0) {
-          _resetZoom();
-        } else {
-          _setScale(value);
-        }
-      },
-      trailing: isSelected
-          ? Icon(LucideIcons.check, size: 14.0, color: tokens.primary)
-          : null,
-      child: Text(
-        label,
-        style: LyraTypography.small(tokens).copyWith(
-          fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-          color: isSelected ? tokens.primary : tokens.text,
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = widget.tokens;
-    final size = MediaQuery.sizeOf(context);
-    final dialogWidth = (size.width - 48.0).clamp(280.0, 720.0);
-    final dialogHeight = (size.height - 48.0).clamp(280.0, 560.0);
-
-    return Center(
-      key: const Key('image_lightbox_dialog'),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: dialogWidth,
-          maxHeight: dialogHeight,
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: Container(
-            decoration: BoxDecoration(
-              color: tokens.card,
-              borderRadius: LyraRadius.lgRadius,
-              border: Border.all(color: tokens.border),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.35),
-                  blurRadius: 24.0,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                // Header
-                Container(
-                  height: 48.0,
-                  padding: const EdgeInsets.only(
-                    left: LyraSpacing.md,
-                    right: 8.0,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.muted.withValues(alpha: 0.4),
-                    border: Border(bottom: BorderSide(color: tokens.border)),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              _getRoleIcon(widget.imageAsset?.role),
-                              size: 16.0,
-                              color: tokens.primary,
-                            ),
-                            const SizedBox(width: LyraSpacing.sm),
-                            Flexible(
-                              child: Text(
-                                _formatRoleLabel(widget.imageAsset?.role),
-                                overflow: TextOverflow.ellipsis,
-                                style: LyraTypography.small(tokens).copyWith(
-                                  fontWeight: FontWeight.bold,
-                                  color: tokens.text,
-                                ),
-                              ),
-                            ),
-                            if (widget.imageAsset != null &&
-                                widget.imageAsset!.width > 0) ...[
-                              const SizedBox(width: LyraSpacing.sm),
-                              Flexible(
-                                fit: FlexFit.loose,
-                                child: Text(
-                                  '${widget.imageAsset!.width} × ${widget.imageAsset!.height} px',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: LyraTypography.small(tokens).copyWith(
-                                    color: tokens.textMuted,
-                                    fontSize: 12.0,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: LyraSpacing.sm),
-                      LyraButton.ghost(
-                        key: const Key('lightbox_close_button'),
-                        size: LyraButtonSize.sm,
-                        width: 32.0,
-                        height: 32.0,
-                        padding: EdgeInsets.zero,
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Icon(LucideIcons.x, size: 16.0),
-                      ),
-                    ],
-                  ),
-                ),
-                // Body
-                Expanded(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      CustomPaint(
-                        painter: _SubtleGridPainter(
-                          gridColor: tokens.border.withValues(alpha: 0.25),
-                        ),
-                      ),
-                      InteractiveViewer(
-                        key: _viewerKey,
-                        transformationController: _transformationController,
-                        boundaryMargin: const EdgeInsets.all(1600.0),
-                        minScale: 0.25,
-                        maxScale: 8.0,
-                        child: Center(
-                          child: LyraLocalImage(
-                            key: const Key('image_lightbox_local_image'),
-                            filePath: widget.imageAsset?.filePath,
-                            fit: BoxFit.contain,
-                            semanticLabel: _formatRoleLabel(
-                              widget.imageAsset?.role,
-                            ),
-                            fallback: _buildArtworkGraphic(
-                              widget.asset,
-                              widget.imageAsset,
-                              tokens,
-                              isHero: true,
-                            ),
-                          ),
-                        ),
-                      ),
-                      // Floating Zoom Toolbar
-                      Positioned(
-                        bottom: 16.0,
-                        left: 16.0,
-                        right: 16.0,
-                        child: Center(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Container(
-                              height: 40.0,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8.0,
-                                vertical: 6.0,
-                              ),
-                              decoration: BoxDecoration(
-                                color: tokens.card.withValues(alpha: 0.94),
-                                borderRadius: LyraRadius.mdRadius,
-                                border: Border.all(color: tokens.border),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.35),
-                                    blurRadius: 12.0,
-                                    offset: const Offset(0, 4),
-                                  ),
-                                ],
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  // Fit button
-                                  LyraButton.outline(
-                                    key: const Key('lightbox_fit_button'),
-                                    size: LyraButtonSize.sm,
-                                    height: 28.0,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10.0,
-                                    ),
-                                    onPressed: _resetZoom,
-                                    child: const Text('Fit'),
-                                  ),
-                                  const SizedBox(width: 6.0),
-                                  // Zoom-out button
-                                  LyraButton.ghost(
-                                    key: const Key('lightbox_zoom_out'),
-                                    size: LyraButtonSize.sm,
-                                    width: 28.0,
-                                    height: 28.0,
-                                    padding: EdgeInsets.zero,
-                                    onPressed: _currentScale > 0.25
-                                        ? _zoomOut
-                                        : null,
-                                    child: Icon(
-                                      LucideIcons.zoomOut,
-                                      size: 16.0,
-                                      color: _currentScale > 0.25
-                                          ? tokens.text
-                                          : tokens.textMuted.withValues(
-                                              alpha: 0.4,
-                                            ),
-                                    ),
-                                  ),
-                                  // Slider
-                                  SizedBox(
-                                    width: 120.0,
-                                    child: SliderTheme(
-                                      data: SliderTheme.of(context).copyWith(
-                                        trackHeight: 3.0,
-                                        activeTrackColor: tokens.primary,
-                                        inactiveTrackColor: tokens.muted
-                                            .withValues(alpha: 0.6),
-                                        thumbColor: tokens.textMuted,
-                                        overlayColor: tokens.primary.withValues(
-                                          alpha: 0.12,
-                                        ),
-                                        thumbShape: const RoundSliderThumbShape(
-                                          enabledThumbRadius: 6.0,
-                                        ),
-                                        overlayShape:
-                                            const RoundSliderOverlayShape(
-                                              overlayRadius: 12.0,
-                                            ),
-                                      ),
-                                      child: Slider(
-                                        key: const Key('lightbox_zoom_slider'),
-                                        value: _currentScale.clamp(0.25, 8.0),
-                                        min: 0.25,
-                                        max: 8.0,
-                                        onChanged: _setScale,
-                                      ),
-                                    ),
-                                  ),
-                                  // Zoom-in button
-                                  LyraButton.ghost(
-                                    key: const Key('lightbox_zoom_in'),
-                                    size: LyraButtonSize.sm,
-                                    width: 28.0,
-                                    height: 28.0,
-                                    padding: EdgeInsets.zero,
-                                    onPressed: _currentScale < 8.0
-                                        ? _zoomIn
-                                        : null,
-                                    child: Icon(
-                                      LucideIcons.zoomIn,
-                                      size: 16.0,
-                                      color: _currentScale < 8.0
-                                          ? tokens.text
-                                          : tokens.textMuted.withValues(
-                                              alpha: 0.4,
-                                            ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6.0),
-                                  // Zoom percentage selector
-                                  LyraPopupMenuButton(
-                                    key: const Key(
-                                      'lightbox_zoom_percentage_button',
-                                    ),
-                                    tooltip: 'Preset Zoom Levels',
-                                    constraints: const BoxConstraints(
-                                      minWidth: 140.0,
-                                    ),
-                                    itemsBuilder: (ctx) => [
-                                      _buildZoomMenuItem(tokens, 'Fit', -1.0),
-                                      _buildZoomMenuItem(tokens, '25%', 0.25),
-                                      _buildZoomMenuItem(tokens, '50%', 0.50),
-                                      _buildZoomMenuItem(
-                                        tokens,
-                                        '100% (1×)',
-                                        1.0,
-                                      ),
-                                      _buildZoomMenuItem(
-                                        tokens,
-                                        '200% (2×)',
-                                        2.0,
-                                      ),
-                                      _buildZoomMenuItem(
-                                        tokens,
-                                        '400% (4×)',
-                                        4.0,
-                                      ),
-                                      _buildZoomMenuItem(
-                                        tokens,
-                                        '800% (8×)',
-                                        8.0,
-                                      ),
-                                    ],
-                                    child: Container(
-                                      height: 28.0,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8.0,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: tokens.card,
-                                        borderRadius: LyraRadius.smRadius,
-                                        border: Border.all(
-                                          color: tokens.border,
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            '${(_currentScale * 100).round()}%',
-                                            key: const Key(
-                                              'lightbox_zoom_percentage_text',
-                                            ),
-                                            style: LyraTypography.small(tokens)
-                                                .copyWith(
-                                                  fontSize: 12.0,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: tokens.text,
-                                                ),
-                                          ),
-                                          const SizedBox(width: 4.0),
-                                          Icon(
-                                            LucideIcons.chevronDown,
-                                            size: 13.0,
-                                            color: tokens.textMuted,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _VersionMenuTrigger extends StatefulWidget {
-  final LyraThemeTokens tokens;
-  final bool enabled;
-
-  const _VersionMenuTrigger({required this.tokens, required this.enabled});
-
-  @override
-  State<_VersionMenuTrigger> createState() => _VersionMenuTriggerState();
-}
-
-class _VersionMenuTriggerState extends State<_VersionMenuTrigger> {
-  bool _isHovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = widget.tokens;
-    final activeHover = widget.enabled && _isHovered;
-    return MouseRegion(
-      opaque: false,
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: Container(
-        width: 28.0,
-        height: 28.0,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: activeHover ? tokens.accent : Colors.transparent,
-          borderRadius: LyraRadius.smRadius,
-        ),
-        child: Icon(
-          LucideIcons.ellipsisVertical,
-          size: 14.0,
-          color: !widget.enabled
-              ? tokens.textMuted.withValues(alpha: 0.4)
-              : (activeHover ? tokens.text : tokens.textMuted),
-        ),
-      ),
     );
   }
 }
