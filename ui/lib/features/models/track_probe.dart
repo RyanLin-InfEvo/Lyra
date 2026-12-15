@@ -100,10 +100,12 @@ class TrackProbeMetadata {
   final double duration;
   final int sampleRate;
   final int channels;
+  final int bitDepth;
   final String format;
 
   final String? title;
   final String? artist;
+  final String? albumArtist;
   final String? album;
   final String? date;
   final int? recordingYear;
@@ -134,9 +136,11 @@ class TrackProbeMetadata {
     this.duration = 0.0,
     this.sampleRate = 0,
     this.channels = 0,
+    this.bitDepth = 0,
     this.format = '',
     this.title,
     this.artist,
+    this.albumArtist,
     this.album,
     this.date,
     this.recordingYear,
@@ -206,9 +210,11 @@ class TrackProbeMetadata {
       duration: _parseDouble(json['duration']) ?? 0.0,
       sampleRate: _parseInt(json['sample_rate']) ?? 0,
       channels: _parseInt(json['channels']) ?? 0,
+      bitDepth: _parseInt(json['bit_depth']) ?? 0,
       format: json['format']?.toString() ?? '',
       title: _nonEmptyString(json['title']),
       artist: _nonEmptyString(json['artist']),
+      albumArtist: _nonEmptyString(json['album_artist']),
       album: _nonEmptyString(json['album']),
       date: _nonEmptyString(json['date']),
       recordingYear: _parseInt(json['recording_year']),
@@ -228,6 +234,8 @@ class TrackProbeMetadata {
 
   bool get hasEmbeddedTitle => title != null && title!.trim().isNotEmpty;
   bool get hasEmbeddedArtist => artist != null && artist!.trim().isNotEmpty;
+  bool get hasEmbeddedAlbumArtist =>
+      albumArtist != null && albumArtist!.trim().isNotEmpty;
   bool get hasEmbeddedAlbum => album != null && album!.trim().isNotEmpty;
   bool get hasEmbeddedDate =>
       recordingYear != null || (date != null && date!.trim().isNotEmpty);

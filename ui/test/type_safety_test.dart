@@ -293,10 +293,7 @@ class EmptyMusicService implements MusicService {
     String? trackId,
     List<String>? pcmHashes,
     String? preferredFormat,
-  }) async => const AudioVersionComparison(
-    recommendedMaster: '',
-    versions: [],
-  );
+  }) async => const AudioVersionComparison(recommendedMaster: '', versions: []);
 
   @override
   Future<IngestAssetResult> ingestAsset(
@@ -686,6 +683,9 @@ void main() {
         expect(empty.duration, 0.0);
         expect(empty.sampleRate, 0);
         expect(empty.channels, 0);
+        expect(empty.bitDepth, 0);
+        expect(empty.albumArtist, isNull);
+        expect(empty.hasEmbeddedAlbumArtist, isFalse);
         expect(empty.recordingYear, isNull);
         expect(empty.embeddedLyrics, isEmpty);
 
@@ -695,6 +695,8 @@ void main() {
           'duration': '245.5',
           'sample_rate': '96000',
           'channels': '2',
+          'bit_depth': '24',
+          'album_artist': 'Various Artists',
           'recording_year': '2024',
           'recording_month': '6',
           'recording_day': '15',
@@ -715,6 +717,9 @@ void main() {
         expect(coerced.duration, 245.5);
         expect(coerced.sampleRate, 96000);
         expect(coerced.channels, 2);
+        expect(coerced.bitDepth, 24);
+        expect(coerced.albumArtist, 'Various Artists');
+        expect(coerced.hasEmbeddedAlbumArtist, isTrue);
         expect(coerced.recordingYear, 2024);
         expect(coerced.recordingMonth, 6);
         expect(coerced.recordingDay, 15);
@@ -729,6 +734,8 @@ void main() {
           'duration': <String, dynamic>{},
           'sample_rate': <int>[],
           'channels': 'bad',
+          'bit_depth': '24bit',
+          'album_artist': '   ',
           'recording_year': 'yyyy',
           'cover_width': 'wide',
           'embedded_lyrics': [
@@ -739,6 +746,9 @@ void main() {
         expect(malformed.duration, 0.0);
         expect(malformed.sampleRate, 0);
         expect(malformed.channels, 0);
+        expect(malformed.bitDepth, 0);
+        expect(malformed.albumArtist, isNull);
+        expect(malformed.hasEmbeddedAlbumArtist, isFalse);
         expect(malformed.recordingYear, isNull);
         expect(malformed.coverWidth, isNull);
         expect(malformed.embeddedLyrics.single.lineCount, 0);

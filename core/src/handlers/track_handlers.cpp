@@ -236,6 +236,8 @@ json handle_probe_track_metadata(IngestionService &ingestion_service, const json
 
     response_data["title"] = val.title.has_value() ? json(*val.title) : json(nullptr);
     response_data["artist"] = val.artist.has_value() ? json(*val.artist) : json(nullptr);
+    response_data["album_artist"] =
+        val.album_artist.has_value() ? json(*val.album_artist) : json(nullptr);
     response_data["album"] = val.album.has_value() ? json(*val.album) : json(nullptr);
     response_data["date"] = val.date.has_value() ? json(*val.date) : json(nullptr);
     response_data["recording_year"] = val.recording_year.has_value() ? json(*val.recording_year) : json(nullptr);

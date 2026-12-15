@@ -763,6 +763,13 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
 
     metadata.title = get_tag(json_data, "title");
     metadata.artist = get_tag(json_data, "artist");
+    metadata.album_artist = get_tag(json_data, "album_artist");
+    if (!metadata.album_artist.has_value() || trim_ascii(*metadata.album_artist).empty()) {
+        metadata.album_artist = get_tag(json_data, "albumartist");
+    }
+    if (!metadata.album_artist.has_value() || trim_ascii(*metadata.album_artist).empty()) {
+        metadata.album_artist = get_tag(json_data, "album artist");
+    }
     metadata.album = get_tag(json_data, "album");
     metadata.date = get_tag(json_data, "date");
     metadata.track = get_tag(json_data, "track");

@@ -688,6 +688,7 @@ tl::expected<TrackProbeResult, Error> IngestionService::probe_track_metadata(
 
     result.title = sanitize_optional_tag(tags.title);
     result.artist = sanitize_optional_tag(tags.artist);
+    result.album_artist = sanitize_optional_tag(tags.album_artist);
     result.album = sanitize_optional_tag(tags.album);
     result.date = sanitize_optional_tag(tags.date);
     if (result.date.has_value()) {

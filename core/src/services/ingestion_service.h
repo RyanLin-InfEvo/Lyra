@@ -77,6 +77,7 @@ struct TrackProbeResult {
 
     std::optional<std::string> title = std::nullopt;
     std::optional<std::string> artist = std::nullopt;
+    std::optional<std::string> album_artist = std::nullopt;
     std::optional<std::string> album = std::nullopt;
     std::optional<std::string> date = std::nullopt;
     std::optional<uint16_t> recording_year = std::nullopt;

@@ -250,6 +250,7 @@ class TestImportTrack(BaseLyraTestCase):
             tags={
                 "title": "夜に駆ける",
                 "artist": "YOASOBI",
+                "album_artist": "YOASOBI Project",
                 "album": "夜に駆ける",
                 "date": "2019-12-15",
                 "track": "1/1",
@@ -301,6 +302,7 @@ class TestImportTrack(BaseLyraTestCase):
 
         self.assertEqual(data["title"], "夜に駆ける")
         self.assertEqual(data["artist"], "YOASOBI")
+        self.assertEqual(data["album_artist"], "YOASOBI Project")
         self.assertEqual(data["album"], "夜に駆ける")
         self.assertEqual(data["date"], "2019-12-15")
         self.assertEqual(data["recording_year"], 2019)
@@ -641,10 +643,26 @@ class TestImportTrack(BaseLyraTestCase):
         )
         self.assertResponseCode(r_extless, 200)
         self.assertEqual(r_extless["data"]["format"], "FLAC")
+        self.assertIsNone(r_extless["data"]["album_artist"])
         self.assertEqual(len(r_extless["data"]["embedded_lyrics"]), 1)
         self.assertEqual(r_extless["data"]["embedded_lyrics"][0]["language"], "jpn")
         self.assertTrue(r_extless["data"]["embedded_lyrics"][0]["preview"].endswith("..."))
         self.assertLessEqual(len(r_extless["data"]["embedded_lyrics"][0]["preview"].encode("utf-8")), 123)
+
+        # 4b. album_artist variants: Vorbis ALBUMARTIST (no underscore) and whitespace-only -> None
+        _, r_albumartist_alias = probe_tagged_flac(
+            "albumartist_alias.flac",
+            {"albumartist": "Fallback Album Artist"},
+        )
+        self.assertResponseCode(r_albumartist_alias, 200)
+        self.assertEqual(r_albumartist_alias["data"]["album_artist"], "Fallback Album Artist")
+
+        _, r_albumartist_ws = probe_tagged_flac(
+            "albumartist_ws.flac",
+            {"album_artist": "   "},
+        )
+        self.assertResponseCode(r_albumartist_ws, 200)
+        self.assertIsNone(r_albumartist_ws["data"]["album_artist"])
 
         # 5. Negative fuzzing on ProbeTrackMetadata & single-flag isolation on ImportTrack
         self.assertValidationError(
