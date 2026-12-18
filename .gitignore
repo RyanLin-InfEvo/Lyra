@@ -55,6 +55,7 @@ lyra_storage/
 
 # Git
 *.patch
+*.zip
 
 # Agents
 .agents/skills/
@@ -63,3 +64,4 @@ lyra_storage/
 
 # Images_temp*
 lyra*.png
+patches/lyra_14_split_7_stages.zip
