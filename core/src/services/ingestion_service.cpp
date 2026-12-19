@@ -778,7 +778,13 @@ std::optional<IngestionService::StagedCoverArt> IngestionService::stage_cover_ar
     const std::string &img_mime = fmt_info.mime_type;
     const std::string &img_ext = fmt_info.extension;
 
-    const std::filesystem::path img_temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, img_ext);
+    std::filesystem::path img_temp_path;
+    try {
+        img_temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, img_ext);
+    } catch (const std::exception &e) {
+        std::cerr << "[WARN] Failed to allocate temp path for cover art: " << e.what() << "\n";
+        return std::nullopt;
+    }
     auto img_cleanup = std::make_unique<utils::TempCleanup>(img_temp_path);
 
     std::error_code dir_ec;
@@ -812,11 +818,19 @@ std::optional<IngestionService::StagedCoverArt> IngestionService::stage_cover_ar
         return std::nullopt;
     }
 
+    std::filesystem::path img_target_path;
+    try {
+        img_target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, img_hash, img_ext);
+    } catch (const std::exception &e) {
+        std::cerr << "[WARN] Failed to resolve CAS path for cover art: " << e.what() << "\n";
+        return std::nullopt;
+    }
+
     StagedCoverArt staged;
     staged.image_hash = img_hash;
     staged.mime_type = img_mime;
     staged.temp_path = img_temp_path;
-    staged.target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, img_hash, img_ext);
+    staged.target_path = std::move(img_target_path);
     staged.file_size = static_cast<int64_t>(img_bytes.size());
     staged.width = final_w;
     staged.height = final_h;
@@ -934,7 +948,12 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
         // Resolve the audio file path: prefer an existing CAS entry (by hash prefix,
         // then exact extension), falling back to source_path if not stored in CAS.
         std::filesystem::path resolved_audio_path;
-        auto cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, candidate_hash);
+        std::filesystem::path cas_dir;
+        try {
+            cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, candidate_hash);
+        } catch (const std::exception &e) {
+            return tl::unexpected("Failed to resolve CAS directory: " + std::string(e.what()));
+        }
         if (auto found_res = utils::StorageHelper::find_file_by_prefix(cas_dir, candidate_hash);
             found_res.has_value()) {
             resolved_audio_path = found_res.value();
@@ -943,7 +962,12 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
             if (!utils::StorageHelper::is_valid_extension(dedup_ext)) {
                 dedup_ext.clear();
             }
-            auto candidate = utils::StorageHelper::resolve_cas_path(m_storage_root, candidate_hash, dedup_ext);
+            std::filesystem::path candidate;
+            try {
+                candidate = utils::StorageHelper::resolve_cas_path(m_storage_root, candidate_hash, dedup_ext);
+            } catch (const std::exception &e) {
+                return tl::unexpected("Failed to resolve CAS path: " + std::string(e.what()));
+            }
             std::error_code ec;
             if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
                 resolved_audio_path = std::move(candidate);
@@ -992,7 +1016,12 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
         }
     }
 
-    const std::filesystem::path temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, safe_temp_ext);
+    std::filesystem::path temp_path;
+    try {
+        temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, safe_temp_ext);
+    } catch (const std::exception &e) {
+        return tl::unexpected("Failed to allocate temporary file path: " + std::string(e.what()));
+    }
 
     auto cleanup = std::make_unique<utils::TempCleanup>(temp_path);
 
@@ -1059,7 +1088,12 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
     if (!utils::StorageHelper::is_valid_extension(cas_ext)) {
         cas_ext.clear();
     }
-    std::filesystem::path target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, cas_ext);
+    std::filesystem::path target_path;
+    try {
+        target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, cas_ext);
+    } catch (const std::exception &e) {
+        return tl::unexpected("Failed to resolve CAS path: " + std::string(e.what()));
+    }
 
     // Get file size from temp path before moving
     auto size_res = utils::StorageHelper::get_file_size(temp_path);
@@ -1167,6 +1201,10 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
 
             if (created_audio_cas && !audio_existed_in_db) {
                 audio_cas_guard.arm(target_path);
+            }
+        } else {
+            if (auto seal_res = utils::StorageHelper::ensure_readonly(target_path); !seal_res) {
+                return tl::unexpected(seal_res.error());
             }
         }
 

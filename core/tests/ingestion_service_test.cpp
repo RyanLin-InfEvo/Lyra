@@ -25,6 +25,7 @@
 #include <thread>
 #include <vector>
 #ifndef _WIN32
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -772,6 +773,107 @@ bool test_dedup_skips_temp_copy_while_new_ingest_requires_temp(const std::string
     return true;
 }
 
+bool test_empty_storage_root_returns_error(const std::string &temp_dir) {
+    std::cout << "Running test_empty_storage_root_returns_error..." << std::endl;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::path(temp_dir) / "lyra_empty_storage_root_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+
+    const std::string db_path = (root / "test.db").string();
+    SqliteDatabaseContext ctx(db_path);
+    SqliteAlbumRepository album_repo(ctx);
+    SqliteArtistRepository artist_repo(ctx);
+    SqliteAssetRepository asset_repo(ctx);
+    SqliteAudioRepository audio_repo(ctx);
+    SqliteTrackRepository track_repo(ctx);
+    SqliteImageRepository image_repo(ctx);
+    SqliteSourceDataRepository source_data_repo(ctx);
+    IngestionService service(ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, "", &image_repo, &source_data_repo);
+
+    const fs::path wav = root / "empty_root.wav";
+    write_dummy_wav(wav.string(), 0.25, 44100, 2);
+
+    bool ok = false;
+    try {
+        auto res = service.ingest_asset(wav.string(), "local", "empty_root");
+        if (res.has_value()) {
+            std::cerr << "ingest_asset unexpectedly succeeded with empty storage_root" << std::endl;
+        } else if (res.error().find("Storage root must not be empty") == std::string::npos) {
+            std::cerr << "ingest_asset returned unexpected error for empty storage_root: " << res.error() << std::endl;
+        } else {
+            ok = true;
+        }
+    } catch (const std::exception &e) {
+        std::cerr << "ingest_asset threw instead of returning tl::unexpected: " << e.what() << std::endl;
+    }
+
+    fs::remove_all(root, ec);
+    return ok;
+}
+
+bool test_reused_existing_cas_is_resealed_to_readonly(const std::string &temp_dir) {
+    std::cout << "Running test_reused_existing_cas_is_resealed_to_readonly..." << std::endl;
+#ifdef _WIN32
+    (void)temp_dir;
+    return true;
+#else
+    namespace fs = std::filesystem;
+    const fs::path root = fs::path(temp_dir) / "lyra_reused_cas_reseal_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+
+    const std::string db_path = (root / "test.db").string();
+    SqliteDatabaseContext ctx(db_path);
+    SqliteAlbumRepository album_repo(ctx);
+    SqliteArtistRepository artist_repo(ctx);
+    SqliteAudioRepository audio_repo(ctx);
+    SqliteTrackRepository track_repo(ctx);
+    SqliteImageRepository image_repo(ctx);
+    SqliteSourceDataRepository source_data_repo(ctx);
+
+    class ExistingCasRaceAssetRepo : public SqliteAssetRepository {
+      public:
+        ExistingCasRaceAssetRepo(IDatabaseContext &db, std::string storage_root, fs::path wav_src)
+            : SqliteAssetRepository(db), m_root(std::move(storage_root)), m_wav(std::move(wav_src)) {}
+        tl::expected<bool, std::string> exists(const std::string &file_hash) override {
+            cas_path = utils::StorageHelper::resolve_cas_path(m_root, file_hash, ".wav");
+            fs::create_directories(cas_path.parent_path());
+            fs::copy_file(m_wav, cas_path, fs::copy_options::overwrite_existing);
+            if (::chmod(cas_path.c_str(), 0644) != 0) {
+                return tl::unexpected("chmod failed in test");
+            }
+            return true;
+        }
+        fs::path cas_path;
+
+      private:
+        std::string m_root;
+        fs::path m_wav;
+    };
+
+    const fs::path wav = root / "race.wav";
+    write_dummy_wav(wav.string(), 0.25, 44100, 2);
+
+    ExistingCasRaceAssetRepo race_asset_repo(ctx, root.string(), wav);
+    IngestionService service(ctx, race_asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+
+    auto res = service.ingest_asset(wav.string(), "local", "race");
+    struct stat st{};
+    const bool ok = res.has_value() && !race_asset_repo.cas_path.empty() &&
+                    ::stat(race_asset_repo.cas_path.c_str(), &st) == 0 &&
+                    (st.st_mode & 0777) == 0444;
+    if (!ok) {
+        std::cerr << "reused_existing_cas branch did not re-seal writable CAS file to 0444" << std::endl;
+    }
+
+    fs::remove_all(root, ec);
+    return ok;
+#endif
+}
+
 int main(int argc, char *argv[]) {
     std::string temp_dir = ".";
     if (argc > 1) {
@@ -787,6 +889,8 @@ int main(int argc, char *argv[]) {
         if (!test_probe_track_metadata_readonly_and_cas_flag(temp_dir)) success = false;
         if (!test_import_rollback_and_null_image_repo_cas_cleanup(temp_dir)) success = false;
         if (!test_dedup_skips_temp_copy_while_new_ingest_requires_temp(temp_dir)) success = false;
+        if (!test_empty_storage_root_returns_error(temp_dir)) success = false;
+        if (!test_reused_existing_cas_is_resealed_to_readonly(temp_dir)) success = false;
     } catch (const std::exception &e) {
         std::cerr << "Exception in IngestionService tests: " << e.what() << std::endl;
         success = false;

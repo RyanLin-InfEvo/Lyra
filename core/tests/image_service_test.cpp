@@ -28,6 +28,9 @@
 #include <fstream>
 #include <iostream>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 using namespace lyra;
 
@@ -490,7 +493,49 @@ bool test_ingest_set_unlink_list_and_tiles(const std::filesystem::path &temp_dir
     assert(!leaflet_album_cov.has_value());
     assert(leaflet_album_cov.error().type == ErrorType::NotFound);
 
+    // Reusing an existing writable CAS image must re-seal it to 0444
+#ifndef _WIN32
+    {
+        if (::chmod(r1->path.c_str(), 0644) != 0) {
+            std::cerr << "chmod(0644) failed on existing CAS image" << std::endl;
+            return false;
+        }
+        auto r1_retry = img_service.ingest_image({p1.string(), "local_import", std::nullopt});
+        struct stat st{};
+        if (!r1_retry.has_value() || ::stat(r1->path.c_str(), &st) != 0 || (st.st_mode & 0777) != 0444) {
+            std::cerr << "Re-ingesting existing writable CAS image must seal it to 0444" << std::endl;
+            return false;
+        }
+    }
+#endif
+
     std::cout << "test_ingest_set_unlink_list_and_tiles: SUCCESS" << std::endl;
+    return true;
+}
+
+bool test_empty_storage_root_returns_operation_failed(const std::filesystem::path &temp_dir) {
+    const std::string db_path = (temp_dir / "empty_root_image.db").string();
+    SqliteDatabaseContext db(db_path);
+    SqliteAssetRepository asset_repo(db);
+    SqliteImageRepository image_repo(db);
+    SqliteSourceDataRepository sd_repo(db);
+
+    ImageService img_service(db, asset_repo, image_repo, &sd_repo, "");
+
+    const auto src_png = temp_dir / "empty_root_src.png";
+    write_bytes(src_png, make_png_header(16, 16, 7));
+
+    IngestImageRequest req;
+    req.source_path = src_png.string();
+    auto res = img_service.ingest_image(req);
+    if (res.has_value() || res.error().type != ErrorType::OperationFailed ||
+        res.error().message.find("Storage root must not be empty") == std::string::npos) {
+        std::cerr << "test_empty_storage_root_returns_operation_failed failed: "
+                  << (res.has_value() ? std::string("unexpected success") : res.error().message) << std::endl;
+        return false;
+    }
+
+    std::cout << "test_empty_storage_root_returns_operation_failed: SUCCESS" << std::endl;
     return true;
 }
 
@@ -506,6 +551,7 @@ int main(int argc, char *argv[]) {
 
     assert(test_magic_bytes_and_dimensions(temp_dir));
     assert(test_ingest_set_unlink_list_and_tiles(temp_dir));
+    assert(test_empty_storage_root_returns_operation_failed(temp_dir));
 
     std::filesystem::remove_all(temp_dir);
     std::cout << "ALL_IMAGE_SERVICE_TESTS_PASSED" << std::endl;

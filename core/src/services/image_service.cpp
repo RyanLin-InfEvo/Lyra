@@ -452,7 +452,12 @@ tl::expected<IngestImageResult, Error> ImageService::ingest_image(const IngestIm
 
     // 2. Stage file into temp directory FIRST so size check, magic-byte detection,
     //    dimension parsing, and SHA-256 hashing all operate on the same immutable snapshot (no TOCTOU).
-    const std::filesystem::path temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, ".tmp");
+    std::filesystem::path temp_path;
+    try {
+        temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, ".tmp");
+    } catch (const std::exception &e) {
+        return tl::unexpected(Error{ErrorType::OperationFailed, "Failed to allocate temporary file path: " + std::string(e.what())});
+    }
     utils::TempCleanup temp_cleanup(temp_path);
 
     if (auto copy_res = utils::StorageHelper::copy_to_temp(req.source_path, temp_path); !copy_res) {
@@ -506,8 +511,14 @@ tl::expected<IngestImageResult, Error> ImageService::ingest_image(const IngestIm
     }
     const std::string image_hash = file_hash;
 
-    const std::filesystem::path cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, file_hash);
-    const std::filesystem::path target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, fmt.extension);
+    std::filesystem::path cas_dir;
+    std::filesystem::path target_path;
+    try {
+        cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, file_hash);
+        target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, fmt.extension);
+    } catch (const std::exception &e) {
+        return tl::unexpected(Error{ErrorType::OperationFailed, "Failed to resolve CAS path: " + std::string(e.what())});
+    }
 
     std::string final_mime = fmt.mime_type;
     int final_width = width;
@@ -548,6 +559,10 @@ tl::expected<IngestImageResult, Error> ImageService::ingest_image(const IngestIm
             if (move_res.value() && !asset_existed_in_db) {
                 cas_guard.active = true;
                 cas_guard.path = target_path;
+            }
+        } else {
+            if (auto seal_res = utils::StorageHelper::ensure_readonly(disk_match.value()); !seal_res) {
+                return tl::unexpected(Error{ErrorType::OperationFailed, seal_res.error()});
             }
         }
 

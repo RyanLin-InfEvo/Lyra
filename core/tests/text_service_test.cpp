@@ -23,6 +23,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 using namespace lyra;
 
@@ -1172,6 +1175,68 @@ bool test_read_cas_content_invalid_hash(const std::filesystem::path &root) {
     return true;
 }
 
+bool test_empty_storage_root_returns_operation_failed(const std::filesystem::path &root) {
+    const auto dir = root / "empty_storage_root";
+    std::filesystem::create_directories(dir);
+    SqliteDatabaseContext db((dir / "lyra.db").string());
+    SqliteAssetRepository asset_repo(db);
+    SqliteTextRepository text_repo(db);
+    SqliteTrackRepository track_repo(db);
+
+    Track track;
+    track.id = "99999999-9999-4999-8999-999999999999";
+    track.pcm_hash = "8888888888888888888888888888888888888888888888888888888888888888";
+    track.title = "Empty Root Track";
+    {
+        SQLite::Statement ins_audio(db.get_db(), "INSERT OR IGNORE INTO Audio (pcm_hash) VALUES (?)");
+        ins_audio.bind(1, track.pcm_hash);
+        ins_audio.exec();
+        ins_audio.reset();
+    }
+    if (!check(track_repo.insert(track).has_value(), "failed to insert track for empty storage_root test")) {
+        return false;
+    }
+
+    TextService service(db, asset_repo, text_repo, "");
+    SaveTextRequest req;
+    req.entity_id = track.id;
+    req.role = "lyrics";
+    req.content = "hello world";
+    req.format = "txt";
+    req.language = "en";
+
+    auto res = service.save_text(req);
+    if (!check(!res.has_value() && res.error().type == ErrorType::OperationFailed &&
+                   res.error().message.find("Storage root must not be empty") != std::string::npos,
+               "save_text with empty storage_root must return OperationFailed mentioning Storage root instead of throwing")) {
+        return false;
+    }
+
+#ifndef _WIN32
+    // Reusing an existing writable CAS text blob must re-seal it to 0444
+    const std::string valid_root = (dir / "storage_reseal").string();
+    std::filesystem::create_directories(valid_root);
+    TextService valid_service(db, asset_repo, text_repo, valid_root);
+    auto first = valid_service.save_text(req);
+    if (!check(first.has_value(), "initial save_text for reseal test failed")) {
+        return false;
+    }
+    const auto cas_path = utils::StorageHelper::resolve_cas_path(valid_root, first->text.file_hash, ".txt");
+    if (!check(::chmod(cas_path.c_str(), 0644) == 0, "chmod(0644) failed on text CAS file")) {
+        return false;
+    }
+    SaveTextRequest second_req = req;
+    second_req.language = "fr";
+    auto second = valid_service.save_text(second_req);
+    struct stat st{};
+    if (!check(second.has_value() && ::stat(cas_path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0444,
+               "save_text reusing writable CAS file must re-seal it to 0444")) {
+        return false;
+    }
+#endif
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -1185,6 +1250,7 @@ int main() {
     ok &= test_crit1_self_heal_and_concurrent_cas(root.path);
     ok &= test_detect_format_and_embedded_lyrics(root.path);
     ok &= test_read_cas_content_invalid_hash(root.path);
+    ok &= test_empty_storage_root_returns_operation_failed(root.path);
 
     if (!ok) {
         return 1;
