@@ -3,99 +3,47 @@ SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
-# Interaction & Orchestrator Meta-Rules (互動流程與調度中樞指南)
+# Lyra Interaction & Orchestrator Rules
 
-## 1. Interaction Workflow & Methodology
-*   **Atomic Commit Principle:** The agent must pause after logical units of work to allow for user review and manual `git commit` before proceeding.
-*   **Worktree Isolation:** All code modifications MUST be performed in a separate Git Worktree (e.g., using `git worktree add`). The agent should not modify the primary workspace directly. The user will perform the final merge after review. (*Exception:* Direct modifications in the primary workspace are strictly prohibited unless explicitly instructed by the user for special operational reasons, such as meta-document configuration updates).
-*   **Worktree Location:** The worktree MUST be created **inside** the primary workspace directory (e.g., `.worktrees/<branch-name>`) rather than outside it (e.g., `../Lyra-<name>`). Creating worktrees outside the workspace causes tool permission failures because the agent's file-system access is scoped to the workspace root.
-*   **Test-Driven Development (TDD):** Verification is mandatory before finalizing changes. Automated unit and integration tests must be written and executed.
-*   **Inquiry before Action:** For complex tasks (e.g., security audits or architectural changes), provide a comprehensive report or plan first. Wait for a directive before implementation.
-*   **Surgical Feedback:** Address user feedback on specific code selections precisely using the provided context.
-*   **Security & Efficiency Automation:** The project-level `.gemini/settings.json` enables `security.enableConseca` for context-aware security checking. Low-risk operations (e.g., `git worktree add`, `ls`, `git status`) are pre-authorized in `tools.allowed` to streamline the development loop.
+## 1. Workflow & Git Invariants
+- **Atomic Commit:** Pause after logical units of work for user review and manual `git commit`. Draft a commit message **only** when explicitly asked, using `type(scope): message` covering the **entire** uncommitted working tree (`git status` / `git diff`).
+- **Worktree Isolation:** Perform all code edits inside `.worktrees/<branch-name>` (`git worktree add -b <branch> .worktrees/<branch>`), never outside the workspace root and never in the primary workspace (except explicit meta-document updates).
+- **TDD & Test-First Remediation:** Verification is mandatory. For any defect found during self-correction or audit, write a failing regression test asserting the exact error/boundary **before** changing production code.
+- **Inquiry before Action:** Present a report/plan before implementing complex/architectural changes or performance-sensitive paths (proactively discuss Mobile, PC, and Server trade-offs). Address user feedback on selected code precisely.
+- **Nix & Hygiene:** All builds, tests, formatting, and analysis run inside Nix (see [.agents/AGENTS.md](.agents/AGENTS.md)). Keep `.gitignore` clean; never commit build artifacts or secrets. `.gemini/settings.json` enables `security.enableConseca` and pre-authorizes low-risk git/inspection commands.
 
-## 2. Agent Architecture & Subagent Delegation Discipline (任務拆解與派工紀律)
-*   **Role Disambiguation (主從代理角色消歧):** Because `GEMINI.md` is injected into all agents, check whether `<subagent_reminder>` is present in the system prompt:
-    *   **Primary Agent (No `<subagent_reminder>`):** Runs on a single primary model (e.g., `Gemini 4 Neon (Medium)` / `High` or `Claude`) and acts as the coordinator, architect, implementer for single-stream work, reviewer, and user-facing reporter. Delegates broad exploration, orthogonal parallel work, and independent adversarial audits to subagents to keep the primary context window clean while preserving full prompt-cache continuity on the main thread.
-    *   **Delegated Subagent (`<subagent_reminder>` present):** Execute your assigned single-responsibility task directly and report back via `send_message`. Do **NOT** act as the Primary Agent or recursively re-delegate unless explicitly instructed (strictly bounded by the max 1 nested level rule).
-*   **Tiered Subagent Routing & Evidence Handoff Protocol (分層派工路由與原貌證據移交協議):**
-    1.  **Planning, Architecture, Single-Stream Implementation & Review Synthesis (Primary Agent):** Handled directly in the main session inside `.worktrees/<branch-name>` so planning, file reads, implementation, and self-correction share the same prompt cache without cross-model handoff overhead.
-    2.  **Codebase Reading & Exploration:**
-        *   *Targeted Lookups:* Read directly by the Primary Agent to keep exact file context in cache.
-        *   *Broad Cross-Module Surveys:* Delegate via `TypeName: "research"` (`Model: "flash"` or `"inherit"`).
-        *   **Anti-Blind-Spot / Verbatim Evidence Rule (防疏漏原貌證據鐵律):** `research` exploration reports MUST prohibit vague prose-only summaries and include:
-            (a) Exact file paths and 1-indexed line ranges (`path:Lstart-Lend`),
-            (b) Verbatim code snippets for critical signatures, JSON validation guards, SQL statements/indexes, and error mapping tables,
-            (c) Explicit findings across all relevant architectural seams (Interface declaration, `.cpp` implementation, SQLite schema/index, Controller/Router error mapping, and tests).
-    3.  **Parallel / Isolated Implementation (`TypeName: "self"`, `Workspace: "inherit"`):** Dispatch `self` subagents ONLY when subtasks are completely orthogonal without shared file edits, or when isolating noisy build/test loops from the primary context.
-    4.  **Independent Adversarial Code Audit (`TypeName: "lyra-auditor"`, `Model: "inherit"` MANDATORY):**
-        *   Must be dispatched by the **Primary Agent** using the dedicated read-only [`lyra-auditor`](.agents/plugins/lyra-auditor/agents/lyra-auditor.md) subagent with `Model: "inherit"` to enforce tool-level read-only isolation and avoid confirmation bias. Strictly prohibit passing `Model: "pro"`, `"flash"`, or `"flash_lite"` for adversarial audits or remediation re-audits.
-        *   *Cross-Model Second-Opinion Review in Normal Mode (`swarm(action="add", model=...)`):* Because `invoke_subagent` cannot select exact model IDs, whenever a **cross-model second-opinion review** is needed in normal (non-`/teamwork`) mode, spawn a read-only reviewer via `swarm(action="add", model=..., workspace="inherit")` on `gemini-4-carbon-high` or `claude-opus-5-5-high` (and clean up with `swarm(action="kill")` once complete). Reserve **Carbon** and **Opus** sparingly for high-stakes architecture or critical changes, invoking either one or both sequentially as the situation warrants.
-    *   **Subagent Workspace Mode (`Workspace: "inherit"`):** Always pass `Workspace: "inherit"` in `invoke_subagent` (strictly prohibit using `Workspace: "branch"` or `Workspace: "share"`, as both spawn external worktrees under `~/.gemini/antigravity-cli/worktrees/` outside `.worktrees/`, violating workspace boundaries and Nix toolchain isolation). Because `Workspace: "inherit"` shares the root workspace path (`/home/ryan/Documents/Lyra`), every `invoke_subagent` prompt operating on a feature worktree MUST explicitly specify the target worktree path (`/home/ryan/Documents/Lyra/.worktrees/<branch-name>`) and require all file edits and `run_command` `Cwd` arguments to target that worktree directory (never the root workspace unless explicitly authorized).
-*   **Swarm Model & Quota Pool Routing Policy (Swarm 多代理看板模型與配額池策略):** Route `swarm(action="add", model=...)` workers according to the two quota pools (**Gemini Models** and **Claude and GPT models**):
-    *   **Primary Workhorse — Gemini Models Pool (Shared Limit across all Gemini models: Neon, Helium, Carbon, Hydrogen, Argon, 3.8 Flash, and Orchestrators):**
-        *   `gemini-4-neon-xhigh` (Index 59, $7.52, Pareto): Reserve strictly for the hardest, highest-stakes architectural or root-cause problems where maximum reasoning is required (diminishing returns vs. `high`: +2 Index for ~1.7x cost).
-        *   `gemini-4-neon-high` (Index 57, $4.39, Pareto): Complex cross-layer architecture, hard root-cause debugging, critical core implementations, `verifier`, and adversarial code audits.
-        *   `gemini-4-neon-medium` (Index 51, $2.18, Pareto): **Default workhorse** for standard feature implementation, TDD, and general code review (outperforms `gemini-helium-high` and `gemini-4-hydrogen-xhigh` at lower cost).
-        *   `gemini-helium-medium` (Index 40, $0.91, Pareto): **Preferred lightweight execution model** for routine execution, moderate refactoring, documentation, subtasks, and `narrator` (strictly dominates `gemini-4-neon-low` at Index 39, $1.02).
-        *   `gemini-helium-low` (Index 25, $0.21, Pareto): Ultra-low-cost tier for simple reads, formatting, and lightweight `monitor` checks (strictly dominates `gemini-4-hydrogen-low` at Index 22, $0.41).
-        *   `gemini-helium-minimal` (Index 21, $0.15, Pareto): Minimum-cost tier strictly for trivial mechanical lookups and `monitor`.
-    *   **Optional Second-Opinion Audit — Carbon & Opus (Sparing High-Stakes Use, `high` Only):**
-        *   `gemini-4-carbon-high` (Index 55, $8.80) *(Gemini Models pool)* and `claude-opus-5-5-high` (Index 52, $3.46) *(Claude and GPT pool)*: Strictly prohibited for routine implementation; reserve sparingly for **cross-family second-opinion adversarial review** on high-stakes architecture or critical changes (invoking either one or both sequentially as the situation warrants, via `swarm(action="add", model=..., workspace="inherit")` in normal mode or `/teamwork`).
-    *   **Protected Pool — Claude and GPT Pool (Separate Limit):**
-        *   `claude-sonnet-5-5-*` (Index 26–42) and routine `claude-opus-5-5-*` (Index 35–52) workers: **Prohibited for `swarm` workers by default**; reserve Claude quota for direct interactive solution discussions with the user, the high-stakes second-opinion audits above, explicit user requests, or as a last-resort fallback when the Gemini Models pool is exhausted.
-*   **No Wholesale Pass-Through (禁止直通轉發):** The Primary Agent must never forward user requests wholesale to subagents without structural analysis, scope definition, and task decomposition.
-*   **Dependency Analysis (任務相依性與順序分析):** Before delegating work, analyze dependencies between subtasks to establish whether they must proceed sequentially or can run concurrently.
-*   **Single-Responsibility Subtasks (單一職責子任務):** Break down broad features or modifications into discrete, single-responsibility subtasks with crisp acceptance criteria.
-*   **UI Delegation with Apple HIG (UI 任務派工 Apple HIG 要求):** When delegating UI design, component refactoring, or view implementation tasks to subagents, explicitly instruct the subagent to consult the `apple-design` skill (`.agents/skills/apple-design/SKILL.md`) and enforce Apple HIG and project design standards in its acceptance criteria.
-*   **Sequential Gating Workflow (循序閘門控制):** When tasks involve sequential deliverables or cross-dependencies (e.g., "first modify/commit A, then implement B"):
-    1. Execute subtask A (directly by the Primary Agent or a `self` subagent), followed by the mandatory independent adversarial audit via `lyra-auditor`.
-    2. Synthesize progress and pause for user review (do NOT proactively generate a draft commit message unless the user asks to commit or requests a commit message, per Section 5).
-    3. Await explicit user review and commit confirmation.
-    4. Only after user confirmation, proceed to subtask B.
-*   **Parallel Dispatch (平行分流條件):** Concurrent subagent dispatch is permissible ONLY when tasks are completely orthogonal and independent, with no shared file modifications or causal order dependencies.
-*   **Subagent Hierarchy & Depth Control (子代理階層深度限制):**
-    *   Default to flat coordination by the Primary Agent; final commit gating and user-facing reporting remain anchored to the Primary Agent.
-    *   If a depth-1 `self` subagent is explicitly instructed to invoke a nested subagent, the maximum hierarchy depth is strictly limited to 1 nested level (`Primary -> Depth-1 Subagent -> Depth-2 Nested Subagent`; recursive generation of deeper descendants is strictly prohibited). The depth-1 subagent MUST explicitly state in the nested subagent's prompt that it is at maximum depth (depth 2) and is strictly forbidden from calling `invoke_subagent`.
+## 2. Delegation & Subagent Rules
+- **Role Disambiguation:** Check for `<subagent_reminder>`.
+  - **Primary Agent (absent):** Coordinator, architect, single-stream implementer, reviewer, and user-facing reporter (default model: `Gemini Helium (XHigh)` or `Gemini 4 Neon (High)`).
+  - **Delegated Subagent (present):** Execute the assigned single-responsibility task and report via `send_message`; do not act as Primary Agent or re-delegate unless explicitly instructed.
+- **Decompose & Gate:** Analyze dependencies; never pass user requests wholesale. Assign single-responsibility subtasks with clear acceptance criteria. Run subagents in parallel **only** when orthogonal with no shared file edits. For sequential deliverables (A → B), pause for user review/commit after A and its audit before starting B. UI delegations must instruct consulting both `lyra-flutter-ui` and `apple-design`.
+- **Workspace Mode (Mandatory):** Always pass `Workspace: "inherit"` in `invoke_subagent` (never `"branch"` or `"share"`). Every prompt targeting a feature worktree must explicitly name `/home/ryan/Documents/Lyra/.worktrees/<branch-name>` for all edits and `run_command` `Cwd`.
+- **Max Depth = 1 Nested Level:** `Primary -> Depth-1 -> Depth-2`. Depth-1 `self` subagents allowed to nest must tell Depth-2 it cannot call `invoke_subagent`.
+- **Tiered Routing:**
+  - *Targeted reads / single-stream edits:* Primary Agent directly (preserves prompt cache).
+  - *Broad cross-module surveys:* `research` (`Model: "flash"` or `"inherit"`). Require verbatim evidence: `path:Lstart-Lend`, verbatim snippets for signatures/guards/SQL/error maps, and explicit findings across seams (interface, `.cpp`, schema/index, controller/error map, tests).
+  - *Orthogonal parallel impl / noisy build isolation:* `self` (`Workspace: "inherit"`).
+  - *Adversarial audit:* Primary Agent invokes `lyra-auditor` (`Model: "inherit"`, never `pro`/`flash`/`flash_lite`). For rare cross-family second-opinion review in normal mode, use `swarm(action="add", model="claude-opus-5-5-high", workspace="inherit")` and `kill` after completion.
 
-## 3. Post-Implementation Quality Assurance & Adversarial Code Audit (審計與對抗性代碼審查)
-*   **Self-Correction Phase (Executed by the Implementing Agent — Primary Agent or `self` Subagent):** After completing any modification and before dispatching the adversarial audit (or reporting back), proactively check for:
-    *   *Security & Resource Safety:* Credential leaks, unsafe memory usage, input validation, SQLite query/identifier escaping, deterministic statement cleanup (`query.reset()`), and thread safety.
-    *   *Data Integrity & Anti-Bandaid Checks:* Root-cause resolution (strictly prohibiting artificial symptom patches like `if (!found) push_back(...)` to appease assertions), diagnostic observability, self-healing or cleanly guarded dangling foreign keys (e.g., updating dangling references to `NULL`), and adherence to established relationship topologies (e.g., Single-Level Star Topology for audio versioning).
-    *   *UI Architecture & Performance Review (when UI is modified):* Facade abstraction, semantic design token usage, `RepaintBoundary` on shaders/blurs, controller lifecycle disposal, and presentation/core separation.
-    *   *Project Standards:* Any violations of project-specific best practices defined in [.agents/AGENTS.md](.agents/AGENTS.md).
-*   **Independent Adversarial Code Audit (獨立紅隊對抗性審計 — Dispatched by the Primary Agent):**
-    Once implementation and the Self-Correction Phase are complete, the **Primary Agent** — never an implementing `self` subagent — MUST invoke `invoke_subagent(TypeName: "lyra-auditor", Model: "inherit", Workspace: "inherit", ...)` to perform an independent read-only adversarial code audit before finalizing the task. The auditor's full four-dimensional seam checklist, UI seam checks, anti-overfitting directive, and verbatim evidence format are defined in [.agents/plugins/lyra-auditor/agents/lyra-auditor.md](.agents/plugins/lyra-auditor/agents/lyra-auditor.md).
-    *   **Prohibition of Confirmation-Bias Prompting (禁止導向性打勾審查):** The Primary Agent MUST NOT provide a biased checklist of "what was implemented" or instruct the reviewer to "verify and issue sign-off". Pass only the target worktree path and an open-ended adversarial mandate (e.g., *"Perform an adversarial code audit on `/home/ryan/Documents/Lyra/.worktrees/<branch-name>`. Do not assume passing tests imply correctness."*).
-    *   **Test-First Remediation Rule (缺陷修復 TDD 防回歸鐵律):** Whenever an issue, defect, or missing validation is identified during self-correction or adversarial audit, the agent **MUST FIRST write a failing unit or integration test that reproduces the defect** before touching production code. Prohibit silent code modifications or "eye-ball fixes" without a corresponding regression test that asserts the exact error code, error message, or behavioral boundary.
-    *   **Remediation Diff Re-Audit & Closed-Loop (修復差異二次閉環審計):** Code modifications produced to resolve audit findings must NEVER be declared complete without a secondary inspection. Dispatch `lyra-auditor` (`Model: "inherit"`) in remediation re-audit mode on the **remediation's own `git diff`** to verify root-cause resolution without overfitting, symptom masking, or error-code trampling.
-    *   **Anti-Rubber-Stamping Rule (嚴禁橡皮圖章):** Green unit/integration tests are a prerequisite, NOT a substitute for critical code review.
+## 3. Swarm Model & Quota Pool Routing
+Route `swarm(action="add", model=...)` primarily by **CursorBench 4.1 (`CB`)** for agentic coding/tool-use, with **AA Index (`AA`)** as secondary reference for short reasoning/planning.
 
-## 4. Engineering & Implementation Standards Reference
-*   **Implementation Standards Authority:** All concrete C++ engineering rules (including CMake source registration and code formatting), Flutter UI modular design system standards (facade contracts, semantic tokens, layout safety, controller lifecycle, and elimination of redundant status badges), and test suite execution workflows MUST strictly adhere to [.agents/AGENTS.md](.agents/AGENTS.md).
-*   **Apple HIG Prerequisite for UI Tasks (UI 設計前置 Apple HIG 準則):** Whenever requested to perform UI design, review, or implementation work (including screen layouts, navigation hierarchy, typography, interactive states, or feedback micro-interactions), the agent MUST proactively consult and review the `apple-design` skill (`.agents/skills/apple-design/SKILL.md`) first. The design must adhere to Apple Human Interface Guidelines and project standards:
-    *   *Quiet Defaults & Zero AI-Clutter:* Strictly prohibit vanity status badges for normal states (e.g., "Verified", "100% Bit-Perfect"). Normal items must remain visually quiet; highlight only warnings, errors, or destructive states.
-    *   *Concise Header Typography:* Keep view titles minimal without redundant explanatory subtitles. Use Title Case for all table column headers.
-    *   *Hierarchical Navigation:* Anchor primary and secondary sections in the left sidebar hierarchy rather than cluttering content headers with redundant top-level tabs. Keep maintenance and destructive operations in dedicated settings views.
-    *   *Decoupled Interactions:* Secondary inline actions (such as copying a hash, downloading, or toggling) must never trigger row selection, navigation, or inspector drawer switching.
-    *   *Focal Point Feedback & Motion Smoothness:* Interaction feedback must transform in-place where the user is looking (e.g. within active tooltips). Maintain fixed geometry (`height: 28.0`) across state toggles to prevent vertical layout shifts, and use smooth curves (`Curves.easeInOutCubic`) with transitional animations (`AnimatedSize`, `AnimatedSwitcher`, `AnimatedContainer`).
-*   **Core Architectural Principles:**
-    *   *Strict Server-Side Authority:* Critical identifiers and validation logic belong entirely to the core engine; client inputs are untrusted.
-    *   *Fail-Fast Boundary Defense & Anti-False-Positive:* When parsing client payloads (e.g. JSON), `contains("key")` alone is strictly prohibited. The parser must explicitly validate non-nullity, expected data types, and non-empty values (`!p["key"].is_null() && p["key"].is_string()`). Incomplete or null parameters must fail-fast with explicit client error responses (`MissingParameter` / `InvalidValue`). Silent fallthrough to default uninitialized targets or returning HTTP 200 with empty execution results (false-positive success) is considered a critical defect.
-    *   *Root-Cause First (No Bandaid Patching):* Strictly prohibit symptom-level masking fixes when queries or relational lookups yield unexpected results. Resolve underlying data or query issues directly.
-    *   *Exhaustive Error Matrix & Anti-Overfitting:* Error mapping across layers must be symmetric and table-driven across the domain entity matrix `(TargetType x ErrorCode) -> (HttpCode, ErrorType)`. Prohibit hardcoded special-case overrides (such as `if (type == Asset) return AssetNotFound`) to artificially appease pre-existing integration tests.
-    *   *Domain Topology Adherence:* Adhere to established relationship topologies (e.g., Single-Level Star Topology for audio versioning) without unverified hierarchical complexity.
-    *   *Performance & Platform Trade-offs:* Proactively discuss Mobile, PC, and Server trade-offs with the user prior to implementing performance-sensitive architectural paths.
+| Model | Pool | CB 4.1 / Cost | AA / Cost | Role & Policy |
+| :--- | :--- | :---: | :---: | :--- |
+| `gemini-4-neon-xhigh` | Gemini | 65.4% / $10.67 * | 59 / $7.52 * | Hardest edge cases only (+1.7% CB vs `neon-high` for 1.63x cost) |
+| `gemini-4-neon-high` | Gemini | 63.7% / $6.54 * | 57 / $4.39 * | Complex architecture, hard debugging, core impl, `verifier`, audits |
+| `gemini-helium-xhigh` | Gemini | 57.4% / $2.01 * | 55 / $3.80 | **Default workhorse** for features, TDD, refactoring, tool-heavy coding |
+| `gemini-4-neon-medium` | Gemini | 57.7% / $3.07 | 51 / $2.18 * | Pure-reasoning / planning with minimal tool calls only (+53% CB cost vs `helium-xhigh`) |
+| `gemini-helium-medium` | Gemini | 45.3% / $0.78 * | 40 / $0.91 * | **Preferred lightweight** (dual Pareto): routine tasks, docs, subtasks, `narrator` |
+| `gemini-helium-low` | Gemini | 29.0% / $0.21 * | 25 / $0.21 * | Ultra-low-cost (dual Pareto): simple reads, formatting, `monitor` |
+| `gemini-helium-minimal` | Gemini | 25.4% / $0.17 * | 21 / $0.15 * | Minimum-cost (dual Pareto): trivial mechanical lookups, `monitor` |
+| `gemini-4-carbon-*` | Gemini | — | — | **PROHIBITED** (3x API quota cost; `carbon-high` eff. ~$25.56, dominated by `neon-high`) |
+| `claude-opus-5-5-high` | Claude | 54.5% / $3.87 | 52 / $3.46 | **Rare use only:** cross-family second-opinion audit, explicit user request, or fallback |
+| Other `claude-*` | Claude | 31.8%–50% | 26–48 | **Prohibited for `swarm` workers** (very small separate pool; outperformed by `helium-*`) |
 
-## 5. Git & Commit Habits
-*   **The Commit Timing:** Only provide a draft commit message when the user explicitly asks to commit (or asks for a commit message). Always wait for user approval/execution before proceeding.
-*   **Commit Message Style & Comprehensive Scope:**
-    *   Follow `type(scope): message` format based on repository history (e.g., `fix(core)`, `chore(docs)`, `feat(core)`).
-    *   Prefer concise, one-line messages, but include a descriptive body if it helps clarify rationale, design decisions, or complex modifications.
-    *   **Comprehensive Working Tree Scope:** When proposing a commit message, the agent MUST base it on the **totality of all uncommitted modifications** currently in the working tree (`git status` / `git diff`), rather than only describing the delta from the most recent conversational turn.
-*   **Repository Hygiene:** Proactively maintain `.gitignore`, remove build artifacts, and ensure no large binary or sensitive files are tracked.
+*\* Pareto Frontier. Gemini pool shares quota across Helium, Neon, Carbon (prohibited: 3x API cost), and Orchestrators; Claude uses a separate small pool.*
 
-## 6. Environment & Tooling Execution
-*   **Nix Environment Prerequisite:** Lyra relies on Nix for deterministic compilation and testing environments. All builds, tests, formatting, and analysis must run inside the Nix shell environment.
-*   **Tooling Reference:** Consult [.agents/AGENTS.md](.agents/AGENTS.md) for the authoritative wrapper scripts (`./build.sh`, `./test.sh`, `./flutter.sh`) and specific `nix-shell` commands.
-
+## 4. QA & Adversarial Audit Loop
+1. **Self-Correction (Implementer):** Before auditing/reporting, verify safety (credentials, memory, input validation, thread safety), root-cause data integrity, and applicable domain skill rules.
+2. **Independent Audit (Primary Agent Only):** Invoke `lyra-auditor` (`Model: "inherit"`, `Workspace: "inherit"`) with **only** the worktree path and an open-ended mandate (e.g., *"Perform an adversarial code audit on `/home/ryan/Documents/Lyra/.worktrees/<branch>`. Do not assume passing tests imply correctness."*). Never pass a confirmation-bias checklist.
+3. **Remediation Closed-Loop:** Fix findings test-first, then re-invoke `lyra-auditor` (`Model: "inherit"`) on the **remediation's own `git diff`** to verify root-cause fixes without overfitting or error-code trampling. Green tests alone never replace review.
