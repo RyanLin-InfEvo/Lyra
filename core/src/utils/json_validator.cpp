@@ -58,11 +58,18 @@ std::optional<json> JsonValidator::validate(const json &params,
         std::string current_path =
             parent_path.empty() ? rule.key : parent_path + "." + rule.key;
 
-        bool exists = params.contains(rule.key) && !params[rule.key].is_null();
+        const bool has_key = params.contains(rule.key);
+        const bool is_null = has_key && params[rule.key].is_null();
+        const bool exists = has_key && !is_null;
 
         // Check: if required field exists
         if (rule.is_required && !exists) {
             return ApiResponse::error({ErrorType::MissingParameter, "Missing required field: '" + current_path + "'"});
+        }
+
+        // Check: reject explicit null on optional fields when allow_null is false
+        if (!rule.is_required && is_null && !rule.allow_null) {
+            return ApiResponse::error({ErrorType::InvalidValue, "Value of key '" + current_path + "' must not be null."});
         }
 
         // Check: if field exists, and also if type is matching to expected_type
@@ -130,7 +137,7 @@ std::optional<json> JsonValidator::validate(const json &params,
                 if (rule.string_format == StringFormat::UUID) {
                     if (!is_valid_uuid(str_val)) {
                         return ApiResponse::error({ErrorType::InvalidValue,
-                                                   "Value of key '" + current_path + "' is not a vaild UUID."});
+                                                   "Value of key '" + current_path + "' is not a valid UUID."});
                     }
                 } else if (rule.string_format == StringFormat::Sha256Hex) {
                     if (!is_valid_sha256_hex(str_val)) {

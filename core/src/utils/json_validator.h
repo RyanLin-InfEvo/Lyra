@@ -48,6 +48,7 @@ struct ValidationRule {
     std::optional<int64_t> max_int = std::nullopt;   // only applicable to JsonFieldType::Integer
     std::optional<double> min_number = std::nullopt; // only applicable to JsonFieldType::Number
     std::optional<double> max_number = std::nullopt; // only applicable to JsonFieldType::Number
+    bool allow_null = true;                          // controls whether explicit JSON null is accepted on optional fields
 };
 
 class JsonValidator {

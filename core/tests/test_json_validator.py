@@ -37,7 +37,7 @@ class TestJsonValidator(BaseLyraTestCase):
         """Test invalid UUID format"""
         # GetArtist handler requires 'id' (StringFormat::UUID)
         res = self.dispatch("GetArtist", {"id": "invalid-uuid-format"})
-        self.assertValidationError(res, expected_type="InvalidValue", expected_message_content="not a vaild UUID")
+        self.assertValidationError(res, expected_type="InvalidValue", expected_message_content="not a valid UUID")
 
     def test_string_empty(self):
         """Test empty string validation"""

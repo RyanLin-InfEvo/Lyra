@@ -608,7 +608,7 @@ bool test_allow_empty() {
 
     std::vector<ValidationRule> uuid_rule = {
         {.key = "val", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::UUID, .allow_empty = true}};
-    if (!assert_error(JsonValidator::validate(json{{"val", "not-a-uuid"}}, uuid_rule), "InvalidValue", "is not a vaild UUID", "allow_empty_bad_uuid")) return false;
+    if (!assert_error(JsonValidator::validate(json{{"val", "not-a-uuid"}}, uuid_rule), "InvalidValue", "is not a valid UUID", "allow_empty_bad_uuid")) return false;
     if (JsonValidator::validate(json{{"val", "00000000-0000-0000-0000-000000000000"}}, uuid_rule).has_value()) {
         std::cerr << "allow_empty UUID rejected valid UUID" << std::endl;
         return false;
@@ -883,6 +883,98 @@ bool test_numeric_bounds() {
     return true;
 }
 
+
+bool test_allow_null() {
+    auto expect_err = [](const std::optional<json> &err, const std::string &expected_type,
+                         const std::string &expected_substr, const char *label) -> bool {
+        if (!err.has_value()) {
+            std::cerr << "[FAIL] " << label << ": expected error, got ok\n";
+            return false;
+        }
+        const std::string type = (*err)["error"]["type"].get<std::string>();
+        const std::string msg = (*err)["error"]["message"].get<std::string>();
+        if (type != expected_type || msg.find(expected_substr) == std::string::npos) {
+            std::cerr << "[FAIL] " << label << ": got type=" << type << " msg=" << msg << "\n";
+            return false;
+        }
+        return true;
+    };
+    auto expect_ok = [](const std::optional<json> &err, const char *label) -> bool {
+        if (err.has_value()) {
+            std::cerr << "[FAIL] " << label << ": unexpected error " << err->dump() << "\n";
+            return false;
+        }
+        return true;
+    };
+
+    std::vector<ValidationRule> opt_no_null = {
+        {.key = "title", .expected_type = Type::String, .is_required = false, .allow_null = false}};
+    std::vector<ValidationRule> opt_allow_null = {
+        {.key = "work_id", .expected_type = Type::String, .is_required = false, .string_format = StringFormat::UUID, .allow_null = true}};
+
+    if (!expect_err(JsonValidator::validate(json{{"title", nullptr}}, opt_no_null), "InvalidValue", "must not be null", "opt_no_null_rejects_null")) return false;
+    if (!expect_ok(JsonValidator::validate(json::object(), opt_no_null), "opt_no_null_accepts_omitted")) return false;
+    if (!expect_ok(JsonValidator::validate(json{{"title", "ok"}}, opt_no_null), "opt_no_null_accepts_string")) return false;
+    if (!expect_ok(JsonValidator::validate(json{{"work_id", nullptr}}, opt_allow_null), "opt_allow_null_accepts_null")) return false;
+    if (!expect_ok(JsonValidator::validate(json::object(), opt_allow_null), "opt_allow_null_accepts_omitted")) return false;
+
+    // Non-string optional fields with allow_null = false (and explicit allow_null = true check)
+    std::vector<ValidationRule> non_string_no_null = {
+        {.key = "position", .expected_type = Type::Integer, .is_required = false, .allow_null = false},
+        {.key = "gain", .expected_type = Type::Number, .is_required = false, .allow_null = false},
+        {.key = "enabled", .expected_type = Type::Boolean, .is_required = false, .allow_null = false},
+        {.key = "tags", .expected_type = Type::Array, .is_required = false, .allow_null = false},
+        {.key = "meta", .expected_type = Type::Object, .is_required = false, .allow_null = false},
+    };
+    if (!expect_err(JsonValidator::validate(json{{"position", nullptr}}, non_string_no_null), "InvalidValue", "Value of key 'position' must not be null.", "opt_int_no_null_rejects_null")) return false;
+    if (!expect_err(JsonValidator::validate(json{{"gain", nullptr}}, non_string_no_null), "InvalidValue", "Value of key 'gain' must not be null.", "opt_num_no_null_rejects_null")) return false;
+    if (!expect_err(JsonValidator::validate(json{{"enabled", nullptr}}, non_string_no_null), "InvalidValue", "Value of key 'enabled' must not be null.", "opt_bool_no_null_rejects_null")) return false;
+    if (!expect_err(JsonValidator::validate(json{{"tags", nullptr}}, non_string_no_null), "InvalidValue", "Value of key 'tags' must not be null.", "opt_arr_no_null_rejects_null")) return false;
+    if (!expect_err(JsonValidator::validate(json{{"meta", nullptr}}, non_string_no_null), "InvalidValue", "Value of key 'meta' must not be null.", "opt_obj_no_null_rejects_null")) return false;
+    if (!expect_ok(JsonValidator::validate(json{{"position", 0}, {"gain", 0.5}, {"enabled", false}, {"tags", json::array()}, {"meta", json::object()}}, non_string_no_null), "opt_non_string_no_null_accepts_values")) return false;
+    if (!expect_ok(JsonValidator::validate(json::object(), non_string_no_null), "opt_non_string_no_null_accepts_omitted")) return false;
+
+    std::vector<ValidationRule> opt_int_allow_null = {
+        {.key = "position", .expected_type = Type::Integer, .is_required = false, .allow_null = true}};
+    if (!expect_ok(JsonValidator::validate(json{{"position", nullptr}}, opt_int_allow_null), "opt_int_allow_null_accepts_null")) return false;
+
+    // Nested object paths with allow_null = false / true
+    std::vector<ValidationRule> nested_rules = {
+        {.key = "meta",
+         .expected_type = Type::Object,
+         .is_required = false,
+         .children = {
+             {.key = "note", .expected_type = Type::String, .is_required = false, .allow_null = false},
+             {.key = "count", .expected_type = Type::Integer, .is_required = false, .allow_null = false},
+             {.key = "alias", .expected_type = Type::String, .is_required = false, .allow_null = true},
+         },
+         .allow_null = false}};
+    if (!expect_err(JsonValidator::validate(json{{"meta", {{"note", nullptr}}}}, nested_rules), "InvalidValue", "Value of key 'meta.note' must not be null.", "nested_str_no_null_rejects_null")) return false;
+    if (!expect_err(JsonValidator::validate(json{{"meta", {{"count", nullptr}}}}, nested_rules), "InvalidValue", "Value of key 'meta.count' must not be null.", "nested_int_no_null_rejects_null")) return false;
+    if (!expect_err(JsonValidator::validate(json{{"meta", nullptr}}, nested_rules), "InvalidValue", "Value of key 'meta' must not be null.", "nested_parent_no_null_rejects_null")) return false;
+    if (!expect_ok(JsonValidator::validate(json{{"meta", {{"alias", nullptr}}}}, nested_rules), "nested_allow_null_accepts_null")) return false;
+    if (!expect_ok(JsonValidator::validate(json{{"meta", {{"note", "ok"}, {"count", 2}}}}, nested_rules), "nested_no_null_accepts_values")) return false;
+    if (!expect_ok(JsonValidator::validate(json{{"meta", json::object()}}, nested_rules), "nested_no_null_accepts_omitted_children")) return false;
+
+    // Required field with allow_null = false must still return MissingParameter (not InvalidValue)
+    std::vector<ValidationRule> req_no_null = {
+        {.key = "req_id", .expected_type = Type::String, .is_required = true, .allow_null = false}};
+    if (!expect_err(JsonValidator::validate(json{{"req_id", nullptr}}, req_no_null), "MissingParameter", "Missing required field: 'req_id'", "req_no_null_null_is_missing_param")) return false;
+    if (!expect_err(JsonValidator::validate(json::object(), req_no_null), "MissingParameter", "Missing required field: 'req_id'", "req_no_null_omitted_is_missing_param")) return false;
+    if (!expect_ok(JsonValidator::validate(json{{"req_id", "ok"}}, req_no_null), "req_no_null_accepts_string")) return false;
+
+    std::vector<ValidationRule> nested_req_no_null = {
+        {.key = "meta",
+         .expected_type = Type::Object,
+         .is_required = true,
+         .children = {
+             {.key = "req_id", .expected_type = Type::String, .is_required = true, .allow_null = false},
+         },
+         .allow_null = false}};
+    if (!expect_err(JsonValidator::validate(json{{"meta", {{"req_id", nullptr}}}}, nested_req_no_null), "MissingParameter", "Missing required field: 'meta.req_id'", "nested_req_no_null_null_is_missing_param")) return false;
+    return true;
+}
+
 int main() {
     if (!test_boolean()) return 1;
     if (!test_array()) return 1;
@@ -895,6 +987,7 @@ int main() {
     if (!test_allow_empty()) return 1;
     if (!test_json_helper()) return 1;
     if (!test_numeric_bounds()) return 1;
+    if (!test_allow_null()) return 1;
 
     std::cout << "ALL_TESTS_PASSED" << std::endl;
     return 0;

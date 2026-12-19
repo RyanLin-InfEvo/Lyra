@@ -1508,13 +1508,13 @@ class TestAudioController(BaseLyraTestCase):
             self.assertValidationError(
                 self.dispatch(cmd, {"track_id": "not-a-uuid"}),
                 expected_type="InvalidValue",
-                expected_message_content="not a vaild UUID",
+                expected_message_content="not a valid UUID",
             )
         for cmd in ("audio.play", "audio.queue_next"):
             self.assertValidationError(
                 self.dispatch(cmd, {"id": "not-a-uuid"}),
                 expected_type="InvalidValue",
-                expected_message_content="not a vaild UUID",
+                expected_message_content="not a valid UUID",
             )
 
         # 3. Empty string contracts preserved -> MissingParameter (except queue_next file_path: "" without other ids clears queue)

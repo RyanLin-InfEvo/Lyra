@@ -307,7 +307,7 @@ class TesttrackController(BaseLyraTestCase):
         self.assertValidationError(
             self.dispatch("UpdateTrack", {"id": track_id, "work_id": "not-a-uuid"}),
             expected_type="InvalidValue",
-            expected_message_content="not a vaild UUID",
+            expected_message_content="not a valid UUID",
         )
 
         # Out-of-range year / month / day
