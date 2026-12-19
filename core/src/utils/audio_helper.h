@@ -32,22 +32,36 @@ struct MediaMetadata {
     int bit_depth = 0;
     std::optional<int64_t> bit_rate;
     std::optional<std::string> format_name;
+    std::optional<int> audio_stream_index;
     std::optional<std::string> audio_codec;
     bool has_cover_art = false;
     std::optional<int> cover_stream_index;
     std::optional<int> cover_width;
     std::optional<int> cover_height;
     std::optional<std::string> cover_codec;
+    std::optional<int> video_stream_index;
     std::optional<int> video_width;
     std::optional<int> video_height;
     std::optional<std::string> video_codec;
     std::optional<std::string> title;
     std::optional<std::string> artist;
+    std::vector<std::string> raw_artists;
     std::optional<std::string> album_artist;
+    std::optional<std::string> composer;
     std::optional<std::string> album;
     std::optional<std::string> date;
     std::optional<std::string> track;
     std::vector<EmbeddedLyricsTag> embedded_lyrics;
+};
+
+struct FlatTagExtractionResult {
+    std::vector<std::string> raw_artists;
+    std::optional<std::string> raw_artist;
+    std::optional<std::string> album_artist;
+    std::optional<std::string> composer;
+    std::optional<std::string> title;
+    std::optional<std::string> album;
+    std::optional<std::string> track;
 };
 
 struct AudioQualityInfo {
@@ -60,7 +74,11 @@ struct AudioQualityInfo {
 class AudioHelper {
   public:
     static tl::expected<std::string, std::string> calculate_pcm_hash(const std::string &filepath);
+    static tl::expected<std::string, std::string> calculate_pcm_hash(
+        const std::string &filepath,
+        int audio_stream_index);
     static tl::expected<MediaMetadata, std::string> extract_metadata(const std::string &filepath);
+    static FlatTagExtractionResult parse_ffprobe_flat_tags(std::string_view flat_output);
     static tl::expected<std::vector<uint8_t>, std::string> extract_cover_art(const std::string &filepath);
     static tl::expected<std::vector<uint8_t>, std::string> extract_cover_art(
         const std::string &filepath,

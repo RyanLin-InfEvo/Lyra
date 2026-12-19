@@ -121,11 +121,18 @@ std::optional<std::pair<int, int>> parse_jpeg_dimensions(const std::filesystem::
 }
 
 std::pair<int, int> probe_dimensions_with_ffprobe(const std::filesystem::path &file_path) {
+    const std::string path_str = file_path.string();
+    if (path_str.empty() || path_str.find('\0') != std::string::npos) {
+        return {0, 0};
+    }
+
     std::string output;
     auto run_res = utils::ProcessRunner::run(
         {"ffprobe",
          "-v",
          "error",
+         "-protocol_whitelist",
+         "file",
          "-select_streams",
          "v:0",
          "-show_entries",
@@ -133,7 +140,7 @@ std::pair<int, int> probe_dimensions_with_ffprobe(const std::filesystem::path &f
          "-of",
          "csv=s=x:p=0",
          "-i",
-         file_path.string()},
+         "file:" + path_str},
         [&output](const uint8_t *data, size_t size) {
             output.append(reinterpret_cast<const char *>(data), size);
         },

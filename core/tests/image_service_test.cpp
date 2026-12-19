@@ -192,6 +192,79 @@ bool test_magic_bytes_and_dimensions(const std::filesystem::path &temp_dir) {
     auto bm_txt_fmt = ImageService::detect_format_from_bytes({'B', 'M', ' ', 'h', 'e', 'l', 'l', 'o'});
     assert(!bm_txt_fmt.has_value());
 
+    // Hardened probe_dimensions_with_ffprobe: must pass -protocol_whitelist file,
+    // prefix -i argument with file:, handle '-' and ':' in filenames, and reject embedded NUL.
+#ifndef _WIN32
+    {
+        const auto shim_dir = temp_dir / "ffprobe_shim_bin";
+        std::filesystem::create_directories(shim_dir);
+        const auto log_path = temp_dir / "ffprobe_args.log";
+        const auto shim_path = shim_dir / "ffprobe";
+        {
+            std::ofstream shim(shim_path);
+            shim << "#!/bin/sh\n"
+                 << "printf '%s\\n' \"$@\" > \"" << log_path.string() << "\"\n"
+                 << "echo '64x32'\n"
+                 << "exit 0\n";
+        }
+        std::filesystem::permissions(
+            shim_path,
+            std::filesystem::perms::owner_all | std::filesystem::perms::group_read |
+                std::filesystem::perms::group_exec,
+            std::filesystem::perm_options::replace);
+
+        const char *old_path_env = std::getenv("PATH");
+        const std::string saved_path = old_path_env ? old_path_env : "";
+        struct PathRestoreGuard {
+            std::string saved;
+            bool had_value;
+            ~PathRestoreGuard() {
+                if (had_value) {
+                    setenv("PATH", saved.c_str(), 1);
+                } else {
+                    unsetenv("PATH");
+                }
+            }
+        } path_guard{saved_path, old_path_env != nullptr};
+
+        const std::string new_path = shim_dir.string() + (saved_path.empty() ? "" : ":" + saved_path);
+        setenv("PATH", new_path.c_str(), 1);
+
+        const auto tricky_path = temp_dir / "-tricky:name.tiff";
+        write_bytes(tricky_path, {0x49, 0x49, 0x2A, 0x00, 0x08, 0x00});
+        auto [tw, th] = ImageService::parse_dimensions(tricky_path, "image/tiff");
+        assert(tw == 64 && th == 32);
+
+        std::ifstream log_in(log_path);
+        std::vector<std::string> logged_args;
+        std::string line;
+        while (std::getline(log_in, line)) {
+            logged_args.push_back(line);
+        }
+        bool found_whitelist = false;
+        bool found_file_input = false;
+        for (size_t i = 0; i + 1 < logged_args.size(); ++i) {
+            if (logged_args[i] == "-protocol_whitelist" && logged_args[i + 1] == "file") {
+                found_whitelist = true;
+            }
+            if (logged_args[i] == "-i" && logged_args[i + 1] == "file:" + tricky_path.string()) {
+                found_file_input = true;
+            }
+        }
+        assert(found_whitelist);
+        assert(found_file_input);
+
+        // Embedded NUL in file_path must fail closed without spawning ffprobe.
+        std::filesystem::remove(log_path);
+        std::string nul_str = tricky_path.string();
+        nul_str.push_back('\0');
+        nul_str.append("ignored");
+        auto [nw, nh] = ImageService::parse_dimensions(std::filesystem::path(nul_str), "image/tiff");
+        assert(nw == 0 && nh == 0);
+        assert(!std::filesystem::exists(log_path));
+    }
+#endif
+
     std::cout << "test_magic_bytes_and_dimensions: SUCCESS" << std::endl;
     return true;
 }

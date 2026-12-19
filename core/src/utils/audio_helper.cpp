@@ -9,22 +9,69 @@
 #include "../services/image_service.h"
 #include "process_runner.h"
 #include "sha256.h"
+#include "unicode_normalizer.h"
+#include "uuid_generator.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace lyra {
 namespace utils {
 
 namespace {
+
+std::string_view trim_sv(std::string_view sv) noexcept {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
+std::optional<double> parse_strict_double(std::string_view raw) noexcept {
+    const std::string_view sv = trim_sv(raw);
+    if (sv.empty()) {
+        return std::nullopt;
+    }
+    double val = 0.0;
+    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+    if (ec != std::errc{} || ptr != sv.data() + sv.size() || !std::isfinite(val)) {
+        return std::nullopt;
+    }
+    return val;
+}
+
+std::optional<int64_t> parse_strict_int64(std::string_view raw) noexcept {
+    const std::string_view sv = trim_sv(raw);
+    if (sv.empty()) {
+        return std::nullopt;
+    }
+    int64_t val = 0;
+    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+    if (ec != std::errc{} || ptr != sv.data() + sv.size()) {
+        return std::nullopt;
+    }
+    return val;
+}
 
 std::optional<double> get_json_double(const nlohmann::json &j, const std::string &key) {
     if (!j.is_object() || !j.contains(key) || j[key].is_null()) {
@@ -35,29 +82,7 @@ std::optional<double> get_json_double(const nlohmann::json &j, const std::string
         return std::isfinite(val) ? std::optional<double>(val) : std::nullopt;
     }
     if (j[key].is_string()) {
-        try {
-            const double val = std::stod(j[key].get<std::string>());
-            return std::isfinite(val) ? std::optional<double>(val) : std::nullopt;
-        } catch (...) {
-            return std::nullopt;
-        }
-    }
-    return std::nullopt;
-}
-
-std::optional<int> get_json_int(const nlohmann::json &j, const std::string &key) {
-    if (!j.is_object() || !j.contains(key) || j[key].is_null()) {
-        return std::nullopt;
-    }
-    if (j[key].is_number()) {
-        return j[key].get<int>();
-    }
-    if (j[key].is_string()) {
-        try {
-            return std::stoi(j[key].get<std::string>());
-        } catch (...) {
-            return std::nullopt;
-        }
+        return parse_strict_double(j[key].get_ref<const std::string &>());
     }
     return std::nullopt;
 }
@@ -66,24 +91,41 @@ std::optional<int64_t> get_json_int64(const nlohmann::json &j, const std::string
     if (!j.is_object() || !j.contains(key) || j[key].is_null()) {
         return std::nullopt;
     }
-    if (j[key].is_number_integer()) {
-        return j[key].get<int64_t>();
-    }
-    if (j[key].is_number()) {
-        const double val = j[key].get<double>();
-        if (std::isfinite(val)) {
-            return static_cast<int64_t>(val);
-        }
-        return std::nullopt;
-    }
-    if (j[key].is_string()) {
-        try {
-            return std::stoll(j[key].get<std::string>());
-        } catch (...) {
+    const auto &v = j[key];
+    if (v.is_number_unsigned()) {
+        const uint64_t u = v.get<uint64_t>();
+        if (u > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
             return std::nullopt;
         }
+        return static_cast<int64_t>(u);
+    }
+    if (v.is_number_integer()) {
+        return v.get<int64_t>();
+    }
+    if (v.is_number_float()) {
+        const double val = v.get<double>();
+        constexpr double kMinI64 = -9223372036854775808.0;         // -2^63 (exact in IEEE 754)
+        constexpr double kMaxI64Exclusive = 9223372036854775808.0; // 2^63 (exact in IEEE 754)
+        if (!std::isfinite(val) || val < kMinI64 || val >= kMaxI64Exclusive) {
+            return std::nullopt;
+        }
+        return static_cast<int64_t>(val);
+    }
+    if (v.is_string()) {
+        return parse_strict_int64(v.get_ref<const std::string &>());
     }
     return std::nullopt;
+}
+
+std::optional<int> get_json_int(const nlohmann::json &j, const std::string &key) {
+    auto val = get_json_int64(j, key);
+    if (!val.has_value()) {
+        return std::nullopt;
+    }
+    if (*val < std::numeric_limits<int>::min() || *val > std::numeric_limits<int>::max()) {
+        return std::nullopt;
+    }
+    return static_cast<int>(*val);
 }
 
 int bit_depth_from_sample_fmt(std::string_view sample_fmt) {
@@ -127,24 +169,85 @@ std::optional<std::string> get_tag_case_insensitive(const nlohmann::json &tags_o
     return std::nullopt;
 }
 
-std::optional<std::string> get_tag(const nlohmann::json &json_data, const std::string &tag_name) {
+bool contains_nul(std::string_view sv) noexcept {
+    return sv.find('\0') != std::string_view::npos;
+}
+
+std::string_view truncate_utf8_bytes(std::string_view s, size_t max_bytes) {
+    if (s.size() <= max_bytes) {
+        return s;
+    }
+    size_t end = max_bytes;
+    while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0u) == 0x80u) {
+        --end;
+    }
+    return s.substr(0, end);
+}
+
+std::string sanitize_tag_value(std::string_view value, std::optional<size_t> max_bytes = std::nullopt) {
+    if (value.find('\0') == std::string_view::npos) {
+        std::string trimmed = trim_unicode_whitespace(value);
+        if (trimmed.empty()) {
+            return {};
+        }
+        if (max_bytes.has_value() && trimmed.size() > *max_bytes) {
+            trimmed = trim_unicode_whitespace(truncate_utf8_bytes(trimmed, *max_bytes));
+        }
+        return trimmed;
+    }
+
+    std::string joined;
+    joined.reserve(max_bytes.has_value() ? std::min(value.size(), *max_bytes) : value.size());
+    size_t start = 0;
+    while (start <= value.size()) {
+        size_t end = value.find('\0', start);
+        if (end == std::string_view::npos) {
+            end = value.size();
+        }
+        std::string segment = trim_unicode_whitespace(value.substr(start, end - start));
+        if (!segment.empty()) {
+            if (!joined.empty()) {
+                joined += "; ";
+            }
+            joined += segment;
+            if (max_bytes.has_value() && joined.size() > *max_bytes) {
+                break;
+            }
+        }
+        if (end >= value.size()) {
+            break;
+        }
+        start = end + 1;
+    }
+    if (max_bytes.has_value() && joined.size() > *max_bytes) {
+        joined = trim_unicode_whitespace(truncate_utf8_bytes(joined, *max_bytes));
+    }
+    return joined;
+}
+
+std::optional<std::string> get_tag(const nlohmann::json &json_data,
+                                   const nlohmann::json *primary_audio_stream,
+                                   const std::string &tag_name) {
     // 1. Search Format tags
     if (json_data.contains("format") && json_data["format"].is_object()) {
         const auto &fmt = json_data["format"];
         if (fmt.contains("tags") && fmt["tags"].is_object()) {
-            if (auto val = get_tag_case_insensitive(fmt["tags"], tag_name);
-                val) return val;
+            if (auto val = get_tag_case_insensitive(fmt["tags"], tag_name); val) {
+                std::string sanitized = sanitize_tag_value(*val);
+                if (!sanitized.empty()) {
+                    return sanitized;
+                }
+            }
         }
     }
-    // 2. Search Stream tags (only audio streams)
-    if (json_data.contains("streams") && json_data["streams"].is_array()) {
-        for (const auto &stream : json_data["streams"]) {
-            if (auto codec_type = get_json_string(stream, "codec_type");
-                codec_type && *codec_type == "audio") {
-                if (stream.contains("tags") && stream["tags"].is_object()) {
-                    if (auto val = get_tag_case_insensitive(stream["tags"], tag_name);
-                        val) return val;
-                }
+    // 2. Search Stream tags (primary audio stream only)
+    if (primary_audio_stream != nullptr &&
+        primary_audio_stream->contains("tags") &&
+        primary_audio_stream->at("tags").is_object()) {
+        if (auto val = get_tag_case_insensitive(primary_audio_stream->at("tags"), tag_name); val) {
+            std::string sanitized = sanitize_tag_value(*val);
+            if (!sanitized.empty()) {
+                return sanitized;
             }
         }
     }
@@ -552,7 +655,9 @@ void collect_lyrics_from_tags_obj(
     }
 }
 
-std::vector<EmbeddedLyricsTag> extract_embedded_lyrics(const nlohmann::json &json_data) {
+std::vector<EmbeddedLyricsTag> extract_embedded_lyrics(
+    const nlohmann::json &json_data,
+    const nlohmann::json *primary_audio_stream) {
     std::vector<EmbeddedLyricsTag> lyrics;
     if (json_data.contains("format") && json_data["format"].is_object()) {
         const auto &fmt = json_data["format"];
@@ -562,15 +667,11 @@ std::vector<EmbeddedLyricsTag> extract_embedded_lyrics(const nlohmann::json &jso
             collect_lyrics_from_tags_obj(fmt["tags"], lyrics, container_supports_id3_uslt);
         }
     }
-    if (json_data.contains("streams") && json_data["streams"].is_array()) {
-        for (const auto &stream : json_data["streams"]) {
-            auto codec_type = get_json_string(stream, "codec_type");
-            if (codec_type && *codec_type == "audio") {
-                if (stream.contains("tags") && stream["tags"].is_object()) {
-                    collect_lyrics_from_tags_obj(stream["tags"], lyrics, false);
-                }
-            }
-        }
+    if (primary_audio_stream != nullptr &&
+        primary_audio_stream->is_object() &&
+        primary_audio_stream->contains("tags") &&
+        (*primary_audio_stream)["tags"].is_object()) {
+        collect_lyrics_from_tags_obj((*primary_audio_stream)["tags"], lyrics, false);
     }
     return lyrics;
 }
@@ -594,28 +695,226 @@ tl::expected<std::vector<std::string>, std::string> build_cover_art_ffmpeg_args(
             "ffmpeg", "-v", "error", "-protocol_whitelist", "file",
             "-i", file_input, "-an", "-frames:v", "1", "-c:v", "copy", "-f", "image2pipe", "-"};
     }
-    if (meta.video_width.has_value() && meta.video_height.has_value()) {
-        double seek_time = (meta.duration > 2.0) ? 2.0 : 0.0;
-        std::stringstream ss;
-        ss << std::fixed << std::setprecision(6) << seek_time;
+    if (meta.video_stream_index.has_value() ||
+        (meta.video_width.has_value() && meta.video_height.has_value())) {
+        const std::string seek_str = (meta.duration > 2.0) ? "2.000000" : "0.000000";
+        const std::string stream_map =
+            (meta.video_stream_index.has_value() && *meta.video_stream_index >= 0)
+                ? ("0:" + std::to_string(*meta.video_stream_index))
+                : "0:v:0";
         return std::vector<std::string>{
             "ffmpeg", "-v", "error", "-protocol_whitelist", "file",
-            "-ss", ss.str(), "-i", file_input, "-an", "-vframes", "1", "-f", "image2pipe", "-"};
+            "-ss", seek_str, "-i", file_input, "-map", stream_map,
+            "-an", "-vframes", "1", "-f", "image2pipe", "-"};
     }
     return tl::unexpected("No cover art or video stream found");
 }
 
+tl::expected<void, std::string> validate_cover_art_precheck(const MediaMetadata &meta) {
+    if (meta.has_cover_art) {
+        if ((meta.cover_width.has_value() &&
+             (*meta.cover_width <= 0 || *meta.cover_width > ImageService::MAX_IMAGE_DIMENSION)) ||
+            (meta.cover_height.has_value() &&
+             (*meta.cover_height <= 0 || *meta.cover_height > ImageService::MAX_IMAGE_DIMENSION))) {
+            return tl::unexpected("Embedded cover art has invalid or oversized dimensions");
+        }
+        if (meta.cover_width.has_value() && meta.cover_height.has_value() &&
+            !ImageService::is_valid_dimensions(*meta.cover_width, *meta.cover_height)) {
+            return tl::unexpected("Embedded cover art has invalid or oversized dimensions");
+        }
+        return {};
+    }
+    if (!meta.video_stream_index.has_value() &&
+        !meta.video_width.has_value() &&
+        !meta.video_height.has_value()) {
+        return tl::unexpected("No cover art or video stream found");
+    }
+    if (!meta.video_width.has_value() || !meta.video_height.has_value() ||
+        !ImageService::is_valid_dimensions(*meta.video_width, *meta.video_height)) {
+        return tl::unexpected("Video stream has invalid or oversized dimensions");
+    }
+    return {};
+}
+
+bool validate_image_file_dimensions(const std::filesystem::path &path) {
+    if (contains_nul(path.string())) {
+        return false;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) {
+        return false;
+    }
+    std::vector<uint8_t> header(512, 0);
+    in.read(reinterpret_cast<char *>(header.data()), static_cast<std::streamsize>(header.size()));
+    header.resize(static_cast<size_t>(in.gcount()));
+    in.close();
+    if (header.empty()) {
+        return false;
+    }
+    const auto fmt = ImageService::detect_format_from_bytes(header);
+    if (!fmt.has_value()) {
+        return false;
+    }
+    const auto [w, h] = ImageService::parse_dimensions(path, fmt->mime_type);
+    return ImageService::is_valid_dimensions(w, h);
+}
+
+bool validate_image_buffer_dimensions(const std::vector<uint8_t> &buffer) {
+    if (buffer.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    const std::filesystem::path tmp_dir = std::filesystem::temp_directory_path(ec);
+    if (ec || tmp_dir.empty()) {
+        return false;
+    }
+    const std::filesystem::path tmp_path =
+        tmp_dir / ("lyra_cover_dim_check_" + UuidGenerator::generate_v4() + ".img");
+    struct TempFileGuard {
+        std::filesystem::path p;
+        bool active = false;
+        ~TempFileGuard() noexcept {
+            if (!active) return;
+            std::error_code remove_ec;
+            std::filesystem::remove(p, remove_ec);
+        }
+    } guard{tmp_path};
+
+    {
+#ifndef _WIN32
+        int fd = -1;
+        do {
+            fd = ::open(tmp_path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+        } while (fd == -1 && errno == EINTR);
+        if (fd == -1) {
+            return false;
+        }
+        guard.active = true;
+        const uint8_t *ptr = buffer.data();
+        size_t remaining = buffer.size();
+        bool write_ok = true;
+        while (remaining > 0) {
+            const ssize_t written = ::write(fd, ptr, remaining);
+            if (written <= 0) {
+                if (written < 0 && errno == EINTR) {
+                    continue;
+                }
+                write_ok = false;
+                break;
+            }
+            ptr += static_cast<size_t>(written);
+            remaining -= static_cast<size_t>(written);
+        }
+        if (::close(fd) != 0) {
+            write_ok = false;
+        }
+        if (!write_ok) {
+            return false;
+        }
+#else
+        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) {
+            return false;
+        }
+        guard.active = true;
+        out.write(reinterpret_cast<const char *>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
+        out.flush();
+        if (!out.good()) {
+            return false;
+        }
+#endif
+    }
+
+    const auto fmt = ImageService::detect_format_from_bytes(buffer);
+    if (!fmt.has_value()) {
+        return false;
+    }
+    const auto [w, h] = ImageService::parse_dimensions(tmp_path, fmt->mime_type);
+    return ImageService::is_valid_dimensions(w, h);
+}
+
 } // namespace
 
-tl::expected<std::string, std::string> AudioHelper::calculate_pcm_hash(const std::string &filepath) {
+namespace {
+
+// Select the primary audio stream index matching extract_metadata():
+// prefer first audio stream with disposition.default == 1, falling back to first audio stream.
+tl::expected<std::optional<int>, std::string> probe_primary_audio_stream_index(const std::string &filepath) {
+    std::string json_str;
+    auto callback = [&json_str](const uint8_t *data, size_t size) {
+        json_str.append(reinterpret_cast<const char *>(data), size);
+    };
+
+    std::vector<std::string> args = {
+        "ffprobe", "-v", "error",
+        "-protocol_whitelist", "file",
+        "-show_entries", "stream=index,codec_type:stream_disposition=default",
+        "-of", "json", "-i", to_ffmpeg_file_input(filepath)};
+
+    auto result = ProcessRunner::run(args, callback, 2 * 1024 * 1024);
+    if (!result) {
+        return tl::unexpected("ffprobe execution failed: " + result.error());
+    }
+    if (result.value() != 0) {
+        return tl::unexpected("ffprobe exited with code: " + std::to_string(result.value()));
+    }
+
+    nlohmann::json json_data;
+    try {
+        json_data = nlohmann::json::parse(json_str);
+    } catch (const std::exception &e) {
+        return tl::unexpected("Failed to parse ffprobe JSON: " + std::string(e.what()));
+    }
+
+    std::optional<int> primary_idx;
+    if (json_data.contains("streams") && json_data["streams"].is_array()) {
+        for (const auto &stream : json_data["streams"]) {
+            auto codec_type = get_json_string(stream, "codec_type");
+            if (!codec_type || *codec_type != "audio") {
+                continue;
+            }
+            auto idx = get_json_int(stream, "index");
+            if (!idx || *idx < 0) {
+                continue;
+            }
+            if (!primary_idx.has_value()) {
+                primary_idx = *idx;
+            }
+            if (stream.contains("disposition") && stream["disposition"].is_object()) {
+                if (auto is_def = get_json_int(stream["disposition"], "default"); is_def && *is_def == 1) {
+                    primary_idx = *idx;
+                    break;
+                }
+            }
+        }
+    }
+    return primary_idx;
+}
+
+} // namespace
+
+tl::expected<std::string, std::string> AudioHelper::calculate_pcm_hash(
+    const std::string &filepath,
+    int audio_stream_index) {
+    if (contains_nul(filepath)) {
+        return tl::unexpected("Invalid file path: contains embedded NUL byte");
+    }
+    if (audio_stream_index < 0) {
+        return tl::unexpected("Invalid audio stream index: must be non-negative");
+    }
+
     Sha256 sha;
-    auto callback = [&sha](const uint8_t *data, size_t size) {
+    size_t total_bytes = 0;
+    auto callback = [&sha, &total_bytes](const uint8_t *data, size_t size) {
+        total_bytes += size;
         sha.update(data, size);
     };
 
     std::vector<std::string> args = {
         "ffmpeg", "-v", "error", "-protocol_whitelist", "file",
-        "-i", to_ffmpeg_file_input(filepath), "-f", "s32le", "-acodec", "pcm_s32le", "-"};
+        "-i", to_ffmpeg_file_input(filepath),
+        "-map", "0:" + std::to_string(audio_stream_index),
+        "-f", "s32le", "-acodec", "pcm_s32le", "-"};
 
     auto result = ProcessRunner::run(args, callback, 0);
     if (!result) {
@@ -626,11 +925,360 @@ tl::expected<std::string, std::string> AudioHelper::calculate_pcm_hash(const std
         return tl::unexpected("ffmpeg exited with code: " + std::to_string(result.value()));
     }
 
+    if (total_bytes == 0) {
+        return tl::unexpected("Decoded PCM stream was empty (0 bytes)");
+    }
+
     return sha.finalize();
+}
+
+tl::expected<std::string, std::string> AudioHelper::calculate_pcm_hash(const std::string &filepath) {
+    if (contains_nul(filepath)) {
+        return tl::unexpected("Invalid file path: contains embedded NUL byte");
+    }
+    auto stream_idx_res = probe_primary_audio_stream_index(filepath);
+    if (!stream_idx_res) {
+        return tl::unexpected(stream_idx_res.error());
+    }
+    if (!stream_idx_res.value().has_value()) {
+        return tl::unexpected("No audio stream found in media file");
+    }
+    return calculate_pcm_hash(filepath, *stream_idx_res.value());
+}
+
+namespace {
+
+std::string unescape_ffprobe_flat_value(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 1 < raw.size()) {
+            const char next = raw[i + 1];
+            switch (next) {
+                case '\\':
+                    out.push_back('\\');
+                    ++i;
+                    continue;
+                case '"':
+                    out.push_back('"');
+                    ++i;
+                    continue;
+                case '$':
+                    out.push_back('$');
+                    ++i;
+                    continue;
+                case '`':
+                    out.push_back('`');
+                    ++i;
+                    continue;
+                case 'n':
+                    out.push_back('\n');
+                    ++i;
+                    continue;
+                case 'r':
+                    out.push_back('\r');
+                    ++i;
+                    continue;
+                case 't':
+                    out.push_back('\t');
+                    ++i;
+                    continue;
+                case 'b':
+                    out.push_back('\b');
+                    ++i;
+                    continue;
+                case 'f':
+                    out.push_back('\f');
+                    ++i;
+                    continue;
+                case '0':
+                    out.push_back('\0');
+                    ++i;
+                    continue;
+                case 'x': {
+                    if (i + 3 < raw.size()) {
+                        auto hex_val = [](char c) -> int {
+                            if (c >= '0' && c <= '9') return c - '0';
+                            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+                            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+                            return -1;
+                        };
+                        const int hi = hex_val(raw[i + 2]);
+                        const int lo = hex_val(raw[i + 3]);
+                        if (hi >= 0 && lo >= 0) {
+                            out.push_back(static_cast<char>((hi << 4) | lo));
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        out.push_back(raw[i]);
+    }
+    return out;
+}
+
+std::string normalize_artist_dedup_key(std::string_view value) {
+    return normalize_unicode_name(value);
+}
+
+constexpr size_t kMaxRawArtists = 128;
+constexpr size_t kMaxExtractedArtistTagBytes = 512;
+
+std::string sanitize_raw_artist_value(std::string_view value) {
+    return sanitize_tag_value(value, kMaxExtractedArtistTagBytes);
+}
+
+void append_split_artist_values(std::string_view value,
+                                std::vector<std::string> &out,
+                                std::unordered_set<std::string> &seen) {
+    size_t start = 0;
+    while (start <= value.size() && out.size() < kMaxRawArtists) {
+        size_t end = start;
+        while (end < value.size() && value[end] != '\0' && value[end] != ';') {
+            ++end;
+        }
+        std::string piece = trim_unicode_whitespace(value.substr(start, end - start));
+        if (piece.size() > kMaxExtractedArtistTagBytes) {
+            piece = trim_unicode_whitespace(truncate_utf8_bytes(piece, kMaxExtractedArtistTagBytes));
+        }
+        if (!piece.empty()) {
+            std::string key = normalize_artist_dedup_key(piece);
+            if (!key.empty() && seen.insert(std::move(key)).second) {
+                out.push_back(std::move(piece));
+            }
+        }
+        if (end >= value.size()) {
+            break;
+        }
+        start = end + 1;
+    }
+}
+
+} // namespace
+
+FlatTagExtractionResult AudioHelper::parse_ffprobe_flat_tags(std::string_view flat_output) {
+    FlatTagExtractionResult result;
+
+    struct TagPool {
+        std::optional<std::string> raw_artist;
+        std::optional<std::string> album_artist;
+        std::optional<std::string> composer;
+        std::optional<std::string> title;
+        std::optional<std::string> album;
+        std::optional<std::string> track;
+        std::vector<std::string> plural_artists;
+        std::vector<std::string> singular_artists;
+    };
+
+    struct FlatTagEntry {
+        std::optional<std::string> stream_idx; // nullopt => format.tags.*
+        std::string key_lower;
+        std::string value;
+    };
+    std::vector<std::string> stream_order;
+    std::unordered_set<std::string> seen_streams;
+    std::unordered_map<std::string, std::string> stream_codec_types;
+    std::unordered_map<std::string, bool> stream_is_default;
+    std::vector<FlatTagEntry> tag_entries;
+
+    constexpr std::string_view kStreamPrefix = "streams.stream.";
+    constexpr std::string_view kCodecTypeSuffix = ".codec_type";
+    constexpr std::string_view kDispositionDefaultSuffix = ".disposition.default";
+
+    size_t pos = 0;
+    while (pos < flat_output.size()) {
+        size_t line_end = flat_output.find('\n', pos);
+        if (line_end == std::string_view::npos) {
+            line_end = flat_output.size();
+        }
+        std::string_view line = flat_output.substr(pos, line_end - pos);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        pos = line_end + 1;
+
+        const size_t eq_pos = line.find('=');
+        if (eq_pos == std::string_view::npos || eq_pos == 0) {
+            continue;
+        }
+        const std::string_view lhs = line.substr(0, eq_pos);
+        std::string_view rhs = line.substr(eq_pos + 1);
+        if (!rhs.empty() && rhs.front() == '"') {
+            if (rhs.size() < 2 || rhs.back() != '"') {
+                continue;
+            }
+            size_t backslashes = 0;
+            for (size_t idx = rhs.size() - 1; idx > 1 && rhs[idx - 1] == '\\'; --idx) {
+                ++backslashes;
+            }
+            if ((backslashes % 2) != 0) {
+                continue;
+            }
+            rhs = rhs.substr(1, rhs.size() - 2);
+        }
+
+        if (lhs.rfind("format.tags.", 0) == 0) {
+            const std::string_view tag_key = lhs.substr(12);
+            tag_entries.push_back(FlatTagEntry{
+                std::nullopt,
+                to_ascii_lower(std::string(tag_key)),
+                unescape_ffprobe_flat_value(rhs),
+            });
+        } else if (lhs.rfind(kStreamPrefix, 0) == 0) {
+            const std::string_view rest = lhs.substr(kStreamPrefix.size());
+            const size_t dot_pos = rest.find('.');
+            if (dot_pos == std::string_view::npos || dot_pos == 0) {
+                continue;
+            }
+            const std::string stream_idx(rest.substr(0, dot_pos));
+            if (seen_streams.insert(stream_idx).second) {
+                stream_order.push_back(stream_idx);
+            }
+            const std::string_view field = rest.substr(dot_pos);
+            if (field == kCodecTypeSuffix) {
+                stream_codec_types[stream_idx] = to_ascii_lower(unescape_ffprobe_flat_value(rhs));
+            } else if (field == kDispositionDefaultSuffix) {
+                stream_is_default[stream_idx] =
+                    (trim_unicode_whitespace(unescape_ffprobe_flat_value(rhs)) == "1");
+            } else if (field.rfind(".tags.", 0) == 0) {
+                const std::string_view tag_key = field.substr(6);
+                tag_entries.push_back(FlatTagEntry{
+                    stream_idx,
+                    to_ascii_lower(std::string(tag_key)),
+                    unescape_ffprobe_flat_value(rhs),
+                });
+            }
+        }
+    }
+
+    // Match JSON-phase primary audio stream selection: prefer first audio stream with
+    // disposition.default == 1, falling back to the first audio stream in stream order.
+    std::optional<std::string> primary_audio_stream_idx;
+    for (const auto &idx : stream_order) {
+        auto ct_it = stream_codec_types.find(idx);
+        if (ct_it == stream_codec_types.end() || ct_it->second != "audio") {
+            continue;
+        }
+        if (!primary_audio_stream_idx.has_value()) {
+            primary_audio_stream_idx = idx;
+        }
+        auto def_it = stream_is_default.find(idx);
+        if (def_it != stream_is_default.end() && def_it->second) {
+            primary_audio_stream_idx = idx;
+            break;
+        }
+    }
+
+    TagPool format_pool;
+    TagPool audio_stream_pool;
+
+    for (const auto &entry : tag_entries) {
+        TagPool *pool = &format_pool;
+        if (entry.stream_idx.has_value()) {
+            if (!primary_audio_stream_idx.has_value() ||
+                *entry.stream_idx != *primary_audio_stream_idx) {
+                continue;
+            }
+            pool = &audio_stream_pool;
+        }
+        const std::string &key_lower = entry.key_lower;
+        const std::string &value = entry.value;
+
+        if (key_lower == "artists") {
+            pool->plural_artists.push_back(value);
+        } else if (key_lower == "artist") {
+            if (!pool->raw_artist.has_value()) {
+                std::string sanitized = sanitize_raw_artist_value(value);
+                if (!sanitized.empty()) {
+                    pool->raw_artist = std::move(sanitized);
+                }
+            }
+            pool->singular_artists.push_back(value);
+        } else if (key_lower == "album_artist" || key_lower == "albumartist" || key_lower == "album artist") {
+            if (std::string sanitized = sanitize_tag_value(value);
+                !pool->album_artist.has_value() && !sanitized.empty()) {
+                pool->album_artist = std::move(sanitized);
+            }
+        } else if (key_lower == "composer") {
+            if (std::string sanitized = sanitize_tag_value(value);
+                !pool->composer.has_value() && !sanitized.empty()) {
+                pool->composer = std::move(sanitized);
+            }
+        } else if (key_lower == "title") {
+            if (std::string sanitized = sanitize_tag_value(value);
+                !pool->title.has_value() && !sanitized.empty()) {
+                pool->title = std::move(sanitized);
+            }
+        } else if (key_lower == "album") {
+            if (std::string sanitized = sanitize_tag_value(value);
+                !pool->album.has_value() && !sanitized.empty()) {
+                pool->album = std::move(sanitized);
+            }
+        } else if (key_lower == "track" || key_lower == "tracknumber") {
+            if (std::string sanitized = sanitize_tag_value(value);
+                !pool->track.has_value() && !sanitized.empty()) {
+                pool->track = std::move(sanitized);
+            }
+        }
+    }
+
+    auto pick_first = [](std::optional<std::string> &primary,
+                         std::optional<std::string> &fallback) -> std::optional<std::string> {
+        return primary.has_value() ? std::move(primary) : std::move(fallback);
+    };
+    result.album_artist = pick_first(format_pool.album_artist, audio_stream_pool.album_artist);
+    result.composer = pick_first(format_pool.composer, audio_stream_pool.composer);
+    result.title = pick_first(format_pool.title, audio_stream_pool.title);
+    result.album = pick_first(format_pool.album, audio_stream_pool.album);
+    result.track = pick_first(format_pool.track, audio_stream_pool.track);
+
+    auto extract_pool_artists = [](const TagPool &pool, std::vector<std::string> &out) {
+        std::unordered_set<std::string> seen;
+        const auto &chosen = !pool.plural_artists.empty() ? pool.plural_artists : pool.singular_artists;
+        for (const auto &v : chosen) {
+            append_split_artist_values(v, out, seen);
+        }
+        if (out.empty() && !pool.plural_artists.empty() && !pool.singular_artists.empty()) {
+            for (const auto &v : pool.singular_artists) {
+                append_split_artist_values(v, out, seen);
+            }
+        }
+    };
+
+    // Select raw_artist and raw_artists from the same tag pool so format ARTISTS never mixes
+    // with stream ARTIST.
+    std::vector<std::string> format_artists;
+    extract_pool_artists(format_pool, format_artists);
+    const bool use_format_artist_pool = !format_artists.empty() || format_pool.raw_artist.has_value();
+    if (use_format_artist_pool) {
+        result.raw_artists = std::move(format_artists);
+        if (format_pool.raw_artist.has_value()) {
+            result.raw_artist = std::move(format_pool.raw_artist);
+        } else if (!result.raw_artists.empty()) {
+            result.raw_artist = result.raw_artists.front();
+        }
+    } else {
+        extract_pool_artists(audio_stream_pool, result.raw_artists);
+        if (audio_stream_pool.raw_artist.has_value()) {
+            result.raw_artist = std::move(audio_stream_pool.raw_artist);
+        } else if (!result.raw_artists.empty()) {
+            result.raw_artist = result.raw_artists.front();
+        }
+    }
+
+    return result;
 }
 
 // extract metadata from media file using ffprobe
 tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std::string &filepath) {
+    if (contains_nul(filepath)) {
+        return tl::unexpected("Invalid file path: contains embedded NUL byte");
+    }
     std::string json_str;
     auto callback = [&json_str](const uint8_t *data, size_t size) {
         json_str.append(reinterpret_cast<const char *>(data), size);
@@ -639,10 +1287,10 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
     std::vector<std::string> args = {
         "ffprobe", "-v", "error",
         "-protocol_whitelist", "file",
-        "-show_entries", "format=format_name,duration,bit_rate,tags",
-        "-show_entries", "format_tags",
-        "-show_entries", "stream=index,sample_rate,channels,bits_per_raw_sample,bits_per_sample,sample_fmt,bit_rate,duration,disposition,width,height,codec_name,codec_type,tags:disposition=attached_pic",
-        "-show_entries", "stream_tags",
+        "-show_entries",
+        "format=format_name,duration,bit_rate:format_tags:"
+        "stream=index,sample_rate,channels,bits_per_raw_sample,bits_per_sample,sample_fmt,bit_rate,duration,width,height,codec_name,codec_type:"
+        "stream_disposition=default,attached_pic:stream_tags",
         "-of", "json", "-i", to_ffmpeg_file_input(filepath)};
 
     // Limit output size to 2MB
@@ -672,74 +1320,111 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
         }
     }
 
+    // Select a single primary audio stream (prefer first audio stream with disposition.default == 1,
+    // falling back to the first audio stream) so multi-stream files never mix properties or tags across streams.
+    const nlohmann::json *primary_audio_stream = nullptr;
     if (json_data.contains("streams") && json_data["streams"].is_array()) {
         for (const auto &stream : json_data["streams"]) {
             auto codec_type = get_json_string(stream, "codec_type");
-            if (!codec_type)
+            if (!codec_type || *codec_type != "audio") {
+                continue;
+            }
+            if (primary_audio_stream == nullptr) {
+                primary_audio_stream = &stream;
+            }
+            if (stream.contains("disposition") && stream["disposition"].is_object()) {
+                if (auto is_def = get_json_int(stream["disposition"], "default"); is_def && *is_def == 1) {
+                    primary_audio_stream = &stream;
+                    break;
+                }
+            }
+        }
+
+        if (primary_audio_stream != nullptr) {
+            const auto &stream = *primary_audio_stream;
+            if (auto idx = get_json_int(stream, "index"); idx && *idx >= 0) {
+                metadata.audio_stream_index = *idx;
+            }
+            if (auto sr = get_json_int(stream, "sample_rate"); sr && *sr > 0)
+                metadata.sample_rate = *sr;
+            if (auto ch = get_json_int(stream, "channels"); ch && *ch > 0)
+                metadata.channels = *ch;
+            if (auto bprs = get_json_int(stream, "bits_per_raw_sample"); bprs && *bprs > 0) {
+                metadata.bit_depth = *bprs;
+            } else if (auto bps = get_json_int(stream, "bits_per_sample"); bps && *bps > 0) {
+                metadata.bit_depth = *bps;
+            } else if (auto sfmt = get_json_string(stream, "sample_fmt"); sfmt && !sfmt->empty()) {
+                metadata.bit_depth = bit_depth_from_sample_fmt(to_ascii_lower(trim_ascii(*sfmt)));
+            }
+            if (auto br = get_json_int64(stream, "bit_rate"); br && *br > 0) {
+                audio_stream_bit_rate = *br;
+            }
+            if (auto dur = get_json_double(stream, "duration"); dur && *dur > 0.0) {
+                audio_duration = *dur;
+                has_audio_duration = true;
+            }
+            if (auto codec = get_json_string(stream, "codec_name"); codec && !codec->empty()) {
+                metadata.audio_codec = *codec;
+            }
+        }
+
+        const nlohmann::json *primary_video_stream = nullptr;
+        bool found_default_video_stream = false;
+        for (const auto &stream : json_data["streams"]) {
+            auto codec_type = get_json_string(stream, "codec_type");
+            if (!codec_type || *codec_type != "video")
                 continue;
 
-            if (*codec_type == "audio") {
-                if (auto sr = get_json_int(stream, "sample_rate"); sr)
-                    metadata.sample_rate = *sr;
-                if (auto ch = get_json_int(stream, "channels"); ch)
-                    metadata.channels = *ch;
-                if (metadata.bit_depth <= 0) {
-                    if (auto bprs = get_json_int(stream, "bits_per_raw_sample"); bprs && *bprs > 0) {
-                        metadata.bit_depth = *bprs;
-                    } else if (auto bps = get_json_int(stream, "bits_per_sample"); bps && *bps > 0) {
-                        metadata.bit_depth = *bps;
-                    } else if (auto sfmt = get_json_string(stream, "sample_fmt"); sfmt && !sfmt->empty()) {
-                        metadata.bit_depth = bit_depth_from_sample_fmt(to_ascii_lower(trim_ascii(*sfmt)));
-                    }
-                }
-                if (!audio_stream_bit_rate.has_value()) {
-                    if (auto br = get_json_int64(stream, "bit_rate"); br && *br > 0) {
-                        audio_stream_bit_rate = *br;
-                    }
-                }
-                if (auto dur = get_json_double(stream, "duration"); dur) {
-                    audio_duration = *dur;
-                    has_audio_duration = true;
-                }
-                if (!metadata.audio_codec.has_value()) {
-                    if (auto codec = get_json_string(stream, "codec_name"); codec && !codec->empty()) {
-                        metadata.audio_codec = *codec;
-                    }
-                }
-            } else if (*codec_type == "video") {
-                bool is_attached_pic = false;
-                if (stream.contains("disposition") && stream["disposition"].is_object()) {
-                    auto disp = stream["disposition"];
-                    if (auto attached = get_json_int(disp, "attached_pic");
-                        attached && *attached == 1) {
-                        is_attached_pic = true;
-                        const bool first_attached_pic = !metadata.has_cover_art;
-                        metadata.has_cover_art = true;
-                        if (first_attached_pic) {
-                            if (auto idx = get_json_int(stream, "index"); idx && *idx >= 0) {
-                                metadata.cover_stream_index = *idx;
-                            }
-                            if (auto w = get_json_int(stream, "width"); w && *w > 0) {
-                                metadata.cover_width = *w;
-                            }
-                            if (auto h = get_json_int(stream, "height"); h && *h > 0) {
-                                metadata.cover_height = *h;
-                            }
-                            if (auto codec = get_json_string(stream, "codec_name"); codec && !codec->empty()) {
-                                metadata.cover_codec = *codec;
-                            }
+            bool is_attached_pic = false;
+            bool is_default_video = false;
+            if (stream.contains("disposition") && stream["disposition"].is_object()) {
+                const auto &disp = stream["disposition"];
+                if (auto attached = get_json_int(disp, "attached_pic");
+                    attached && *attached == 1) {
+                    is_attached_pic = true;
+                    const bool first_attached_pic = !metadata.has_cover_art;
+                    metadata.has_cover_art = true;
+                    if (first_attached_pic) {
+                        if (auto idx = get_json_int(stream, "index"); idx && *idx >= 0) {
+                            metadata.cover_stream_index = *idx;
+                        }
+                        if (auto w = get_json_int(stream, "width"); w && *w > 0) {
+                            metadata.cover_width = *w;
+                        }
+                        if (auto h = get_json_int(stream, "height"); h && *h > 0) {
+                            metadata.cover_height = *h;
+                        }
+                        if (auto codec = get_json_string(stream, "codec_name"); codec && !codec->empty()) {
+                            metadata.cover_codec = *codec;
                         }
                     }
+                } else if (auto is_def = get_json_int(disp, "default"); is_def && *is_def == 1) {
+                    is_default_video = true;
                 }
-                if (!is_attached_pic) {
-                    if (auto w = get_json_int(stream, "width"); w)
-                        metadata.video_width = *w;
-                    if (auto h = get_json_int(stream, "height"); h)
-                        metadata.video_height = *h;
-                    if (auto codec = get_json_string(stream, "codec_name");
-                        codec)
-                        metadata.video_codec = *codec;
+            }
+            if (!is_attached_pic) {
+                if (primary_video_stream == nullptr) {
+                    primary_video_stream = &stream;
                 }
+                if (is_default_video && !found_default_video_stream) {
+                    primary_video_stream = &stream;
+                    found_default_video_stream = true;
+                }
+            }
+        }
+        if (primary_video_stream != nullptr) {
+            const auto &stream = *primary_video_stream;
+            if (auto idx = get_json_int(stream, "index"); idx && *idx >= 0) {
+                metadata.video_stream_index = *idx;
+            }
+            if (auto w = get_json_int(stream, "width"); w && *w > 0) {
+                metadata.video_width = *w;
+            }
+            if (auto h = get_json_int(stream, "height"); h && *h > 0) {
+                metadata.video_height = *h;
+            }
+            if (auto codec = get_json_string(stream, "codec_name"); codec && !codec->empty()) {
+                metadata.video_codec = *codec;
             }
         }
     }
@@ -748,7 +1433,7 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
         metadata.duration = audio_duration;
     } else if (json_data.contains("format") && json_data["format"].is_object()) {
         if (auto fmt_dur = get_json_double(json_data["format"], "duration");
-            fmt_dur) {
+            fmt_dur && *fmt_dur > 0.0) {
             metadata.duration = *fmt_dur;
         }
     }
@@ -761,19 +1446,87 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
         }
     }
 
-    metadata.title = get_tag(json_data, "title");
-    metadata.artist = get_tag(json_data, "artist");
-    metadata.album_artist = get_tag(json_data, "album_artist");
-    if (!metadata.album_artist.has_value() || trim_ascii(*metadata.album_artist).empty()) {
-        metadata.album_artist = get_tag(json_data, "albumartist");
+    metadata.title = get_tag(json_data, primary_audio_stream, "title");
+    if (auto raw_art = get_tag(json_data, primary_audio_stream, "artist"); raw_art.has_value()) {
+        std::string sanitized = sanitize_raw_artist_value(*raw_art);
+        if (!sanitized.empty()) {
+            metadata.artist = std::move(sanitized);
+        }
     }
-    if (!metadata.album_artist.has_value() || trim_ascii(*metadata.album_artist).empty()) {
-        metadata.album_artist = get_tag(json_data, "album artist");
+    metadata.album_artist = get_tag(json_data, primary_audio_stream, "album_artist");
+    if (!metadata.album_artist.has_value() || trim_unicode_whitespace(*metadata.album_artist).empty()) {
+        metadata.album_artist = get_tag(json_data, primary_audio_stream, "albumartist");
     }
-    metadata.album = get_tag(json_data, "album");
-    metadata.date = get_tag(json_data, "date");
-    metadata.track = get_tag(json_data, "track");
-    metadata.embedded_lyrics = extract_embedded_lyrics(json_data);
+    if (!metadata.album_artist.has_value() || trim_unicode_whitespace(*metadata.album_artist).empty()) {
+        metadata.album_artist = get_tag(json_data, primary_audio_stream, "album artist");
+    }
+    metadata.album = get_tag(json_data, primary_audio_stream, "album");
+    metadata.date = get_tag(json_data, primary_audio_stream, "date");
+    metadata.track = get_tag(json_data, primary_audio_stream, "track");
+    if (!metadata.track.has_value() || trim_unicode_whitespace(*metadata.track).empty()) {
+        metadata.track = get_tag(json_data, primary_audio_stream, "tracknumber");
+    }
+    metadata.embedded_lyrics = extract_embedded_lyrics(json_data, primary_audio_stream);
+    metadata.composer = get_tag(json_data, primary_audio_stream, "composer");
+
+    // Complement JSON probe with `-of flat` tag extraction only when an audio stream exists
+    // so image/video-only probes avoid spawning an unnecessary second ffprobe subprocess.
+    // Narrow `-show_entries` to the specific tag keys we parse so huge picture/lyrics tags
+    // never exhaust the 2 MiB output cap.
+    if (primary_audio_stream != nullptr) {
+        std::string flat_str;
+        auto flat_cb = [&flat_str](const uint8_t *data, size_t size) {
+            flat_str.append(reinterpret_cast<const char *>(data), size);
+        };
+        std::vector<std::string> flat_args = {
+            "ffprobe", "-v", "error",
+            "-protocol_whitelist", "file",
+            "-show_entries",
+            "format_tags=artist,artists,album_artist,albumartist,album artist,composer,title,album,track,tracknumber:"
+            "stream=codec_type:"
+            "stream_disposition=default:"
+            "stream_tags=artist,artists,album_artist,albumartist,album artist,composer,title,album,track,tracknumber",
+            "-of", "flat", "-i", to_ffmpeg_file_input(filepath)};
+        auto flat_res = ProcessRunner::run(flat_args, flat_cb, 2 * 1024 * 1024);
+        if (!flat_res) {
+            std::cerr << "[WARN] ffprobe flat tag extraction failed for '" << filepath
+                      << "': " << flat_res.error() << "\n";
+        } else if (flat_res.value() != 0) {
+            std::cerr << "[WARN] ffprobe flat tag extraction exited with code " << flat_res.value()
+                      << " for '" << filepath << "'\n";
+        } else if (!flat_str.empty()) {
+            auto flat_tags = parse_ffprobe_flat_tags(flat_str);
+            if (!flat_tags.raw_artists.empty()) {
+                metadata.raw_artists = std::move(flat_tags.raw_artists);
+            }
+            // Prefer first-tag values from `-of flat` over JSON's collapsed last-wins values
+            // so `metadata.artist` / `raw_artist` stays consistent with `raw_artists[0]`.
+            if (flat_tags.raw_artist.has_value() && !trim_unicode_whitespace(*flat_tags.raw_artist).empty()) {
+                metadata.artist = std::move(flat_tags.raw_artist);
+            }
+            if (flat_tags.album_artist.has_value() && !trim_unicode_whitespace(*flat_tags.album_artist).empty()) {
+                metadata.album_artist = std::move(flat_tags.album_artist);
+            }
+            if (flat_tags.composer.has_value() && !trim_unicode_whitespace(*flat_tags.composer).empty()) {
+                metadata.composer = std::move(flat_tags.composer);
+            }
+            if (flat_tags.title.has_value() && !trim_unicode_whitespace(*flat_tags.title).empty()) {
+                metadata.title = std::move(flat_tags.title);
+            }
+            if (flat_tags.album.has_value() && !trim_unicode_whitespace(*flat_tags.album).empty()) {
+                metadata.album = std::move(flat_tags.album);
+            }
+            if (flat_tags.track.has_value() && !trim_unicode_whitespace(*flat_tags.track).empty()) {
+                metadata.track = std::move(flat_tags.track);
+            }
+        }
+    }
+
+    if (metadata.raw_artists.empty() && metadata.artist.has_value() &&
+        !trim_unicode_whitespace(*metadata.artist).empty()) {
+        std::unordered_set<std::string> seen;
+        append_split_artist_values(*metadata.artist, metadata.raw_artists, seen);
+    }
 
     return metadata;
 }
@@ -781,10 +1534,13 @@ tl::expected<MediaMetadata, std::string> AudioHelper::extract_metadata(const std
 tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_art(
     const std::string &filepath,
     const MediaMetadata &meta) {
-    if (meta.cover_width.has_value() && meta.cover_height.has_value() &&
-        !ImageService::is_valid_dimensions(*meta.cover_width, *meta.cover_height)) {
-        return tl::unexpected("Embedded cover art has invalid or oversized dimensions");
+    if (contains_nul(filepath)) {
+        return tl::unexpected("Invalid file path: contains embedded NUL byte");
     }
+    if (auto precheck = validate_cover_art_precheck(meta); !precheck) {
+        return tl::unexpected(precheck.error());
+    }
+
     auto args_res = build_cover_art_ffmpeg_args(filepath, meta);
     if (!args_res) {
         return tl::unexpected(args_res.error());
@@ -805,10 +1561,24 @@ tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_art(
         return tl::unexpected("ffmpeg exited with code: " + std::to_string(result.value()));
     }
 
+    if (buffer.empty()) {
+        return tl::unexpected("Extracted cover art was empty");
+    }
+
+    // Always verify actual bitstream dimensions after extraction (never trust container headers alone).
+    if (!validate_image_buffer_dimensions(buffer)) {
+        return tl::unexpected(meta.has_cover_art
+                                  ? "Embedded cover art has invalid or oversized dimensions"
+                                  : "Video stream has invalid or oversized dimensions");
+    }
+
     return buffer;
 }
 
 tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_art(const std::string &filepath) {
+    if (contains_nul(filepath)) {
+        return tl::unexpected("Invalid file path: contains embedded NUL byte");
+    }
     auto meta_res = extract_metadata(filepath);
     if (!meta_res) {
         return tl::unexpected("Metadata extraction failed: " + meta_res.error());
@@ -820,6 +1590,9 @@ tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_thumb
     const std::string &filepath,
     const MediaMetadata &meta,
     int max_dimension) {
+    if (contains_nul(filepath)) {
+        return tl::unexpected("Invalid file path: contains embedded NUL byte");
+    }
     if (!meta.has_cover_art) {
         return tl::unexpected("No embedded cover art found");
     }
@@ -873,6 +1646,9 @@ tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_thumb
 tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_thumbnail(
     const std::string &filepath,
     int max_dimension) {
+    if (contains_nul(filepath)) {
+        return tl::unexpected("Invalid file path: contains embedded NUL byte");
+    }
     auto meta_res = extract_metadata(filepath);
     if (!meta_res) {
         return tl::unexpected("Metadata extraction failed: " + meta_res.error());
@@ -881,39 +1657,84 @@ tl::expected<std::vector<uint8_t>, std::string> AudioHelper::extract_cover_thumb
 }
 
 tl::expected<void, std::string> AudioHelper::extract_cover_art_to_file(const std::string &filepath, const std::string &output_image_path) {
+    if (contains_nul(filepath) || contains_nul(output_image_path)) {
+        return tl::unexpected("Invalid file path: contains embedded NUL byte");
+    }
     auto meta_res = extract_metadata(filepath);
     if (!meta_res) {
         return tl::unexpected("Metadata extraction failed: " + meta_res.error());
     }
 
-    auto args_res = build_cover_art_ffmpeg_args(filepath, meta_res.value());
+    const auto &meta = meta_res.value();
+    if (auto precheck = validate_cover_art_precheck(meta); !precheck) {
+        return tl::unexpected(precheck.error());
+    }
+
+    auto args_res = build_cover_art_ffmpeg_args(filepath, meta);
     if (!args_res) {
         return tl::unexpected(args_res.error());
     }
 
-    std::ofstream out(output_image_path, std::ios::binary);
+    std::ofstream out(output_image_path, std::ios::binary | std::ios::trunc);
     if (!out) {
         return tl::unexpected("Failed to open output image file for writing");
     }
 
-    auto callback = [&out](const uint8_t *data, size_t size) {
-        out.write(reinterpret_cast<const char *>(data), size);
+    struct OutputFileGuard {
+        const std::string &path;
+        bool active = true;
+        ~OutputFileGuard() noexcept {
+            if (!active) return;
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } out_guard{output_image_path};
+
+    bool write_failed = false;
+    size_t total_bytes = 0;
+    auto callback = [&out, &write_failed, &total_bytes](const uint8_t *data, size_t size) {
+        if (write_failed || size == 0) {
+            return;
+        }
+        out.write(reinterpret_cast<const char *>(data), static_cast<std::streamsize>(size));
+        if (!out.good()) {
+            write_failed = true;
+            return;
+        }
+        total_bytes += size;
     };
 
     // Limit to 10MB to prevent disk exhaustion DoS
     auto result = ProcessRunner::run(args_res.value(), callback, 10 * 1024 * 1024);
+    out.flush();
+    const bool flush_failed = !out.good();
     out.close();
+    const bool close_failed = out.fail() || out.bad();
 
     if (!result) {
-        std::filesystem::remove(output_image_path);
         return tl::unexpected("Process execution failed or output limit exceeded: " + result.error());
     }
 
     if (result.value() != 0) {
-        std::filesystem::remove(output_image_path);
         return tl::unexpected("ffmpeg exited with code: " + std::to_string(result.value()));
     }
 
+    if (write_failed || flush_failed || close_failed) {
+        return tl::unexpected("Failed to write extracted cover art to output file");
+    }
+
+    if (total_bytes == 0) {
+        return tl::unexpected("Extracted cover art was empty");
+    }
+
+    // Always verify actual bitstream dimensions after extraction (never trust container headers alone).
+    if (!validate_image_file_dimensions(output_image_path)) {
+        return tl::unexpected(meta.has_cover_art
+                                  ? "Embedded cover art has invalid or oversized dimensions"
+                                  : "Video stream has invalid or oversized dimensions");
+    }
+
+    out_guard.active = false;
     return {};
 }
 

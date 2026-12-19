@@ -1024,13 +1024,6 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
     staged.source_type = source_type;
     staged.note = note;
 
-    // Calculate PCM hash via ffmpeg (outside SQLite write lock)
-    auto pcm_hash_res = utils::AudioHelper::calculate_pcm_hash(temp_path.string());
-    if (!pcm_hash_res.has_value()) {
-        return tl::unexpected("Failed to calculate PCM hash: " + pcm_hash_res.error());
-    }
-    std::string pcm_hash = pcm_hash_res.value();
-
     // Extract audio metadata (reuse pre-extracted metadata when provided by import_track)
     utils::MediaMetadata extracted_meta;
     if (pre_extracted_meta != nullptr) {
@@ -1048,6 +1041,16 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
         extracted_meta.channels <= 0 || extracted_meta.sample_rate <= 0) {
         return tl::unexpected("Invalid audio metadata: duration, channels, and sample rate must be finite and greater than zero.");
     }
+
+    // Calculate PCM hash via ffmpeg (outside SQLite write lock), reusing probed stream index when available.
+    auto pcm_hash_res =
+        (extracted_meta.audio_stream_index.has_value() && *extracted_meta.audio_stream_index >= 0)
+            ? utils::AudioHelper::calculate_pcm_hash(temp_path.string(), *extracted_meta.audio_stream_index)
+            : utils::AudioHelper::calculate_pcm_hash(temp_path.string());
+    if (!pcm_hash_res.has_value()) {
+        return tl::unexpected("Failed to calculate PCM hash: " + pcm_hash_res.error());
+    }
+    std::string pcm_hash = pcm_hash_res.value();
 
     // Determine MIME type using real ffprobe codec_name (falling back to extension)
     const std::string mime_type = resolve_audio_mime_type(raw_ext, extracted_meta);
