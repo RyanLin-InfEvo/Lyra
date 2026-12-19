@@ -77,6 +77,7 @@ set(CPP
     src/utils/uuid_generator.cpp
     src/utils/json_validator.cpp
     src/utils/utf8_helper.cpp
+    src/utils/unicode_normalizer.cpp
     src/utils/sha256.cpp
     src/utils/sqlite_helper.cpp
     src/utils/sqlite_mappers.cpp
@@ -185,6 +186,10 @@ if(BUILD_TESTING)
     add_executable(sha256_test tests/sha256_test.cpp)
     target_link_libraries(sha256_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt)
     target_include_directories(sha256_test PRIVATE include src)
+
+    add_executable(unicode_normalizer_test tests/unicode_normalizer_test.cpp)
+    target_link_libraries(unicode_normalizer_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt)
+    target_include_directories(unicode_normalizer_test PRIVATE include src)
 
     add_executable(sqlite_helper_test tests/sqlite_helper_test.cpp)
     target_link_libraries(sqlite_helper_test PRIVATE lyra_core nlohmann_json::nlohmann_json fmt::fmt)
