@@ -90,10 +90,11 @@ class DatabaseMaintenanceService {
     static constexpr int MAX_INTEGRITY_ERRORS = 100;
 
     // Compile-time static whitelist of all Lyra schema tables (SQL injection defense).
-    static constexpr std::array<AllowedTableSpec, 20> kAllowedTables = {{
+    static constexpr std::array<AllowedTableSpec, 21> kAllowedTables = {{
         {"Entity", "Polymorphic Entity Registry", false},
         {"Track", "Playback Track Records", false},
         {"Artist", "Creator & Performer Entities", false},
+        {"Artist_Alias", "Artist Name Aliases & Legal Names", false},
         {"Album", "Release Collections", false},
         {"Work", "Musical Compositions", false},
         {"Playlist", "User Collections", false},

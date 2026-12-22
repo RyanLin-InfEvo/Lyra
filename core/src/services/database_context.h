@@ -106,7 +106,7 @@ class IDatabaseContext {
 
 class SqliteDatabaseContext : public IDatabaseContext {
   public:
-    static constexpr int kCurrentSchemaVersion = 2;
+    static constexpr int kCurrentSchemaVersion = 3;
 
     explicit SqliteDatabaseContext(const std::string &db_path);
 
@@ -133,50 +133,14 @@ class SqliteDatabaseContext : public IDatabaseContext {
     // Internal implementation of the transaction guard
     class SqliteTransaction : public ITransaction {
       public:
-        SqliteTransaction(SQLite::Database &db, int &depth)
-            : m_db(db), m_depth(depth) {
-            if (m_depth == 0) {
-                m_db.exec("BEGIN IMMEDIATE;");
-            } else {
-                m_savepoint_name = "sp_" + std::to_string(m_depth);
-                m_db.exec("SAVEPOINT " + m_savepoint_name + ";");
-            }
-            m_depth++;
-        }
-
-        ~SqliteTransaction() {
-            if (!m_active) return;
-            if (!m_committed) {
-                try {
-                    if (m_savepoint_name.empty()) {
-                        m_db.exec("ROLLBACK;");
-                    } else {
-                        m_db.exec("ROLLBACK TO SAVEPOINT " + m_savepoint_name + ";");
-                        m_db.exec("RELEASE SAVEPOINT " + m_savepoint_name + ";");
-                    }
-                } catch (...) {
-                    // Critical: Destructors must not throw.
-                }
-            }
-            m_active = false;
-            m_depth--;
-        }
-
-        void commit() override {
-            if (!m_active || m_committed) return;
-            if (m_savepoint_name.empty()) {
-                m_db.exec("COMMIT;");
-            } else {
-                m_db.exec("RELEASE SAVEPOINT " + m_savepoint_name + ";");
-            }
-            m_committed = true;
-            m_active = false;
-            m_depth--;
-        }
+        SqliteTransaction(SQLite::Database &db, int &depth);
+        ~SqliteTransaction() override;
+        void commit() override;
 
       private:
         SQLite::Database &m_db;
         int &m_depth;
+        bool m_owns_outer_tx = false;
         std::string m_savepoint_name;
         bool m_committed = false;
         bool m_active = true;

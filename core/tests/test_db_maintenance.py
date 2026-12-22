@@ -48,18 +48,20 @@ class TestDbMaintenanceApi(BaseLyraTestCase):
         self.assertGreater(data["database_size_bytes"], 0)
         self.assertGreater(data["page_size_bytes"], 0)
         self.assertGreater(data["page_count"], 0)
-        self.assertEqual(data["schema_version"], 2)
+        self.assertEqual(data["schema_version"], 3)
         self.assertEqual(data["journal_mode"], "WAL")
         self.assertTrue(len(data["sqlite_version"]) > 0)
 
         table_stats = data["table_stats"]
-        self.assertEqual(len(table_stats), 20)
+        self.assertEqual(len(table_stats), 21)
         names = {t["table_name"]: t for t in table_stats}
         self.assertIn("Entity", names)
         self.assertIn("Track", names)
         self.assertIn("System_Config", names)
         self.assertIn("Audio_Asset", names)
+        self.assertIn("Artist_Alias", names)
         self.assertFalse(names["Track"]["is_junction"])
+        self.assertFalse(names["Artist_Alias"]["is_junction"])
         self.assertTrue(names["Audio_Asset"]["is_junction"])
         self.assertTrue(names["Entity_Text"]["is_junction"])
 

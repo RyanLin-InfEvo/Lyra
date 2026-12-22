@@ -224,10 +224,10 @@ class TestSchemaMigrationV0ToV1(unittest.TestCase):
         rc = self.lib.lyra_init(self.test_dir.encode("utf-8"))
         self.assertEqual(rc, 0, "lyra_init failed to migrate v0 database")
 
-        # 1. Verify schema_version == 1 and integrity_check == OK via RPC
+        # 1. Verify schema_version == 3 and integrity_check == OK via RPC
         stats = self.dispatch("db.stats", {})
         self.assertEqual(stats["code"], 200)
-        self.assertEqual(stats["data"]["schema_version"], 2)
+        self.assertEqual(stats["data"]["schema_version"], 3)
 
         ic = self.dispatch("db.integrity_check", {})
         self.assertEqual(ic["code"], 200)
@@ -255,15 +255,26 @@ class TestSchemaMigrationV0ToV1(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         conn.execute("PRAGMA foreign_keys = ON;")
 
-        self.assertEqual(conn.execute("PRAGMA user_version;").fetchone()[0], 2)
+        self.assertEqual(conn.execute("PRAGMA user_version;").fetchone()[0], 3)
         ta_cols = {row[1] for row in conn.execute("PRAGMA table_info(Track_Album);").fetchall()}
         self.assertIn("disc_number", ta_cols)
+        aa_cols = {row[1] for row in conn.execute("PRAGMA table_info(Artist_Alias);").fetchall()}
+        self.assertEqual(
+            aa_cols,
+            {"id", "artist_id", "alias_name", "alias_normalized", "source", "created_at"},
+        )
         self.assertEqual(conn.execute("PRAGMA foreign_key_check;").fetchall(), [])
 
-        # Duplicate index idx_Work_iswc removed
+        # Duplicate / legacy indexes removed
         self.assertEqual(
             conn.execute(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_Work_iswc'"
+            ).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_ArtistAlias_artist_id'"
             ).fetchone()[0],
             0,
         )
@@ -274,11 +285,12 @@ class TestSchemaMigrationV0ToV1(unittest.TestCase):
         ]
         self.assertEqual(len(track_auto_indexes), 1)
 
-        # 3 new composite indexes present
+        # New composite & Artist_Alias indexes present
         for idx_name, tbl_name in [
             ("idx_PlaylistTrack_track_id", "Playlist_Track"),
             ("idx_TrackAlbum_track_pos", "Track_Album"),
             ("idx_TrackArtist_track_role_pos", "Track_Artist"),
+            ("idx_ArtistAlias_normalized", "Artist_Alias"),
         ]:
             cnt = conn.execute(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=? AND tbl_name=?",
@@ -316,12 +328,12 @@ class TestSchemaMigrationV0ToV1(unittest.TestCase):
         self.assertNotEqual(bad_track["code"], 201)
         self.assertEqual(bad_track["code"], 500)
 
-        # 5. Re-opening already-migrated v1 DB is idempotent
+        # 5. Re-opening already-migrated v3 DB is idempotent
         self.assertEqual(self.lib.lyra_deinit(), 0)
         self.assertEqual(self.lib.lyra_init(self.test_dir.encode("utf-8")), 0)
         stats_reopen = self.dispatch("db.stats", {})
         self.assertEqual(stats_reopen["code"], 200)
-        self.assertEqual(stats_reopen["data"]["schema_version"], 2)
+        self.assertEqual(stats_reopen["data"]["schema_version"], 3)
 
     def test_future_schema_version_is_rejected(self):
         conn = sqlite3.connect(self.db_path)

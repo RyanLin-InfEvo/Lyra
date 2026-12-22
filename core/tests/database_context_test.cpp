@@ -9,10 +9,12 @@
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <sqlite3.h>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <tl/expected.hpp>
+#include <vector>
 
 using namespace lyra;
 
@@ -24,6 +26,22 @@ struct TableCleaner {
         try {
             db.exec("DROP TABLE IF EXISTS " + name + ";");
         } catch (...) {
+        }
+    }
+};
+void remove_db_files(const std::string &path) {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    std::filesystem::remove(path + "-wal", ec);
+    std::filesystem::remove(path + "-shm", ec);
+}
+
+struct DbFilesGuard {
+    std::vector<std::string> paths;
+    ~DbFilesGuard() {
+        SqliteDatabaseContext::invalidate_all_connections();
+        for (const auto &p : paths) {
+            remove_db_files(p);
         }
     }
 };
@@ -930,13 +948,6 @@ bool test_invalidate_deferred_during_active_transaction(const std::string &db_pa
 }
 
 bool test_v1_to_v2_migration_edge_cases(const std::string &base_path) {
-    auto remove_db_files = [](const std::string &path) {
-        std::error_code ec;
-        std::filesystem::remove(path, ec);
-        std::filesystem::remove(path + "-wal", ec);
-        std::filesystem::remove(path + "-shm", ec);
-    };
-
     // Case 1: v1 DB whose Track_Album already has disc_number column containing invalid values (0 and -1).
     for (int bad_disc : {0, -1}) {
         const std::string bad_path = base_path + "_v1_bad_disc_" + std::to_string(bad_disc) + ".db";
@@ -951,7 +962,8 @@ bool test_v1_to_v2_migration_edge_cases(const std::string &base_path) {
                      "disc_number INTEGER, "
                      "PRIMARY KEY (track_id, album_id));");
             raw.exec("INSERT INTO Track_Album (track_id, album_id, position, disc_number) "
-                     "VALUES ('t1', 'a1', 1, " + std::to_string(bad_disc) + ");");
+                     "VALUES ('t1', 'a1', 1, " +
+                     std::to_string(bad_disc) + ");");
             raw.exec("PRAGMA user_version = 1;");
         }
         bool threw = false;
@@ -979,7 +991,7 @@ bool test_v1_to_v2_migration_edge_cases(const std::string &base_path) {
         }
     }
 
-    // Case 2: v0 DB containing only legacy Track_Album (no Track or Audio tables) enters migration path to v2.
+    // Case 2: v0 DB containing only legacy Track_Album (no Track or Audio tables) enters migration path to kCurrentSchemaVersion (v3).
     const std::string ta_only_path = base_path + "_v0_track_album_only.db";
     remove_db_files(ta_only_path);
     SqliteDatabaseContext::invalidate_all_connections();
@@ -1023,7 +1035,7 @@ bool test_v1_to_v2_migration_edge_cases(const std::string &base_path) {
         }
         SqliteDatabaseContext::invalidate_all_connections();
         remove_db_files(ta_only_path);
-        if (version != 2 || !has_disc_col || !has_disc_idx) {
+        if (version != SqliteDatabaseContext::kCurrentSchemaVersion || !has_disc_col || !has_disc_idx) {
             std::cerr << "test_v1_to_v2_migration_edge_cases FAILED for Track_Album-only v0 DB "
                       << "(version=" << version << ", has_disc_col=" << has_disc_col
                       << ", has_disc_idx=" << has_disc_idx << ")\n";
@@ -1083,7 +1095,7 @@ bool test_v1_to_v2_migration_edge_cases(const std::string &base_path) {
         }
     }
 
-    // Case 4: v1 DB with valid pre-existing integer/NULL disc_number values migrates cleanly to user_version 2.
+    // Case 4: v1 DB with valid pre-existing integer/NULL disc_number values migrates cleanly to kCurrentSchemaVersion (v3).
     const std::string valid_path = base_path + "_v1_valid_disc.db";
     remove_db_files(valid_path);
     SqliteDatabaseContext::invalidate_all_connections();
@@ -1112,7 +1124,7 @@ bool test_v1_to_v2_migration_edge_cases(const std::string &base_path) {
         }
         SqliteDatabaseContext::invalidate_all_connections();
         remove_db_files(valid_path);
-        if (version_after != 2) {
+        if (version_after != SqliteDatabaseContext::kCurrentSchemaVersion) {
             std::cerr << "test_v1_to_v2_migration_edge_cases FAILED for valid disc column "
                       << "(version_after=" << version_after << ")\n";
             return false;
@@ -1124,6 +1136,380 @@ bool test_v1_to_v2_migration_edge_cases(const std::string &base_path) {
         return false;
     }
     return true;
+}
+
+bool test_v2_to_v3_migration_and_artist_alias_constraints(const std::string &base_path) {
+    const std::string v2_path = base_path + "_v2_to_v3.db";
+    const std::string fresh_path = base_path + "_v3_constraints.db";
+    DbFilesGuard cleanup{{v2_path, fresh_path}};
+    remove_db_files(v2_path);
+    remove_db_files(fresh_path);
+    SqliteDatabaseContext::invalidate_all_connections();
+
+    // Seed a v2 database with an Artist and a pre-existing legacy index idx_ArtistAlias_artist_id
+    {
+        SQLite::Database raw(v2_path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+        raw.exec("CREATE TABLE Entity (id TEXT PRIMARY KEY, entity_type TEXT NOT NULL);");
+        raw.exec("CREATE TABLE Artist (id TEXT PRIMARY KEY, name TEXT NOT NULL);");
+        raw.exec("INSERT INTO Entity (id, entity_type) VALUES ('art-1', 'artist'), ('art-2', 'artist');");
+        raw.exec("INSERT INTO Artist (id, name) VALUES ('art-1', 'Ludwig van Beethoven'), ('art-2', 'Wolfgang Amadeus Mozart');");
+        // Simulate a legacy Artist_Alias index that migrate_v2_to_v3 must drop
+        raw.exec(R"(
+            CREATE TABLE Artist_Alias (
+              id TEXT NOT NULL PRIMARY KEY,
+              artist_id TEXT NOT NULL,
+              alias_name TEXT NOT NULL CHECK( length(trim(alias_name, char(9, 10, 11, 12, 13, 32))) > 0 ),
+              alias_normalized TEXT NOT NULL CHECK( length(trim(alias_normalized, char(9, 10, 11, 12, 13, 32))) > 0 ),
+              source TEXT NOT NULL DEFAULT 'manual' CHECK( source IN ('manual', 'merge', 'llm_confirmed', 'import') ),
+              created_at TEXT DEFAULT (datetime('now')),
+              UNIQUE (artist_id, alias_normalized),
+              CONSTRAINT fk_ArtistAlias_Artist
+                FOREIGN KEY (artist_id)
+                REFERENCES Artist (id)
+                ON DELETE CASCADE
+                ON UPDATE CASCADE
+            );
+        )");
+        raw.exec("CREATE INDEX idx_ArtistAlias_artist_id ON Artist_Alias (artist_id);");
+        raw.exec("PRAGMA user_version = 2;");
+    }
+
+    try {
+        SqliteDatabaseContext ctx(v2_path);
+        auto &db = ctx.get_db();
+
+        // 1. Verify user_version == 3, legacy index dropped, new normalized index created
+        {
+            SQLite::Statement q(db, "PRAGMA user_version;");
+            if (!q.executeStep() || q.getColumn(0).getInt() != 3) {
+                std::cerr << "test_v2_to_v3 FAILED: expected user_version 3\n";
+                return false;
+            }
+            q.reset();
+        }
+        {
+            SQLite::Statement q(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_ArtistAlias_artist_id';");
+            if (!q.executeStep() || q.getColumn(0).getInt() != 0) {
+                std::cerr << "test_v2_to_v3 FAILED: legacy idx_ArtistAlias_artist_id was not dropped\n";
+                return false;
+            }
+            q.reset();
+        }
+        {
+            SQLite::Statement q(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_ArtistAlias_normalized' AND tbl_name='Artist_Alias';");
+            if (!q.executeStep() || q.getColumn(0).getInt() != 1) {
+                std::cerr << "test_v2_to_v3 FAILED: idx_ArtistAlias_normalized missing\n";
+                return false;
+            }
+            q.reset();
+        }
+
+        // 2. Verify fresh v3 DB table creation and CHECK / UNIQUE / CASCADE constraints
+        SqliteDatabaseContext::invalidate_all_connections();
+        {
+            SqliteDatabaseContext fresh_ctx(fresh_path);
+            auto &fdb = fresh_ctx.get_db();
+            fdb.exec("INSERT INTO Entity (id, entity_type) VALUES ('a1', 'artist'), ('a2', 'artist');");
+            fdb.exec("INSERT INTO Artist (id, name) VALUES ('a1', 'Artist One'), ('a2', 'Artist Two');");
+
+            auto expect_sql_fail = [&](const std::string &sql, int expected_ext_code, const char *label) -> bool {
+                try {
+                    fdb.exec(sql);
+                    std::cerr << "test_v2_to_v3 FAILED: expected SQL constraint failure for " << label << "\n";
+                    return false;
+                } catch (const SQLite::Exception &e) {
+                    if (e.getErrorCode() != SQLITE_CONSTRAINT || e.getExtendedErrorCode() != expected_ext_code) {
+                        std::cerr << "test_v2_to_v3 FAILED: unexpected SQLite error for " << label
+                                  << " (code=" << e.getErrorCode() << ", ext=" << e.getExtendedErrorCode()
+                                  << ", expected_ext=" << expected_ext_code << "): " << e.what() << "\n";
+                        return false;
+                    }
+                    return true;
+                }
+            };
+
+            // CHECK constraints: empty, ASCII space, and control whitespace (\t,\n,\v,\f,\r) must all be rejected
+            if (!expect_sql_fail("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES ('c1', 'a1', '', 'ok');", SQLITE_CONSTRAINT_CHECK, "empty alias_name")) return false;
+            if (!expect_sql_fail("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES ('c2', 'a1', '   ', 'ok');", SQLITE_CONSTRAINT_CHECK, "space alias_name")) return false;
+            if (!expect_sql_fail("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES ('c3', 'a1', char(9, 10, 11, 12, 13, 32), 'ok');", SQLITE_CONSTRAINT_CHECK, "ascii control whitespace alias_name")) return false;
+            if (!expect_sql_fail("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES ('c4', 'a1', 'ok', '');", SQLITE_CONSTRAINT_CHECK, "empty alias_normalized")) return false;
+            if (!expect_sql_fail("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES ('c5', 'a1', 'ok', char(9, 10, 11, 12, 13));", SQLITE_CONSTRAINT_CHECK, "ascii control whitespace alias_normalized")) return false;
+            if (!expect_sql_fail("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized, source) VALUES ('c6', 'a1', 'ok', 'ok', 'invalid_source');", SQLITE_CONSTRAINT_CHECK, "invalid source")) return false;
+
+            // Valid sources must all succeed
+            fdb.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized, source) VALUES "
+                     "('ok1', 'a1', 'Alias Manual', 'alias manual', 'manual'),"
+                     "('ok2', 'a1', 'Alias Merge', 'alias merge', 'merge'),"
+                     "('ok3', 'a1', 'Alias LLM', 'alias llm', 'llm_confirmed'),"
+                     "('ok4', 'a1', 'Alias Import', 'alias import', 'import');");
+
+            // UNIQUE (artist_id, alias_normalized) rejects duplicate for same artist, allows for different artist
+            if (!expect_sql_fail("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES ('dup1', 'a1', 'ALIAS MANUAL', 'alias manual');", SQLITE_CONSTRAINT_UNIQUE, "duplicate (artist_id, alias_normalized)")) return false;
+            fdb.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES ('other1', 'a2', 'Alias Manual', 'alias manual');");
+
+            // ON UPDATE CASCADE
+            fdb.exec("UPDATE Entity SET id = 'a1-renamed' WHERE id = 'a1';");
+            {
+                SQLite::Statement q(fdb, "SELECT COUNT(*) FROM Artist_Alias WHERE artist_id = 'a1-renamed';");
+                if (!q.executeStep() || q.getColumn(0).getInt() != 4) {
+                    std::cerr << "test_v2_to_v3 FAILED: ON UPDATE CASCADE did not update Artist_Alias.artist_id\n";
+                    return false;
+                }
+                q.reset();
+            }
+
+            // ON DELETE CASCADE
+            fdb.exec("DELETE FROM Entity WHERE id = 'a1-renamed';");
+            {
+                SQLite::Statement q(fdb, "SELECT COUNT(*) FROM Artist_Alias WHERE artist_id = 'a1-renamed';");
+                if (!q.executeStep() || q.getColumn(0).getInt() != 0) {
+                    std::cerr << "test_v2_to_v3 FAILED: ON DELETE CASCADE did not delete Artist_Alias rows\n";
+                    return false;
+                }
+                q.reset();
+            }
+            {
+                SQLite::Statement q(fdb, "SELECT COUNT(*) FROM Artist_Alias WHERE artist_id = 'a2';");
+                if (!q.executeStep() || q.getColumn(0).getInt() != 1) {
+                    std::cerr << "test_v2_to_v3 FAILED: unrelated artist alias was affected by CASCADE\n";
+                    return false;
+                }
+                q.reset();
+            }
+        }
+        return true;
+    } catch (const std::exception &e) {
+        std::cerr << "test_v2_to_v3_migration_and_artist_alias_constraints threw: " << e.what() << "\n";
+        return false;
+    }
+}
+
+bool test_backfill_artist_alias_normalized(const std::string &base_path) {
+    const std::string bf_path = base_path + "_backfill_alias.db";
+    DbFilesGuard cleanup{{bf_path}};
+    remove_db_files(bf_path);
+    SqliteDatabaseContext::invalidate_all_connections();
+
+    try {
+        // Step 1: Create clean v3 DB and seed all backfill scenarios via raw SQL
+        {
+            SqliteDatabaseContext init_ctx(bf_path);
+            auto &db = init_ctx.get_db();
+            db.exec("INSERT INTO Entity (id, entity_type) VALUES ('a1', 'artist'), ('a2', 'artist');");
+            db.exec("INSERT INTO Artist (id, name) VALUES ('a1', 'Mozart'), ('a2', 'Bach');");
+
+            // Branch 1: Unicode-whitespace-only alias (passes SQLite CHECK, normalizes to empty -> must be deleted)
+            db.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES "
+                    "('01-invalid', 'a1', '\xC2\xA0\xE3\x80\x80\xEF\xBB\xBF', 'placeholder-invalid');");
+
+            // Branch 2: Self-alias (Unicode whitespace + case-folding normalizes to 'mozart' == normalize('Mozart') -> must be deleted)
+            db.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES "
+                    "('02-self', 'a1', '  \xC2\xA0MOZART\xE3\x80\x80 ', 'stale-self');");
+
+            // Branch 3: Duplicate (artist_id, expected_norm) -> keep smallest id ('03-dup-keep'), delete '04-dup-drop'
+            db.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES "
+                    "('03-dup-keep', 'a1', 'W. A. Mozart', 'stale-dup-1'),"
+                    "('04-dup-drop', 'a1', 'w.  a.  mozart', 'stale-dup-2');");
+
+            // Branch 4a: Swapped stale_updates (stale_updates.size() > 1 -> UUID temporary staging avoids UNIQUE collision)
+            db.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES "
+                    "('05-swap-a', 'a1', 'Alpha', 'beta'),"
+                    "('06-swap-b', 'a1', 'Beta', 'alpha');");
+
+            // Branch 4b: Literal "__lyra_backfill_tmp__05-swap-a" unchanged row must not collide with UUID temp values
+            db.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES "
+                    "('07-literal-tmp', 'a1', '__lyra_backfill_tmp__05-swap-a', '__lyra_backfill_tmp__05-swap-a');");
+
+            // Branch 6: Orphan Artist_Alias row inserted with foreign_keys = OFF -> must be cleaned up on v3 startup
+            db.exec("PRAGMA foreign_keys = OFF;");
+            db.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES "
+                    "('08-orphan', 'nonexistent-artist', 'Orphan Alias', 'orphan alias');");
+            db.exec("PRAGMA foreign_keys = ON;");
+        }
+        SqliteDatabaseContext::invalidate_all_connections();
+
+        // Step 2: Re-open DB -> triggers backfill_artist_alias_normalized on v3 DB
+        {
+            SqliteDatabaseContext ctx(bf_path);
+            auto &db = ctx.get_db();
+
+            auto get_norm = [&](const std::string &id) -> std::optional<std::string> {
+                SQLite::Statement q(db, "SELECT alias_normalized FROM Artist_Alias WHERE id = ?;");
+                q.bind(1, id);
+                if (q.executeStep()) {
+                    std::string val = q.getColumn(0).getString();
+                    q.reset();
+                    return val;
+                }
+                q.reset();
+                return std::nullopt;
+            };
+
+            if (get_norm("01-invalid").has_value()) {
+                std::cerr << "test_backfill FAILED: Unicode-whitespace invalid alias was not deleted\n";
+                return false;
+            }
+            if (get_norm("02-self").has_value()) {
+                std::cerr << "test_backfill FAILED: self-alias was not deleted\n";
+                return false;
+            }
+            if (get_norm("03-dup-keep") != std::optional<std::string>("w. a. mozart")) {
+                std::cerr << "test_backfill FAILED: lowest-id duplicate was not preserved/updated\n";
+                return false;
+            }
+            if (get_norm("04-dup-drop").has_value()) {
+                std::cerr << "test_backfill FAILED: higher-id duplicate was not deleted\n";
+                return false;
+            }
+            if (get_norm("05-swap-a") != std::optional<std::string>("alpha") ||
+                get_norm("06-swap-b") != std::optional<std::string>("beta")) {
+                std::cerr << "test_backfill FAILED: swapped stale updates did not converge\n";
+                return false;
+            }
+            if (get_norm("07-literal-tmp") != std::optional<std::string>("__lyra_backfill_tmp__05-swap-a")) {
+                std::cerr << "test_backfill FAILED: literal tmp row was altered\n";
+                return false;
+            }
+            if (get_norm("08-orphan").has_value()) {
+                std::cerr << "test_backfill FAILED: orphan Artist_Alias row was not deleted\n";
+                return false;
+            }
+
+            // Also verify single stale update path (stale_updates.size() == 1)
+            db.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized) VALUES "
+                    "('09-single', 'a2', 'J. S. Bach', 'stale-single');");
+        }
+        SqliteDatabaseContext::invalidate_all_connections();
+
+        {
+            SqliteDatabaseContext ctx(bf_path);
+            auto &db = ctx.get_db();
+            SQLite::Statement q(db, "SELECT alias_normalized FROM Artist_Alias WHERE id = '09-single';");
+            if (!q.executeStep() || q.getColumn(0).getString() != "j. s. bach") {
+                std::cerr << "test_backfill FAILED: single stale update did not normalize\n";
+                return false;
+            }
+            q.reset();
+        }
+        SqliteDatabaseContext::invalidate_all_connections();
+
+        // Step 3: Branch 5 — Clean v3 DB no-op path must NOT acquire a write lock on startup
+        {
+            SQLite::Database writer_holder(bf_path, SQLite::OPEN_READWRITE);
+            writer_holder.exec("BEGIN IMMEDIATE;");
+            // While writer_holder holds the WAL write lock, opening SqliteDatabaseContext on a clean DB
+            // must succeed via the read-only probe without attempting BEGIN IMMEDIATE.
+            {
+                SqliteDatabaseContext clean_ctx(bf_path);
+                auto &db = clean_ctx.get_db();
+                SQLite::Statement q(db, "SELECT COUNT(*) FROM Artist_Alias;");
+                if (!q.executeStep() || q.getColumn(0).getInt() != 5) {
+                    std::cerr << "test_backfill FAILED: unexpected row count on clean DB reopen\n";
+                    writer_holder.exec("ROLLBACK;");
+                    return false;
+                }
+                q.reset();
+            }
+            writer_holder.exec("ROLLBACK;");
+        }
+
+        SqliteDatabaseContext::invalidate_all_connections();
+        remove_db_files(bf_path);
+        return true;
+    } catch (const std::exception &e) {
+        SqliteDatabaseContext::invalidate_all_connections();
+        remove_db_files(bf_path);
+        std::cerr << "test_backfill_artist_alias_normalized threw: " << e.what() << "\n";
+        return false;
+    }
+}
+
+bool test_unmanaged_transaction_nesting(const std::string &db_path) {
+    SqliteDatabaseContext ctx(db_path);
+    auto &db = ctx.get_db();
+
+    TableCleaner cleaner{db, "test_unmanaged_tx"};
+    db.exec("CREATE TABLE IF NOT EXISTS test_unmanaged_tx (id INTEGER PRIMARY KEY, val TEXT);");
+    db.exec("DELETE FROM test_unmanaged_tx;");
+
+    try {
+        // Case 1: Unmanaged outer transaction committed after nested SqliteTransaction commit & rollback
+        db.exec("BEGIN IMMEDIATE;");
+        db.exec("INSERT INTO test_unmanaged_tx (id, val) VALUES (1, 'outer_unmanaged');");
+
+        {
+            auto inner_commit = ctx.begin_transaction();
+            db.exec("INSERT INTO test_unmanaged_tx (id, val) VALUES (2, 'inner_commit');");
+            inner_commit->commit();
+        }
+        if (!ctx.is_in_transaction()) {
+            std::cerr << "test_unmanaged_transaction_nesting FAILED: outer unmanaged tx closed by inner commit\n";
+            db.exec("ROLLBACK;");
+            return false;
+        }
+
+        {
+            auto inner_rollback = ctx.begin_transaction();
+            db.exec("INSERT INTO test_unmanaged_tx (id, val) VALUES (3, 'inner_rollback');");
+            // Let inner_rollback roll back on scope exit
+        }
+        if (!ctx.is_in_transaction()) {
+            std::cerr << "test_unmanaged_transaction_nesting FAILED: outer unmanaged tx closed by inner rollback\n";
+            db.exec("ROLLBACK;");
+            return false;
+        }
+
+        db.exec("COMMIT;");
+        if (ctx.is_in_transaction()) {
+            std::cerr << "test_unmanaged_transaction_nesting FAILED: expected autocommit after outer COMMIT\n";
+            return false;
+        }
+
+        {
+            SQLite::Statement q1(db, "SELECT COUNT(*) FROM test_unmanaged_tx WHERE id IN (1, 2);");
+            if (!q1.executeStep() || q1.getColumn(0).getInt() != 2) {
+                std::cerr << "test_unmanaged_transaction_nesting FAILED: expected rows 1 and 2 committed\n";
+                return false;
+            }
+            q1.reset();
+
+            SQLite::Statement q3(db, "SELECT COUNT(*) FROM test_unmanaged_tx WHERE id = 3;");
+            if (!q3.executeStep() || q3.getColumn(0).getInt() != 0) {
+                std::cerr << "test_unmanaged_transaction_nesting FAILED: expected row 3 rolled back\n";
+                return false;
+            }
+            q3.reset();
+        }
+
+        // Case 2: Unmanaged outer transaction rollback must also roll back a committed nested savepoint
+        db.exec("BEGIN IMMEDIATE;");
+        {
+            auto inner_commit = ctx.begin_transaction();
+            db.exec("INSERT INTO test_unmanaged_tx (id, val) VALUES (4, 'rolled_back_by_outer');");
+            inner_commit->commit();
+        }
+        db.exec("ROLLBACK;");
+
+        {
+            SQLite::Statement q4(db, "SELECT COUNT(*) FROM test_unmanaged_tx WHERE id = 4;");
+            if (!q4.executeStep() || q4.getColumn(0).getInt() != 0) {
+                std::cerr << "test_unmanaged_transaction_nesting FAILED: row 4 survived outer ROLLBACK\n";
+                return false;
+            }
+            q4.reset();
+        }
+
+        return true;
+    } catch (const std::exception &e) {
+        try {
+            if (ctx.is_in_transaction()) {
+                db.exec("ROLLBACK;");
+            }
+        } catch (...) {
+        }
+        std::cerr << "test_unmanaged_transaction_nesting failed with exception: " << e.what() << "\n";
+        return false;
+    }
 }
 
 int main(int argc, char *argv[]) {
@@ -1202,9 +1588,27 @@ int main(int argc, char *argv[]) {
         all_passed = false;
     }
 
-    std::cout << "[12/12] Running test_v1_to_v2_migration_edge_cases..." << std::endl;
+    std::cout << "[12/13] Running test_v1_to_v2_migration_edge_cases..." << std::endl;
     if (!test_v1_to_v2_migration_edge_cases(db_path1)) {
         std::cerr << "test_v1_to_v2_migration_edge_cases FAILED\n";
+        all_passed = false;
+    }
+
+    std::cout << "[13/15] Running test_unmanaged_transaction_nesting..." << std::endl;
+    if (!test_unmanaged_transaction_nesting(db_path1)) {
+        std::cerr << "test_unmanaged_transaction_nesting FAILED\n";
+        all_passed = false;
+    }
+
+    std::cout << "[14/15] Running test_v2_to_v3_migration_and_artist_alias_constraints..." << std::endl;
+    if (!test_v2_to_v3_migration_and_artist_alias_constraints(db_path1)) {
+        std::cerr << "test_v2_to_v3_migration_and_artist_alias_constraints FAILED\n";
+        all_passed = false;
+    }
+
+    std::cout << "[15/15] Running test_backfill_artist_alias_normalized..." << std::endl;
+    if (!test_backfill_artist_alias_normalized(db_path1)) {
+        std::cerr << "test_backfill_artist_alias_normalized FAILED\n";
         all_passed = false;
     }
 

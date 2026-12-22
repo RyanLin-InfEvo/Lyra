@@ -13,7 +13,13 @@
 
 namespace lyra {
 
-enum class ArtistRole { Main, Featured, Remixer, Producer, Conductor, Performer, Engineer };
+enum class ArtistRole { Main,
+                        Featured,
+                        Remixer,
+                        Producer,
+                        Conductor,
+                        Performer,
+                        Engineer };
 
 NLOHMANN_JSON_SERIALIZE_ENUM(ArtistRole, {
                                              {ArtistRole::Main, "main"},
@@ -45,10 +51,11 @@ struct TrackAlbumParams {
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TrackAlbumParams, track_id, album_id, position, disc_number)
 
-
 namespace ArtistRoleMapper {
-const char* to_string(ArtistRole role);
+const char *to_string(ArtistRole role);
 std::optional<ArtistRole> from_string(std::string_view role_str);
+int priority(ArtistRole role);
+int priority(std::string_view role_str);
 } // namespace ArtistRoleMapper
 
 } // namespace lyra

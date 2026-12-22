@@ -27,8 +27,8 @@ void test_static_whitelist_and_sqli_defense() {
     SqliteDatabaseContext db_ctx(db_path);
     DatabaseMaintenanceService svc(db_ctx, db_path);
 
-    // All 20 schema tables must be whitelisted and browsable
-    assert(DatabaseMaintenanceService::kAllowedTables.size() == 20);
+    // All 21 schema tables must be whitelisted and browsable
+    assert(DatabaseMaintenanceService::kAllowedTables.size() == 21);
     int junction_count = 0;
     for (const auto &spec : DatabaseMaintenanceService::kAllowedTables) {
         assert(DatabaseMaintenanceService::find_allowed_table(spec.name) != nullptr);
@@ -139,6 +139,34 @@ void test_browse_pagination_search_and_like_escaping() {
         assert(res_percent->rows[0]["name"] == "100% Pure Mozart");
     }
 
+    // Non-empty Artist_Alias browse: verify column serialization, pagination, and search
+    {
+        db.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized, source) VALUES "
+                "('alias-1', '00000000-0000-4000-8000-000000000001', 'W. A. Mozart', 'w. a. mozart', 'manual'),"
+                "('alias-2', '00000000-0000-4000-8000-000000000002', 'J. S. Bach', 'j. s. bach', 'merge'),"
+                "('alias-3', '00000000-0000-4000-8000-000000000002', 'Bach_Alias', 'bach_alias', 'import');");
+
+        auto page = svc.browse_table("Artist_Alias", 0, 2, std::nullopt);
+        assert(page.has_value());
+        assert(page->table == "Artist_Alias");
+        assert(page->table_total == 3);
+        assert(page->total == 3);
+        assert(page->rows.size() == 2);
+        assert(page->rows[0]["id"] == "alias-1");
+        assert(page->rows[0]["alias_name"] == "W. A. Mozart");
+        assert(page->rows[0]["alias_normalized"] == "w. a. mozart");
+        assert(page->rows[0]["source"] == "manual");
+        assert(page->rows[1]["id"] == "alias-2");
+
+        auto filtered = svc.browse_table("Artist_Alias", 0, 10, std::string("Bach_"));
+        assert(filtered.has_value());
+        assert(filtered->table_total == 3);
+        assert(filtered->total == 1);
+        assert(filtered->rows.size() == 1);
+        assert(filtered->rows[0]["id"] == "alias-3");
+        assert(filtered->rows[0]["source"] == "import");
+    }
+
     fs::remove_all(dir);
     std::cout << "[PASS] test_browse_pagination_search_and_like_escaping\n";
 }
@@ -160,11 +188,11 @@ void test_stats_checkpoint_vacuum_and_integrity() {
         assert(stats->database_size_bytes > 0);
         assert(stats->page_size_bytes > 0);
         assert(stats->page_count > 0);
-        assert(stats->schema_version == 2);
+        assert(stats->schema_version == 3);
         assert(!stats->sqlite_version.empty());
         assert(stats->journal_mode == "WAL");
         assert(stats->integrity_status == "Unknown");
-        assert(stats->table_stats.size() == 20);
+        assert(stats->table_stats.size() == 21);
     }
 
     // Open transaction guard: vacuum and checkpoint MUST fail with Conflict

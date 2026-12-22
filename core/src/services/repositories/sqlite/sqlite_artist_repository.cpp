@@ -4,6 +4,8 @@
 
 #include "sqlite_artist_repository.h"
 
+#include "../../../models/artist_alias.h"
+
 namespace lyra {
 
 SqliteArtistRepository::SqliteArtistRepository(IDatabaseContext &context)
@@ -14,7 +16,30 @@ tl::expected<void, std::string> SqliteArtistRepository::insert(const Artist &art
 }
 
 tl::expected<void, std::string> SqliteArtistRepository::update(const ArtistUpdate &update_data) {
-    return SqliteEntityRepository::update(update_data);
+    try {
+        return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
+            auto res = SqliteEntityRepository::update(update_data);
+            if (!res) {
+                return res;
+            }
+            if (update_data.name.has_value()) {
+                const std::string normalized_name = normalize_artist_name(*update_data.name);
+                if (!normalized_name.empty()) {
+                    auto &db = m_context.get_db();
+                    SQLite::Statement del_alias(
+                        db,
+                        "DELETE FROM Artist_Alias WHERE artist_id = ? AND alias_normalized = ?");
+                    del_alias.bind(1, update_data.id);
+                    del_alias.bind(2, normalized_name);
+                    del_alias.exec();
+                    del_alias.reset();
+                }
+            }
+            return {};
+        });
+    } catch (const std::exception &e) {
+        return tl::unexpected(e.what());
+    }
 }
 
 tl::expected<Artist, std::string> SqliteArtistRepository::get(const std::string &artist_id) {
@@ -39,7 +64,11 @@ tl::expected<void, std::string> SqliteArtistRepository::do_insert(SQLite::Databa
     bind_optional(query, 3, artist.musicbrainz_id);
     bind_optional(query, 4, artist.spotify_id);
     bind_optional(query, 5, artist.ytm_id);
-    query.exec();
+    const int inserted = query.exec();
+    query.reset();
+    if (inserted == 0) {
+        return tl::unexpected("Failed to insert artist.");
+    }
     return {};
 }
 

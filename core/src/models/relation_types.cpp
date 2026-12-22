@@ -21,7 +21,7 @@ std::optional<ArtistRole> from_string(std::string_view role_str) {
     return std::nullopt;
 }
 
-const char* to_string(ArtistRole role) {
+const char *to_string(ArtistRole role) {
     switch (role) {
         case ArtistRole::Main: return "main";
         case ArtistRole::Featured: return "featured";
@@ -33,8 +33,27 @@ const char* to_string(ArtistRole role) {
         default: return "main";
     }
 }
+
+int priority(ArtistRole role) {
+    switch (role) {
+        case ArtistRole::Main: return 0;
+        case ArtistRole::Featured: return 1;
+        case ArtistRole::Remixer: return 2;
+        case ArtistRole::Producer: return 3;
+        case ArtistRole::Conductor: return 4;
+        case ArtistRole::Performer: return 5;
+        case ArtistRole::Engineer: return 6;
+        default: return 7;
+    }
+}
+
+int priority(std::string_view role_str) {
+    if (auto role = from_string(role_str)) {
+        return priority(*role);
+    }
+    return 7;
+}
 // clang-format on
 
 } // namespace ArtistRoleMapper
 } // namespace lyra
-

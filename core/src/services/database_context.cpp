@@ -3,14 +3,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "database_context.h"
+#include "../models/artist_alias.h"
+#include "../utils/uuid_generator.h"
 #include "configuration_service.h"
 
 #include <atomic>
 #include <cstdint>
+#include <set>
 #include <sqlite3.h>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace lyra {
 
@@ -189,6 +194,25 @@ void create_track_table(SQLite::Database &db, const std::string &table_name) {
         );)");
 }
 
+void create_artist_alias_table(SQLite::Database &db) {
+    db.exec(R"(
+        CREATE TABLE IF NOT EXISTS Artist_Alias (
+          id TEXT NOT NULL PRIMARY KEY,
+          artist_id TEXT NOT NULL,
+          alias_name TEXT NOT NULL CHECK( length(trim(alias_name, char(9, 10, 11, 12, 13, 32))) > 0 ),
+          alias_normalized TEXT NOT NULL CHECK( length(trim(alias_normalized, char(9, 10, 11, 12, 13, 32))) > 0 ),
+          source TEXT NOT NULL DEFAULT 'manual' CHECK( source IN ('manual', 'merge', 'llm_confirmed', 'import') ),
+          created_at TEXT DEFAULT (datetime('now')),
+          UNIQUE (artist_id, alias_normalized),
+          CONSTRAINT fk_ArtistAlias_Artist
+            FOREIGN KEY (artist_id)
+            REFERENCES Artist (id)
+            ON DELETE CASCADE
+            ON UPDATE CASCADE
+        );
+    )");
+}
+
 void create_non_rebuilt_tables(SQLite::Database &db) {
     db.exec(R"(
         CREATE TABLE IF NOT EXISTS System_Config (
@@ -253,6 +277,8 @@ void create_non_rebuilt_tables(SQLite::Database &db) {
             ON UPDATE CASCADE
         );
     )");
+
+    create_artist_alias_table(db);
 
     db.exec(R"(
         CREATE TABLE IF NOT EXISTS Work (
@@ -487,9 +513,11 @@ void create_all_indexes(SQLite::Database &db) {
     // Drop legacy/duplicate indexes
     db.exec("DROP INDEX IF EXISTS idx_Work_iswc;");
     db.exec("DROP INDEX IF EXISTS idx_TrackAlbum_Album;");
+    db.exec("DROP INDEX IF EXISTS idx_ArtistAlias_artist_id;");
 
     db.exec("CREATE INDEX IF NOT EXISTS idx_Work_musicbrainz_id ON Work (musicbrainz_id);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_Artist_name ON Artist (name);");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_ArtistAlias_normalized ON Artist_Alias (alias_normalized);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_Album_title ON Album (title);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_Playlist_title ON Playlist (title);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_Track_title ON Track (title);");
@@ -892,6 +920,156 @@ void migrate_v1_to_v2(SQLite::Database &db) {
     tx.commit();
 }
 
+void migrate_v2_to_v3(SQLite::Database &db) {
+    RawTransactionGuard tx(db);
+    if (query_user_version(db) >= 3) {
+        tx.commit();
+        return;
+    }
+    create_artist_alias_table(db);
+    db.exec("DROP INDEX IF EXISTS idx_ArtistAlias_artist_id;");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_ArtistAlias_normalized ON Artist_Alias (alias_normalized);");
+    verify_foreign_key_check(db);
+    db.exec("PRAGMA user_version = 3;");
+    tx.commit();
+}
+
+void backfill_artist_alias_normalized(SQLite::Database &db) {
+    if (!table_exists(db, "Artist_Alias") || !table_exists(db, "Artist")) {
+        return;
+    }
+
+    // Fast read-only probe first so clean databases never acquire a BEGIN IMMEDIATE write lock on startup.
+    bool needs_backfill = false;
+    {
+        std::unordered_map<std::string, std::string> artist_norm_cache;
+        SQLite::Statement sel(
+            db,
+            "SELECT aa.artist_id, aa.alias_name, aa.alias_normalized, a.name "
+            "FROM Artist_Alias aa "
+            "LEFT JOIN Artist a ON a.id = aa.artist_id");
+        while (sel.executeStep()) {
+            if (sel.getColumn(3).isNull()) {
+                needs_backfill = true;
+                break;
+            }
+            const std::string artist_id = sel.getColumn(0).getString();
+            const std::string alias_name = sel.getColumn(1).getString();
+            const std::string current_norm = sel.getColumn(2).getString();
+            const std::string expected_norm = normalize_artist_name(alias_name);
+            auto [it, inserted] = artist_norm_cache.try_emplace(artist_id);
+            if (inserted) {
+                it->second = normalize_artist_name(sel.getColumn(3).getString());
+            }
+            if (expected_norm != current_norm || expected_norm.empty() || expected_norm == it->second) {
+                needs_backfill = true;
+                break;
+            }
+        }
+        sel.reset();
+    }
+    if (!needs_backfill) {
+        return;
+    }
+
+    // Re-scan and apply updates atomically inside BEGIN IMMEDIATE to prevent read-then-write TOCTOU races.
+    // Two-phase backfill eliminates order dependency where a valid lower-id row could falsely collide
+    // with a higher-id invalid/self-alias row pending deletion.
+    struct AliasBackfillRow {
+        std::string id;
+        std::string artist_id;
+        std::string current_norm;
+        std::string expected_norm;
+        bool is_invalid = false;
+    };
+    RawTransactionGuard tx(db);
+    std::vector<AliasBackfillRow> all_rows;
+    {
+        std::unordered_map<std::string, std::string> artist_norm_cache;
+        SQLite::Statement sel(
+            db,
+            "SELECT aa.id, aa.artist_id, aa.alias_name, aa.alias_normalized, a.name "
+            "FROM Artist_Alias aa "
+            "LEFT JOIN Artist a ON a.id = aa.artist_id "
+            "ORDER BY aa.id ASC");
+        while (sel.executeStep()) {
+            const std::string id = sel.getColumn(0).getString();
+            const std::string artist_id = sel.getColumn(1).getString();
+            const std::string alias_name = sel.getColumn(2).getString();
+            const std::string current_norm = sel.getColumn(3).getString();
+            if (sel.getColumn(4).isNull()) {
+                all_rows.push_back(AliasBackfillRow{id, artist_id, current_norm, {}, true});
+                continue;
+            }
+            const std::string expected_norm = normalize_artist_name(alias_name);
+            auto [it, inserted] = artist_norm_cache.try_emplace(artist_id);
+            if (inserted) {
+                it->second = normalize_artist_name(sel.getColumn(4).getString());
+            }
+            const bool is_invalid = expected_norm.empty() || (expected_norm == it->second);
+            all_rows.push_back(AliasBackfillRow{id, artist_id, current_norm, expected_norm, is_invalid});
+        }
+        sel.reset();
+    }
+
+    // Reuse prepared statements across Phase 1/2 deletes and stale updates.
+    SQLite::Statement del(db, "DELETE FROM Artist_Alias WHERE id = ?");
+
+    // Phase 1: Delete all invalid (orphan, empty normalized, or self-alias) rows first.
+    for (const auto &row : all_rows) {
+        if (row.is_invalid) {
+            del.clearBindings();
+            del.bind(1, row.id);
+            del.exec();
+            del.reset();
+        }
+    }
+
+    // Phase 2: Deduplicate surviving rows by (artist_id, expected_norm) in id ASC order,
+    // then update stale alias_normalized values without transient UNIQUE collisions.
+    std::set<std::pair<std::string, std::string>> seen_keys;
+    std::vector<AliasBackfillRow> stale_updates;
+    for (const auto &row : all_rows) {
+        if (row.is_invalid) {
+            continue;
+        }
+        if (!seen_keys.emplace(row.artist_id, row.expected_norm).second) {
+            del.clearBindings();
+            del.bind(1, row.id);
+            del.exec();
+            del.reset();
+            continue;
+        }
+        if (row.expected_norm != row.current_norm) {
+            stale_updates.push_back(row);
+        }
+    }
+
+    // Move stale rows through a unique per-row UUID temporary value before writing final expected_norm
+    // so swapped or chained re-normalizations cannot trigger intermediate UNIQUE violations or collide
+    // with an unchanged alias literally named "__lyra_backfill_tmp__" + row.id.
+    if (!stale_updates.empty()) {
+        SQLite::Statement upd(db, "UPDATE Artist_Alias SET alias_normalized = ? WHERE id = ?");
+        if (stale_updates.size() > 1) {
+            for (const auto &row : stale_updates) {
+                upd.clearBindings();
+                upd.bind(1, "__lyra_backfill_tmp__" + UuidGenerator::generate_v4());
+                upd.bind(2, row.id);
+                upd.exec();
+                upd.reset();
+            }
+        }
+        for (const auto &row : stale_updates) {
+            upd.clearBindings();
+            upd.bind(1, row.expected_norm);
+            upd.bind(2, row.id);
+            upd.exec();
+            upd.reset();
+        }
+    }
+    tx.commit();
+}
+
 } // namespace
 
 SqliteDatabaseContext::SqliteDatabaseContext(const std::string &db_path)
@@ -996,6 +1174,7 @@ void SqliteDatabaseContext::init_schema() {
             " (maximum supported version is " + std::to_string(kCurrentSchemaVersion) + ").");
     }
     if (current_version == kCurrentSchemaVersion) {
+        backfill_artist_alias_normalized(m_db);
         return;
     }
 
@@ -1006,10 +1185,14 @@ void SqliteDatabaseContext::init_schema() {
         if (query_user_version(m_db) < 2) {
             migrate_v1_to_v2(m_db);
         }
+        if (query_user_version(m_db) < 3) {
+            migrate_v2_to_v3(m_db);
+        }
+        backfill_artist_alias_normalized(m_db);
         return;
     }
 
-    // Fresh database -> initialize directly to current schema (v2) atomically.
+    // Fresh database -> initialize directly to current schema (v3) atomically.
     RawTransactionGuard tx(m_db);
     if (query_user_version(m_db) >= kCurrentSchemaVersion) {
         tx.commit();
@@ -1025,6 +1208,49 @@ void SqliteDatabaseContext::init_schema() {
 
     m_db.exec("PRAGMA user_version = " + std::to_string(kCurrentSchemaVersion) + ";");
     tx.commit();
+}
+
+SqliteDatabaseContext::SqliteTransaction::SqliteTransaction(SQLite::Database &db, int &depth)
+    : m_db(db),
+      m_depth(depth),
+      m_owns_outer_tx(depth == 0 && sqlite3_get_autocommit(db.getHandle()) != 0) {
+    if (m_owns_outer_tx) {
+        m_db.exec("BEGIN IMMEDIATE;");
+    } else {
+        m_savepoint_name = "sp_" + std::to_string(m_depth);
+        m_db.exec("SAVEPOINT " + m_savepoint_name + ";");
+    }
+    m_depth++;
+}
+
+SqliteDatabaseContext::SqliteTransaction::~SqliteTransaction() {
+    if (!m_active) return;
+    if (!m_committed) {
+        try {
+            if (m_owns_outer_tx) {
+                m_db.exec("ROLLBACK;");
+            } else {
+                m_db.exec("ROLLBACK TO SAVEPOINT " + m_savepoint_name + ";");
+                m_db.exec("RELEASE SAVEPOINT " + m_savepoint_name + ";");
+            }
+        } catch (...) {
+            // Critical: Destructors must not throw.
+        }
+    }
+    m_active = false;
+    m_depth--;
+}
+
+void SqliteDatabaseContext::SqliteTransaction::commit() {
+    if (!m_active || m_committed) return;
+    if (m_owns_outer_tx) {
+        m_db.exec("COMMIT;");
+    } else {
+        m_db.exec("RELEASE SAVEPOINT " + m_savepoint_name + ";");
+    }
+    m_committed = true;
+    m_active = false;
+    m_depth--;
 }
 
 std::unique_ptr<ITransaction> SqliteDatabaseContext::begin_transaction() {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+#include "../src/models/artist_alias.h"
 #include "../src/models/asset.h"
 #include "../src/models/audio.h"
 #include "../src/services/database_context.h"
@@ -2217,6 +2218,121 @@ bool test_track_list_projects_disc_number(SqliteDatabaseContext &ctx) {
     return true;
 }
 
+bool test_artist_update_self_alias_cleanup_and_atomicity(SqliteDatabaseContext &ctx) {
+    std::cout << "Running test_artist_update_self_alias_cleanup_and_atomicity..." << std::endl;
+    SqliteArtistRepository repo(ctx);
+    auto &db = ctx.get_db();
+
+    Artist a1;
+    a1.id = "art-alias-clean-1";
+    a1.name = "Original Name";
+    assert(repo.insert(a1).has_value());
+
+    // Duplicate insert must fail cleanly (Entity PK constraint)
+    auto dup_insert = repo.insert(a1);
+    assert(!dup_insert.has_value());
+    assert(dup_insert.error().find("UNIQUE constraint failed") != std::string::npos);
+
+    // Defensive do_insert inserted == 0 branch: BEFORE INSERT trigger with RAISE(IGNORE)
+    // must return "Failed to insert artist." and roll back the outer Entity insert atomically.
+    db.exec("CREATE TRIGGER trg_test_ignore_artist_insert "
+            "BEFORE INSERT ON Artist "
+            "BEGIN SELECT RAISE(IGNORE); END;");
+    Artist a_ignored;
+    a_ignored.id = "art-insert-ignored";
+    a_ignored.name = "Ignored Artist";
+    auto ignored_res = repo.insert(a_ignored);
+    db.exec("DROP TRIGGER IF EXISTS trg_test_ignore_artist_insert;");
+    assert(!ignored_res.has_value());
+    assert(ignored_res.error() == "Failed to insert artist.");
+    {
+        SQLite::Statement q(db, "SELECT COUNT(*) FROM Entity WHERE id = 'art-insert-ignored';");
+        assert(q.executeStep() && q.getColumn(0).getInt() == 0);
+        q.reset();
+    }
+
+    Artist a2;
+    a2.id = "art-alias-clean-2";
+    a2.name = "Other Artist";
+    assert(repo.insert(a2).has_value());
+
+    // Seed aliases for a1 and a2 (including NFC accented alias to verify NFD+case+Unicode-whitespace normalization)
+    db.exec("INSERT INTO Artist_Alias (id, artist_id, alias_name, alias_normalized, source) VALUES "
+            "('aa-match', 'art-alias-clean-1', 'Caf\xC3\xA9 Bach', 'caf\xC3\xA9 bach', 'manual'),"
+            "('aa-keep', 'art-alias-clean-1', 'Johann Sebastian', 'johann sebastian', 'manual'),"
+            "('aa-other-artist', 'art-alias-clean-2', 'Caf\xC3\xA9 Bach', 'caf\xC3\xA9 bach', 'manual');");
+
+    // 1. Rename a1 to NFD + uppercase + Unicode-whitespace variant of 'Café Bach' -> deletes 'aa-match', keeps 'aa-keep' and 'aa-other-artist'
+    ArtistUpdate rename_hit;
+    rename_hit.id = a1.id;
+    rename_hit.name = "  \xC2\xA0"
+                      "CAFE\xCC\x81\xE3\x80\x80"
+                      "BACH  ";
+    auto hit_res = repo.update(rename_hit);
+    assert(hit_res.has_value());
+
+    auto count_alias = [&](const std::string &alias_id) -> int {
+        SQLite::Statement q(db, "SELECT COUNT(*) FROM Artist_Alias WHERE id = ?;");
+        q.bind(1, alias_id);
+        int cnt = q.executeStep() ? q.getColumn(0).getInt() : 0;
+        q.reset();
+        return cnt;
+    };
+    assert(count_alias("aa-match") == 0);
+    assert(count_alias("aa-keep") == 1);
+    assert(count_alias("aa-other-artist") == 1);
+
+    // 2. Rename a1 to whitespace-only string -> skips alias deletion, leaves 'aa-keep' intact
+    ArtistUpdate rename_ws;
+    rename_ws.id = a1.id;
+    rename_ws.name = "   \t  ";
+    auto ws_res = repo.update(rename_ws);
+    assert(ws_res.has_value());
+    assert(count_alias("aa-keep") == 1);
+
+    // 3. Update non-existent artist fails cleanly
+    ArtistUpdate missing_update;
+    missing_update.id = "art-does-not-exist";
+    missing_update.name = "Ghost";
+    auto missing_res = repo.update(missing_update);
+    assert(!missing_res.has_value());
+    assert(missing_res.error().find("not found") != std::string::npos);
+
+    // 4. Atomicity: if alias deletion fails inside transaction, Artist.name update MUST roll back
+    ArtistUpdate restore_name;
+    restore_name.id = a1.id;
+    restore_name.name = "Stable Name";
+    assert(repo.update(restore_name).has_value());
+
+    db.exec("CREATE TRIGGER trg_test_fail_alias_delete "
+            "BEFORE DELETE ON Artist_Alias "
+            "BEGIN SELECT RAISE(ABORT, 'simulated alias delete failure'); END;");
+
+    ArtistUpdate rename_fail;
+    rename_fail.id = a1.id;
+    rename_fail.name = "Johann Sebastian";
+    auto fail_res = repo.update(rename_fail);
+    db.exec("DROP TRIGGER IF EXISTS trg_test_fail_alias_delete;");
+
+    assert(!fail_res.has_value());
+    assert(fail_res.error().find("simulated alias delete failure") != std::string::npos);
+    auto after_fail = repo.get(a1.id);
+    assert(after_fail.has_value());
+    assert(after_fail->name == "Stable Name");
+    assert(count_alias("aa-keep") == 1);
+
+    // 5. ArtistRoleMapper::priority sanity checks
+    assert(ArtistRoleMapper::priority(ArtistRole::Main) == 0);
+    assert(ArtistRoleMapper::priority(ArtistRole::Featured) == 1);
+    assert(ArtistRoleMapper::priority(ArtistRole::Engineer) == 6);
+    assert(ArtistRoleMapper::priority(static_cast<ArtistRole>(999)) == 7);
+    assert(ArtistRoleMapper::priority("main") == 0);
+    assert(ArtistRoleMapper::priority("engineer") == 6);
+    assert(ArtistRoleMapper::priority("unknown_role") == 7);
+
+    return true;
+}
+
 int main() {
     std::string db_path = "test_repo.db";
     std::filesystem::remove(db_path);
@@ -2245,6 +2361,7 @@ int main() {
         if (!test_entity_rollback_on_insert_failure(ctx)) success = false;
         if (!test_database_triggers_updated_at(ctx)) success = false;
         if (!test_track_list_projects_disc_number(ctx)) success = false;
+        if (!test_artist_update_self_alias_cleanup_and_atomicity(ctx)) success = false;
     } catch (const std::exception &e) {
         std::cerr << "Exception in repository tests: " << e.what() << std::endl;
         success = false;
