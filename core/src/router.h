@@ -39,6 +39,7 @@ class ConfigurationService;
 class TextService;
 class CasMaintenanceService;
 class DatabaseMaintenanceService;
+class ArtistGovernanceService;
 
 class Router {
   public:
@@ -79,6 +80,7 @@ class Router {
     std::unique_ptr<PlaybackService> m_playback_service;
     std::unique_ptr<CasMaintenanceService> m_cas_maintenance_service;
     std::unique_ptr<DatabaseMaintenanceService> m_db_maintenance_service;
+    std::unique_ptr<ArtistGovernanceService> m_artist_governance_service;
 
     // Handler Mapping (must remain last)
     CommandRegistry m_handlers;

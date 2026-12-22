@@ -285,7 +285,7 @@ class TestWorkController(BaseLyraTestCase):
             expected_type="InvalidValue",
         )
         self.assertValidationError(self.dispatch("DeleteWork", {}), expected_type="MissingParameter")
-        self.assertValidationError(self.dispatch("DeleteWork", {"id": None, "work_id": None}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeleteWork", {"id": None, "work_id": None}), expected_type="InvalidValue")
         self.assertValidationError(self.dispatch("DeleteWork", {"id": "not-a-uuid"}), expected_type="InvalidValue")
 
         # Valid deletion via work_id alias

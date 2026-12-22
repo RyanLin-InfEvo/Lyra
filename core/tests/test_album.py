@@ -250,7 +250,7 @@ class TestAlbumController(BaseLyraTestCase):
             expected_type="InvalidValue",
         )
         self.assertValidationError(self.dispatch("DeleteAlbum", {}), expected_type="MissingParameter")
-        self.assertValidationError(self.dispatch("DeleteAlbum", {"id": None, "album_id": None}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeleteAlbum", {"id": None, "album_id": None}), expected_type="InvalidValue")
         self.assertValidationError(self.dispatch("DeleteAlbum", {"id": "not-a-uuid"}), expected_type="InvalidValue")
 
         # Valid deletion via album_id alias

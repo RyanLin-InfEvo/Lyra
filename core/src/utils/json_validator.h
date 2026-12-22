@@ -58,9 +58,10 @@ class JsonValidator {
                                         const std::vector<ValidationRule> &rules,
                                         const std::string &parent_path = "");
 
-  private:
     // helper function: check if string is valid uuid
     static bool is_valid_uuid(const std::string &str);
+
+  private:
     // helper function: check if string is valid 64-char lowercase hex SHA-256 digest
     static bool is_valid_sha256_hex(const std::string &str);
 };

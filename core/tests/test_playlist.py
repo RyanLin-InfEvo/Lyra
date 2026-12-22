@@ -197,7 +197,7 @@ class TestPlaylistController(BaseLyraTestCase):
             expected_type="InvalidValue",
         )
         self.assertValidationError(self.dispatch("DeletePlaylist", {}), expected_type="MissingParameter")
-        self.assertValidationError(self.dispatch("DeletePlaylist", {"id": None, "playlist_id": None}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeletePlaylist", {"id": None, "playlist_id": None}), expected_type="InvalidValue")
         self.assertValidationError(self.dispatch("DeletePlaylist", {"id": "not-a-uuid"}), expected_type="InvalidValue")
 
         # Assign a tag to verify Entity_Tag cascade deletion alongside Playlist_Track/Playlist/Entity

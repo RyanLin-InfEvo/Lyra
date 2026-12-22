@@ -61,6 +61,9 @@ struct MergeRoleConflict {
     std::string source_artist_id;
     std::string source_role;
     std::string resolved_role;
+    std::optional<int> target_position = std::nullopt;
+    std::optional<int> source_position = std::nullopt;
+    std::optional<int> resolved_position = std::nullopt;
 };
 
 struct MergeArtistPreviewResult {

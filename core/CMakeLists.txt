@@ -117,6 +117,7 @@ set(CPP
     src/services/playback_service.cpp
     src/services/cas_maintenance_service.cpp
     src/services/database_maintenance_service.cpp
+    src/services/artist_governance_service.cpp
 )
 
 add_library(lyra_core SHARED ${CPP})

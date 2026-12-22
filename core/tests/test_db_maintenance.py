@@ -65,6 +65,50 @@ class TestDbMaintenanceApi(BaseLyraTestCase):
         self.assertTrue(names["Audio_Asset"]["is_junction"])
         self.assertTrue(names["Entity_Text"]["is_junction"])
 
+    def test_db_browse_table_artist_alias(self):
+        artist_res = self.dispatch("CreateArtist", {"name": "Browse Alias Canonical"})
+        self.assertResponseCode(artist_res, 201)
+        artist_id = artist_res["data"]["id"]
+
+        al1 = self.dispatch("artist.add_alias", {
+            "artist_id": artist_id,
+            "alias_name": "Browse Alias Alpha",
+            "source": "manual",
+        })
+        self.assertResponseCode(al1, 201)
+        al2 = self.dispatch("artist.add_alias", {
+            "artist_id": artist_id,
+            "alias_name": "Browse Alias Beta",
+            "source": "import",
+        })
+        self.assertResponseCode(al2, 201)
+
+        browse = self.dispatch("db.browse_table", {
+            "table": "Artist_Alias",
+            "offset": 0,
+            "limit": 10,
+            "search": "Browse Alias",
+        })
+        self.assertResponseCode(browse, 200)
+        bdata = browse["data"]
+        self.assertEqual(bdata["table"], "Artist_Alias")
+        for col in ("id", "artist_id", "alias_name", "alias_normalized", "source", "created_at"):
+            self.assertIn(col, bdata["columns"])
+        self.assertEqual(bdata["total"], 2)
+        self.assertGreaterEqual(bdata["table_total"], 2)
+        self.assertEqual(len(bdata["rows"]), 2)
+        returned_names = {r["alias_name"] for r in bdata["rows"]}
+        self.assertEqual(returned_names, {"Browse Alias Alpha", "Browse Alias Beta"})
+        for r in bdata["rows"]:
+            self.assertEqual(r["artist_id"], artist_id)
+
+        # Verify db.stats reflects Artist_Alias row count
+        stats = self.dispatch("db.stats", {})
+        self.assertResponseCode(stats, 200)
+        by_name = {t["table_name"]: t for t in stats["data"]["table_stats"]}
+        self.assertGreaterEqual(by_name["Artist_Alias"]["record_count"], 2)
+
+
     def test_db_browse_table_rejects_sql_injection(self):
         # Create an artist first to verify tables are never modified/dropped
         a = self.dispatch("CreateArtist", {"name": "SQLi Guard Artist"})

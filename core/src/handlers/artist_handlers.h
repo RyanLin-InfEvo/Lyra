@@ -8,13 +8,15 @@
 
 namespace lyra {
 
-class IAlbumRepository;
 class IArtistRepository;
 class ITrackRepository;
+class IAlbumRepository;
+class ArtistGovernanceService;
 
 void register_artist_handlers(CommandRegistry &registry,
                               IArtistRepository &artist_repo,
                               ITrackRepository &track_repo,
-                              IAlbumRepository &album_repo);
+                              IAlbumRepository &album_repo,
+                              ArtistGovernanceService &governance_service);
 
 } // namespace lyra

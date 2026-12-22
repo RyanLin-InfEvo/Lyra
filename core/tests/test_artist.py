@@ -98,6 +98,40 @@ class TestArtistController(BaseLyraTestCase):
         self.assertResponseCode(res_update, 404)
         self.assertEqual(res_update["error"]["type"], "ArtistNotFound")
 
+    def test_artist_update_rename_cleans_conflicting_self_alias(self):
+        """Renaming an artist to one of its own aliases must atomically remove the conflicting self-alias."""
+        res_a1 = self.dispatch("CreateArtist", {"name": "Original Artist"})
+        self.assertResponseCode(res_a1, 201)
+        a1_id = res_a1["data"]["id"]
+
+        res_a2 = self.dispatch("CreateArtist", {"name": "Other Artist"})
+        self.assertResponseCode(res_a2, 201)
+        a2_id = res_a2["data"]["id"]
+
+        # Add target alias (with case/whitespace variation) + unrelated alias on a1, and same alias on a2
+        self.assertResponseCode(
+            self.dispatch("artist.add_alias", {"artist_id": a1_id, "alias_name": "  CAFE\u0301   Alias  "}),
+            201,
+        )
+        self.assertResponseCode(
+            self.dispatch("artist.add_alias", {"artist_id": a1_id, "alias_name": "Keep Me Alias"}),
+            201,
+        )
+        self.assertResponseCode(
+            self.dispatch("artist.add_alias", {"artist_id": a2_id, "alias_name": "Caf\u00e9 Alias"}),
+            201,
+        )
+
+        # Rename a1 to "Café Alias" -> conflicting self-alias must be deleted, others preserved
+        res_upd = self.dispatch("UpdateArtist", {"id": a1_id, "name": "Caf\u00e9 Alias"})
+        self.assertResponseCode(res_upd, 200)
+
+        a1_aliases = self.dispatch("artist.list_aliases", {"artist_id": a1_id})["data"]["aliases"]
+        self.assertEqual([al["alias_name"] for al in a1_aliases], ["Keep Me Alias"])
+
+        a2_aliases = self.dispatch("artist.list_aliases", {"artist_id": a2_id})["data"]["aliases"]
+        self.assertEqual([al["alias_name"] for al in a2_aliases], ["Caf\u00e9 Alias"])
+
     def _create_tagged_wav(self, filename, tags, freq=440.0):
         raw_path = os.path.join(self.test_db_dir, f"raw_{uuid.uuid4().hex[:8]}.wav")
         out_path = os.path.join(self.test_db_dir, filename)
@@ -236,7 +270,7 @@ class TestArtistController(BaseLyraTestCase):
             expected_type="InvalidValue",
         )
         self.assertValidationError(self.dispatch("DeleteArtist", {}), expected_type="MissingParameter")
-        self.assertValidationError(self.dispatch("DeleteArtist", {"id": None, "artist_id": None}), expected_type="MissingParameter")
+        self.assertValidationError(self.dispatch("DeleteArtist", {"id": None, "artist_id": None}), expected_type="InvalidValue")
         self.assertValidationError(self.dispatch("DeleteArtist", {"id": "not-a-uuid"}), expected_type="InvalidValue")
 
         # Valid deletion via artist_id alias
@@ -272,3 +306,58 @@ class TestArtistController(BaseLyraTestCase):
         res_again = self.dispatch("DeleteArtist", {"id": art_id})
         self.assertResponseCode(res_again, 404)
         self.assertEqual(res_again["error"]["type"], "ArtistNotFound")
+
+    def test_get_artists_by_name_trims_and_rejects_whitespace_only(self):
+        """GetArtistsByName trims Unicode whitespace and rejects whitespace-only names with 400 InvalidValue."""
+        res_create = self.dispatch("CreateArtist", {"name": "Trim Lookup Artist"})
+        self.assertResponseCode(res_create, 201)
+
+        res_found = self.dispatch("GetArtistsByName", {"name": " \u3000Trim Lookup Artist\u00a0 "})
+        self.assertResponseCode(res_found, 200)
+        self.assertEqual(len(res_found["data"]), 1)
+        self.assertEqual(res_found["data"][0]["name"], "Trim Lookup Artist")
+
+        for ws in ("   ", "\u3000\u00a0"):
+            res_ws = self.dispatch("GetArtistsByName", {"name": ws})
+            self.assertValidationError(res_ws, expected_type="InvalidValue")
+
+    def test_list_artist_aliases_non_object_params(self):
+        """artist.list_aliases must return InvalidCommandFormat when params is not a JSON object."""
+        res = self.dispatch("artist.list_aliases", [])
+        self.assertValidationError(res, expected_type="InvalidCommandFormat")
+
+    def test_create_and_update_artist_trim_and_reject_whitespace_external_ids(self):
+        """CreateArtist and UpdateArtist trim external IDs and reject whitespace-only values with 400 InvalidValue."""
+        for field in ("musicbrainz_id", "ytm_id", "spotify_id"):
+            for ws in ("   ", "\u3000"):
+                res_create = self.dispatch("CreateArtist", {"name": "ExtId Artist", field: ws})
+                self.assertEqual(res_create["code"], 400)
+                self.assertEqual(res_create["error"]["type"], "InvalidValue")
+
+        res_ok = self.dispatch(
+            "CreateArtist",
+            {
+                "name": "ExtId Trim Artist",
+                "musicbrainz_id": "  mb-123  ",
+                "ytm_id": "\u3000ytm-456\u3000",
+                "spotify_id": " sp-789 ",
+            },
+        )
+        self.assertResponseCode(res_ok, 201)
+        art_id = res_ok["data"]["id"]
+        got = self.dispatch("GetArtist", {"id": art_id})
+        self.assertResponseCode(got, 200)
+        self.assertEqual(got["data"]["musicbrainz_id"], "mb-123")
+        self.assertEqual(got["data"]["ytm_id"], "ytm-456")
+        self.assertEqual(got["data"]["spotify_id"], "sp-789")
+
+        for field in ("musicbrainz_id", "ytm_id", "spotify_id"):
+            for ws in ("   ", "\u3000"):
+                res_upd = self.dispatch("UpdateArtist", {"id": art_id, field: ws})
+                self.assertEqual(res_upd["code"], 400)
+                self.assertEqual(res_upd["error"]["type"], "InvalidValue")
+
+        res_upd_ok = self.dispatch("UpdateArtist", {"id": art_id, "spotify_id": "  sp-999  "})
+        self.assertResponseCode(res_upd_ok, 200)
+        got2 = self.dispatch("GetArtist", {"id": art_id})
+        self.assertEqual(got2["data"]["spotify_id"], "sp-999")

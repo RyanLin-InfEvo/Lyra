@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+#include "../src/handlers/handler_helpers.h"
 #include "../src/utils/json_helper.h"
 #include "../src/utils/json_validator.h"
+#include "../src/utils/utf8_helper.h"
 #include <cassert>
 #include <cstdint>
 #include <iostream>
@@ -975,6 +977,48 @@ bool test_allow_null() {
     return true;
 }
 
+bool test_truncate_for_error() {
+    std::cout << "Running test_truncate_for_error..." << std::endl;
+
+    // 1. max_bytes == 0 must return empty string (not "...")
+    if (handlers::truncate_for_error("abcdef", 0) != "") {
+        std::cerr << "test_truncate_for_error failed: max_bytes=0 must return empty string" << std::endl;
+        return false;
+    }
+
+    // 2. Short ASCII unchanged
+    if (handlers::truncate_for_error("hello", 10) != "hello") {
+        std::cerr << "test_truncate_for_error failed: short ascii" << std::endl;
+        return false;
+    }
+
+    // 3. Valid multi-byte UTF-8 boundary (each CJK char is 3 bytes)
+    const std::string cjk = "日本語テスト"; // 18 bytes
+    const std::string cjk_trunc = handlers::truncate_for_error(cjk, 7);
+    if (cjk_trunc != "日本..." || !utils::is_valid_utf8(cjk_trunc)) {
+        std::cerr << "test_truncate_for_error failed: cjk boundary got: " << cjk_trunc << std::endl;
+        return false;
+    }
+
+    // 4. Lone/invalid UTF-8 lead bytes must NOT produce invalid UTF-8
+    const std::string bad_utf8 = std::string("ab") + "\xE2\xE2\xE2";
+    const std::string bad_trunc = handlers::truncate_for_error(bad_utf8, 3);
+    if (!utils::is_valid_utf8(bad_trunc)) {
+        std::cerr << "test_truncate_for_error failed: produced invalid UTF-8 for lone lead bytes" << std::endl;
+        return false;
+    }
+
+    // 5. Control characters (including newline and ESC) must be sanitized
+    const std::string ctrl = "foo\nbar\x1b[31mbaz";
+    const std::string ctrl_out = handlers::truncate_for_error(ctrl, 64);
+    if (!utils::is_valid_utf8(ctrl_out) || utils::contains_control_chars(ctrl_out, false)) {
+        std::cerr << "test_truncate_for_error failed: control chars not sanitized: " << ctrl_out << std::endl;
+        return false;
+    }
+
+    return true;
+}
+
 int main() {
     if (!test_boolean()) return 1;
     if (!test_array()) return 1;
@@ -988,6 +1032,7 @@ int main() {
     if (!test_json_helper()) return 1;
     if (!test_numeric_bounds()) return 1;
     if (!test_allow_null()) return 1;
+    if (!test_truncate_for_error()) return 1;
 
     std::cout << "ALL_TESTS_PASSED" << std::endl;
     return 0;

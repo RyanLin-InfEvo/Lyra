@@ -24,6 +24,7 @@
 #include "handlers/text_handlers.h"
 #include "handlers/track_handlers.h"
 #include "handlers/work_handlers.h"
+#include "services/artist_governance_service.h"
 #include "services/audio_engine.h"
 #include "services/cas_maintenance_service.h"
 #include "services/configuration_service.h"
@@ -115,6 +116,7 @@ Router::Router(const std::string &db_path) {
     m_db_maintenance_service = std::make_unique<DatabaseMaintenanceService>(
         *m_db_context,
         db_path);
+    m_artist_governance_service = std::make_unique<ArtistGovernanceService>(*m_db_context);
 
     init_handlers();
 }
@@ -138,7 +140,7 @@ ConfigurationService &Router::get_configuration_service() {
 }
 
 void Router::init_handlers() {
-    register_artist_handlers(m_handlers, *m_artist_repo, *m_track_repo, *m_album_repo);
+    register_artist_handlers(m_handlers, *m_artist_repo, *m_track_repo, *m_album_repo, *m_artist_governance_service);
     register_track_handlers(m_handlers, *m_track_repo, *m_ingestion_service);
     register_album_handlers(m_handlers, *m_album_repo, *m_track_repo);
     register_asset_handlers(m_handlers, *m_asset_repo, *m_ingestion_service, *m_playback_service);
