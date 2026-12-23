@@ -238,6 +238,7 @@ class EmptyMusicService implements MusicService {
     bool? importEmbeddedDate,
     bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
+    bool? importEmbeddedTrackNumber,
     String? title,
     String? artist,
     String? album,
@@ -245,6 +246,12 @@ class EmptyMusicService implements MusicService {
     int? sampleRate,
     int? bitDepth,
     String? simulatedHash,
+    String? titleOverride,
+    String? albumOverride,
+    String? workOverride,
+    int? trackNumberOverride,
+    List<TrackArtistInput>? artistsOverride,
+    List<AliasRecordInput>? aliasesToRecord,
   }) async {
     return Track(
       id: 'trk-test-imported',
@@ -332,6 +339,7 @@ class EmptyMusicService implements MusicService {
     Track track, {
     bool clearWork = false,
     bool syncAlbumRelation = true,
+    bool syncArtistRelation = true,
     String? targetAlbumId,
     int? previousTrackNumber,
     int? previousDiscNumber,

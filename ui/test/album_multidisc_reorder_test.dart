@@ -97,6 +97,9 @@ class _FakeMultiDiscMusicService extends CoreMusicService {
   }) : super(bridge: MockLyraBridge());
 
   @override
+  bool get supportsLibraryTrackProjection => false;
+
+  @override
   Future<List<Track>> getTracks({String? query}) async => catalogTracks;
 
   @override

@@ -193,7 +193,7 @@ void main() {
     );
 
     test(
-      'updateTrack in mock mode strips empty string fields and syncs album unlink under normalized Core contract',
+      'updateTrack in mock mode strips empty string fields and syncs artist and album unlink under normalized Core contract',
       () async {
         const track = Track(
           id: 'trk-001',
@@ -209,7 +209,7 @@ void main() {
         expect(updated.id, 'trk-001');
         expect(updated.title, 'Mock Clean Title');
         expect(updated.pcmHash, isNotEmpty);
-        expect(updated.artistName, 'Eagles');
+        expect(updated.artistName, isNull);
         expect(updated.albumTitle, isNull);
       },
     );

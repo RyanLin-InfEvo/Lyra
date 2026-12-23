@@ -465,7 +465,10 @@ void main() {
           updatedCallbackTrack!.title,
           equals('Hotel California (2026 Master)'),
         );
-        expect(updatedCallbackTrack!.artistName, equals('Eagles'));
+        expect(
+          updatedCallbackTrack!.artistName,
+          equals('The Eagles Remastered'),
+        );
         expect(
           updatedCallbackTrack!.albumTitle,
           equals('Hell Freezes Over (Deluxe Edition)'),
@@ -482,7 +485,7 @@ void main() {
           updatedInService.title,
           equals('Hotel California (2026 Master)'),
         );
-        expect(updatedInService.artistName, equals('Eagles'));
+        expect(updatedInService.artistName, equals('The Eagles Remastered'));
         expect(
           updatedInService.albumTitle,
           equals('Hell Freezes Over (Deluxe Edition)'),
@@ -495,7 +498,7 @@ void main() {
         expect(find.text('Hotel California (2026 Master)'), findsOneWidget);
         expect(
           find.text(
-            'Eagles • Hell Freezes Over (Deluxe Edition)',
+            'The Eagles Remastered • Hell Freezes Over (Deluxe Edition)',
           ),
           findsOneWidget,
         );
@@ -2816,7 +2819,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(savedTrack, isNotNull);
-        expect(savedTrack!.artistName, equals('Eagles'));
+        expect(savedTrack!.artistName, isNull);
         expect(savedTrack!.albumTitle, isNull);
       },
     );
@@ -3951,6 +3954,7 @@ class _RecordingTrackAlbumMusicService extends CoreMusicService {
     Track track, {
     bool clearWork = false,
     bool syncAlbumRelation = true,
+    bool syncArtistRelation = true,
     String? targetAlbumId,
     int? previousTrackNumber,
     int? previousDiscNumber,
@@ -4028,6 +4032,7 @@ class _ControllableInspectorLoadingMusicService extends CoreMusicService {
     Track track, {
     bool clearWork = false,
     bool syncAlbumRelation = true,
+    bool syncArtistRelation = true,
     String? targetAlbumId,
     int? previousTrackNumber,
     int? previousDiscNumber,
@@ -4045,6 +4050,7 @@ class _ControllableInspectorLoadingMusicService extends CoreMusicService {
       track,
       clearWork: clearWork,
       syncAlbumRelation: syncAlbumRelation,
+      syncArtistRelation: syncArtistRelation,
       targetAlbumId: targetAlbumId,
       previousTrackNumber: previousTrackNumber,
       previousDiscNumber: previousDiscNumber,

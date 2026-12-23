@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/album.dart';
 import '../models/artist.dart';
+import '../models/artist_governance.dart';
 import '../models/audio.dart';
 import '../models/cas_object.dart';
 import '../models/cover_tile_set.dart';
@@ -19,6 +20,23 @@ import '../player/models/lyrics.dart';
 import '../../core/models/audio_version_comparison.dart';
 import '../../core/models/waveform_data.dart';
 import '../../core/repositories/text_repository.dart' show TextAssetRecord;
+import '../../core/utils/unicode_normalizer.dart';
+
+/// Exception thrown when [MusicService.updateTrack] persists scalar track
+/// fields (and possibly artist relations) before a subsequent relation sync
+/// step fails, allowing callers to reconcile partial state cleanly.
+class PartialTrackUpdateException implements Exception {
+  final Track persistedTrack;
+  final bool artistsSynced;
+  final Object cause;
+  const PartialTrackUpdateException({
+    required this.persistedTrack,
+    required this.artistsSynced,
+    required this.cause,
+  });
+  @override
+  String toString() => cause.toString();
+}
 
 /// Abstract service interface for music catalog, CAS storage, and playback metadata.
 abstract class MusicService {
@@ -147,6 +165,7 @@ abstract class MusicService {
     bool? importEmbeddedDate,
     bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
+    bool? importEmbeddedTrackNumber,
     String? title,
     String? artist,
     String? album,
@@ -154,6 +173,12 @@ abstract class MusicService {
     int? sampleRate,
     int? bitDepth,
     String? simulatedHash,
+    String? titleOverride,
+    String? albumOverride,
+    String? workOverride,
+    int? trackNumberOverride,
+    List<TrackArtistInput>? artistsOverride,
+    List<AliasRecordInput>? aliasesToRecord,
   });
 
   /// Fetch acoustic specifications (Tier 3) for a given decoded PCM hash.
@@ -241,6 +266,7 @@ abstract class MusicService {
     Track track, {
     bool clearWork = false,
     bool syncAlbumRelation = true,
+    bool syncArtistRelation = true,
     String? targetAlbumId,
     int? previousTrackNumber,
     int? previousDiscNumber,
@@ -281,10 +307,7 @@ abstract class MusicService {
   });
 
   /// Unlink a text asset identified by [textHash] from [entityId].
-  Future<void> unlinkText({
-    required String entityId,
-    required String textHash,
-  });
+  Future<void> unlinkText({required String entityId, required String textHash});
 
   /// Resolve cover art image asset (including local file path) for [trackId].
   Future<ImageAsset?> getTrackCover(String trackId);
@@ -387,4 +410,177 @@ class _ZeroCoverRevision implements ValueListenable<int> {
 
   @override
   void removeListener(VoidCallback listener) {}
+}
+
+/// Optional Phase 2 artist-governance & multi-artist contract implemented by [CoreMusicService].
+abstract interface class ArtistGovernanceService {
+  Future<List<TrackArtistCredit>> getTrackArtists(String trackId);
+
+  Future<List<TrackArtistCredit>> setTrackArtists(
+    String trackId,
+    List<TrackArtistInput> artists,
+  );
+
+  Future<List<ArtistAlias>> listArtistAliases({String? artistId});
+
+  Future<ArtistAlias> addArtistAlias({
+    required String artistId,
+    required String aliasName,
+    String source = 'manual',
+  });
+
+  Future<void> removeArtistAlias(String aliasId);
+
+  Future<ArtistNameResolution> resolveArtistName(String name);
+
+  Future<MergeArtistPreview> getMergeArtistPreview({
+    required String targetArtistId,
+    required List<String> sourceArtistIds,
+    bool recordSourceNamesAsAliases = true,
+    bool preferTargetRoleOnConflict = true,
+  });
+
+  Future<MergeArtistResult> mergeArtist({
+    required String targetArtistId,
+    required List<String> sourceArtistIds,
+    bool recordSourceNamesAsAliases = true,
+    bool preferTargetRoleOnConflict = true,
+  });
+
+  Future<SplitArtistResult> splitArtist({
+    required String sourceArtistId,
+    required List<TrackArtistInput> targets,
+    List<AliasRecordInput>? aliasesToRecord,
+    bool deleteSourceIfEmpty = true,
+    List<String>? trackIds,
+  });
+}
+
+/// Safe dispatch helpers allowing any [MusicService] holder to invoke Phase 2
+/// multi-artist and artist-governance APIs without breaking legacy test stubs.
+extension MusicServiceArtistGovernanceExtension on MusicService {
+  Future<List<TrackArtistCredit>> getTrackArtists(String trackId) async {
+    final Object self = this;
+    if (self is ArtistGovernanceService) {
+      return self.getTrackArtists(trackId);
+    }
+    return const [];
+  }
+
+  Future<List<TrackArtistCredit>> setTrackArtists(
+    String trackId,
+    List<TrackArtistInput> artists,
+  ) async {
+    final Object self = this;
+    if (self is ArtistGovernanceService) {
+      return self.setTrackArtists(trackId, artists);
+    }
+    throw UnsupportedError(
+      'setTrackArtists is not supported by $runtimeType (does not implement ArtistGovernanceService).',
+    );
+  }
+
+  Future<List<ArtistAlias>> listArtistAliases({String? artistId}) async {
+    final Object self = this;
+    if (self is ArtistGovernanceService) {
+      return self.listArtistAliases(artistId: artistId);
+    }
+    return const [];
+  }
+
+  Future<ArtistAlias> addArtistAlias({
+    required String artistId,
+    required String aliasName,
+    String source = 'manual',
+  }) async {
+    final Object self = this;
+    if (self is ArtistGovernanceService) {
+      return self.addArtistAlias(
+        artistId: artistId,
+        aliasName: aliasName,
+        source: source,
+      );
+    }
+    throw UnsupportedError(
+      'addArtistAlias is not supported by $runtimeType (does not implement ArtistGovernanceService).',
+    );
+  }
+
+  Future<void> removeArtistAlias(String aliasId) async {
+    final Object self = this;
+    if (self is ArtistGovernanceService) {
+      return self.removeArtistAlias(aliasId);
+    }
+    throw UnsupportedError(
+      'removeArtistAlias is not supported by $runtimeType (does not implement ArtistGovernanceService).',
+    );
+  }
+
+  Future<ArtistNameResolution> resolveArtistName(String name) async {
+    final Object self = this;
+    if (self is ArtistGovernanceService) {
+      return self.resolveArtistName(name);
+    }
+    return ArtistNameResolution(normalized: normalizeArtistName(name));
+  }
+
+  Future<MergeArtistPreview> getMergeArtistPreview({
+    required String targetArtistId,
+    required List<String> sourceArtistIds,
+    bool recordSourceNamesAsAliases = true,
+    bool preferTargetRoleOnConflict = true,
+  }) async {
+    final Object self = this;
+    if (self is ArtistGovernanceService) {
+      return self.getMergeArtistPreview(
+        targetArtistId: targetArtistId,
+        sourceArtistIds: sourceArtistIds,
+        recordSourceNamesAsAliases: recordSourceNamesAsAliases,
+        preferTargetRoleOnConflict: preferTargetRoleOnConflict,
+      );
+    }
+    return const MergeArtistPreview();
+  }
+
+  Future<MergeArtistResult> mergeArtist({
+    required String targetArtistId,
+    required List<String> sourceArtistIds,
+    bool recordSourceNamesAsAliases = true,
+    bool preferTargetRoleOnConflict = true,
+  }) async {
+    final Object self = this;
+    if (self is ArtistGovernanceService) {
+      return self.mergeArtist(
+        targetArtistId: targetArtistId,
+        sourceArtistIds: sourceArtistIds,
+        recordSourceNamesAsAliases: recordSourceNamesAsAliases,
+        preferTargetRoleOnConflict: preferTargetRoleOnConflict,
+      );
+    }
+    throw UnsupportedError(
+      'mergeArtist is not supported by $runtimeType (does not implement ArtistGovernanceService).',
+    );
+  }
+
+  Future<SplitArtistResult> splitArtist({
+    required String sourceArtistId,
+    required List<TrackArtistInput> targets,
+    List<AliasRecordInput>? aliasesToRecord,
+    bool deleteSourceIfEmpty = true,
+    List<String>? trackIds,
+  }) async {
+    final Object self = this;
+    if (self is ArtistGovernanceService) {
+      return self.splitArtist(
+        sourceArtistId: sourceArtistId,
+        targets: targets,
+        aliasesToRecord: aliasesToRecord,
+        deleteSourceIfEmpty: deleteSourceIfEmpty,
+        trackIds: trackIds,
+      );
+    }
+    throw UnsupportedError(
+      'splitArtist is not supported by $runtimeType (does not implement ArtistGovernanceService).',
+    );
+  }
 }

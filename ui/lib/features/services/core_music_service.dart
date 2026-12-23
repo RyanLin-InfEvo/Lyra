@@ -10,6 +10,7 @@ import '../../core/repositories/image_repository.dart';
 import '../../core/repositories/repositories.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
+import '../models/artist_governance.dart';
 import '../models/audio.dart';
 import '../models/cas_object.dart';
 import '../models/cover_tile_set.dart';
@@ -23,16 +24,93 @@ import '../models/work.dart';
 import '../player/models/lyrics.dart';
 import 'music_service.dart';
 
+/// [PartialTrackUpdateException] specialization preserving [LyraBridgeException]
+/// compatibility (code, message, details) for callers catching bridge errors.
+class PartialTrackUpdateBridgeException extends LyraBridgeException
+    implements PartialTrackUpdateException {
+  @override
+  final Track persistedTrack;
+  @override
+  final bool artistsSynced;
+  @override
+  final LyraBridgeException cause;
+
+  PartialTrackUpdateBridgeException({
+    required this.persistedTrack,
+    required this.artistsSynced,
+    required this.cause,
+  }) : super(cause.message, code: cause.code, details: cause.details);
+
+  @override
+  String toString() => cause.toString();
+}
+
+PartialTrackUpdateException _wrapPartialTrackUpdateError({
+  required Track persistedTrack,
+  required bool artistsSynced,
+  required Object cause,
+}) {
+  if (cause is LyraBridgeException) {
+    return PartialTrackUpdateBridgeException(
+      persistedTrack: persistedTrack,
+      artistsSynced: artistsSynced,
+      cause: cause,
+    );
+  }
+  return PartialTrackUpdateException(
+    persistedTrack: persistedTrack,
+    artistsSynced: artistsSynced,
+    cause: cause,
+  );
+}
+
+Track _withAlbumProjection(
+  Track t, {
+  required String? albumTitle,
+  required int? trackNumber,
+  required int? discNumber,
+}) {
+  return Track(
+    id: t.id,
+    pcmHash: t.pcmHash,
+    workId: t.workId,
+    workTitle: t.workTitle,
+    title: t.title,
+    recordingYear: t.recordingYear,
+    recordingMonth: t.recordingMonth,
+    recordingDay: t.recordingDay,
+    recordingLocation: t.recordingLocation,
+    durationMs: t.durationMs,
+    isrc: t.isrc,
+    iswc: t.iswc,
+    musicbrainzId: t.musicbrainzId,
+    spotifyId: t.spotifyId,
+    ytmId: t.ytmId,
+    artistName: t.artistName,
+    albumTitle: albumTitle,
+    format: t.format,
+    sampleRate: t.sampleRate,
+    bitDepth: t.bitDepth,
+    verified: t.verified,
+    genre: t.genre,
+    trackNumber: trackNumber,
+    discNumber: discNumber,
+  );
+}
+
 /// Unified [MusicService] implementation backed by [LyraBridge] and domain repositories.
 ///
 /// Transparently routes all catalog, CAS, cover art, waveform, and lyrics operations
 /// through [LyraBridge] — targeting the native C++ Core on desktop or [MockLyraBridge]
 /// on Flutter Web / `--dart-define=LYRA_MOCK=true`.
-class CoreMusicService implements MusicService {
+class CoreMusicService implements MusicService, ArtistGovernanceService {
   static const int _pageSize = 100;
   static const int _maxCoverCacheEntries = 512;
 
   final LyraBridge _bridge;
+
+  /// Whether [queryAllLibraryTracks] is backed by this service's catalog.
+  bool get supportsLibraryTrackProjection => true;
   final TrackRepository trackRepository;
   final WorkRepository workRepository;
   final AlbumRepository albumRepository;
@@ -600,6 +678,7 @@ class CoreMusicService implements MusicService {
     bool? importEmbeddedDate,
     bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
+    bool? importEmbeddedTrackNumber,
     String? title,
     String? artist,
     String? album,
@@ -607,6 +686,12 @@ class CoreMusicService implements MusicService {
     int? sampleRate,
     int? bitDepth,
     String? simulatedHash,
+    String? titleOverride,
+    String? albumOverride,
+    String? workOverride,
+    int? trackNumberOverride,
+    List<TrackArtistInput>? artistsOverride,
+    List<AliasRecordInput>? aliasesToRecord,
   }) async {
     final trimmedPath = sourcePath?.trim() ?? '';
 
@@ -624,6 +709,13 @@ class CoreMusicService implements MusicService {
         importEmbeddedDate: importEmbeddedDate,
         importEmbeddedCover: importEmbeddedCover,
         importEmbeddedLyrics: importEmbeddedLyrics,
+        importEmbeddedTrackNumber: importEmbeddedTrackNumber,
+        titleOverride: titleOverride,
+        albumOverride: albumOverride,
+        workOverride: workOverride,
+        trackNumberOverride: trackNumberOverride,
+        artistsOverride: artistsOverride,
+        aliasesToRecord: aliasesToRecord,
       );
       clearCoverCache();
       return track;
@@ -660,6 +752,13 @@ class CoreMusicService implements MusicService {
       importEmbeddedDate: importEmbeddedDate,
       importEmbeddedCover: importEmbeddedCover,
       importEmbeddedLyrics: importEmbeddedLyrics,
+      importEmbeddedTrackNumber: importEmbeddedTrackNumber,
+      titleOverride: titleOverride,
+      albumOverride: albumOverride,
+      workOverride: workOverride,
+      trackNumberOverride: trackNumberOverride,
+      artistsOverride: artistsOverride,
+      aliasesToRecord: aliasesToRecord,
       extraParams: extraParams,
     );
     clearCoverCache();
@@ -882,6 +981,7 @@ class CoreMusicService implements MusicService {
     Track track, {
     bool clearWork = false,
     bool syncAlbumRelation = true,
+    bool syncArtistRelation = true,
     String? targetAlbumId,
     int? previousTrackNumber,
     int? previousDiscNumber,
@@ -892,114 +992,143 @@ class CoreMusicService implements MusicService {
       clearWork: clearWork,
     );
 
-    final desiredAlbum = track.albumTitle?.trim() ?? '';
-    final currentAlbum = saved.albumTitle?.trim() ?? '';
-    final albumChanged = desiredAlbum != currentAlbum;
-    final trackNumberChanged = track.trackNumber != saved.trackNumber;
-    final trimmedTargetAlbumId = targetAlbumId?.trim();
-    final normalizedTargetAlbumId =
-        trimmedTargetAlbumId != null &&
-            trimmedTargetAlbumId.isNotEmpty &&
-            !trimmedTargetAlbumId.startsWith('virtual-album:')
-        ? trimmedTargetAlbumId
-        : null;
+    var currentPersistedTrack = saved;
+    List<TrackArtistCredit> persistedArtists = const [];
+    var hasLoadedArtists = false;
+    final affectedArtistIds = <String>{};
+    var artistSynced = false;
+    String? previousAlbumId;
+    String? resolvedTargetAlbumId;
+    var coverInvalidated = false;
+    var failedAfterPersist = false;
 
-    if (syncAlbumRelation &&
-        ((!albumChanged && normalizedTargetAlbumId != null) ||
-            albumChanged ||
-            (desiredAlbum.isNotEmpty && trackNumberChanged))) {
-      String? previousAlbumId;
-      String? resolvedTargetAlbumId;
-      final rollbackTrackNumber = saved.trackNumber;
-      final rollbackDiscNumber = saved.discNumber;
+    String joinArtists(List<TrackArtistCredit> credits) {
+      final performerNames = credits
+          .where((c) {
+            final role = c.role.trim();
+            return role.isEmpty || role == 'main' || role == 'featured';
+          })
+          .map((c) => c.name.trim())
+          .where((n) => n.isNotEmpty)
+          .join(', ');
+      if (performerNames.isNotEmpty) return performerNames;
+      return credits
+          .map((c) => c.name.trim())
+          .where((n) => n.isNotEmpty)
+          .join(', ');
+    }
 
-      if (!albumChanged && normalizedTargetAlbumId != null) {
-        resolvedTargetAlbumId = normalizedTargetAlbumId;
-        previousAlbumId = normalizedTargetAlbumId;
-        if (track.trackNumber != null) {
-          try {
-            await trackRepository.updateTrackAlbum(
+    Track hydrateArtistName(Track t) {
+      if (!hasLoadedArtists) return t;
+      final joined = joinArtists(persistedArtists);
+      return t.copyWith(
+        artistName: joined.isEmpty ? null : joined,
+        clearArtistName: joined.isEmpty,
+      );
+    }
+
+    try {
+      try {
+        persistedArtists = await trackRepository.getTrackArtists(track.id);
+        hasLoadedArtists = true;
+        for (final credit in persistedArtists) {
+          final id = credit.artistId.trim();
+          if (id.isNotEmpty) affectedArtistIds.add(id);
+        }
+        currentPersistedTrack = hydrateArtistName(saved);
+      } on LyraBridgeException catch (e) {
+        if (e.code != 404) rethrow;
+      }
+
+      // Never flatten multi-artist tracks via updateTrack; Track_Artist rows for
+      // multi-artist tracks must only be modified via explicit setTrackArtists.
+      // Also require hasLoadedArtists so a 404 from getTrackArtists cannot bypass
+      // the multi-artist guard.
+      if (syncArtistRelation &&
+          hasLoadedArtists &&
+          persistedArtists.length <= 1) {
+        final desiredArtist = track.artistName?.trim() ?? '';
+        final currentArtist = joinArtists(persistedArtists);
+        if (desiredArtist != currentArtist) {
+          if (desiredArtist.isEmpty) {
+            persistedArtists = await trackRepository.setTrackArtists(
               track.id,
-              normalizedTargetAlbumId,
-              position: track.trackNumber,
-              discNumber: track.discNumber,
+              const [],
             );
-          } on LyraBridgeException catch (e) {
-            if (e.code != 404) rethrow;
-            await trackRepository.addTrackAlbum(
-              track.id,
-              normalizedTargetAlbumId,
-              position: track.trackNumber,
-              discNumber: track.discNumber,
-            );
+          } else {
+            persistedArtists = await trackRepository.setTrackArtists(track.id, [
+              TrackArtistInput(
+                name: desiredArtist,
+                role: persistedArtists.length == 1
+                    ? persistedArtists.first.role
+                    : 'main',
+                position: persistedArtists.length == 1
+                    ? persistedArtists.first.position
+                    : 0,
+              ),
+            ]);
           }
-        } else {
-          // UpdateTrackAlbum has no clearPosition flag; remove and re-add the
-          // targeted album link unconditionally without reading saved primary
-          // trackNumber/discNumber projections.
-          await trackRepository.removeTrackAlbum(
-            track.id,
-            albumId: normalizedTargetAlbumId,
-          );
-          try {
-            await trackRepository.addTrackAlbum(
-              track.id,
-              normalizedTargetAlbumId,
-              position: null,
-              discNumber: track.discNumber,
-            );
-          } catch (_) {
+          for (final credit in persistedArtists) {
+            final id = credit.artistId.trim();
+            if (id.isNotEmpty) affectedArtistIds.add(id);
+          }
+          hasLoadedArtists = true;
+          artistSynced = true;
+          currentPersistedTrack = hydrateArtistName(currentPersistedTrack);
+        }
+      }
+
+      final desiredAlbum = track.albumTitle?.trim() ?? '';
+      final currentAlbum = saved.albumTitle?.trim() ?? '';
+      final albumChanged = desiredAlbum != currentAlbum;
+      final trackNumberChanged = track.trackNumber != saved.trackNumber;
+      final trimmedTargetAlbumId = targetAlbumId?.trim();
+      final normalizedTargetAlbumId =
+          trimmedTargetAlbumId != null &&
+              trimmedTargetAlbumId.isNotEmpty &&
+              !trimmedTargetAlbumId.startsWith('virtual-album:')
+          ? trimmedTargetAlbumId
+          : null;
+
+      if (syncAlbumRelation &&
+          ((!albumChanged && normalizedTargetAlbumId != null) ||
+              albumChanged ||
+              (desiredAlbum.isNotEmpty && trackNumberChanged))) {
+        final rollbackTrackNumber = saved.trackNumber;
+        final rollbackDiscNumber = saved.discNumber;
+        Future<void> Function()? reconcileTargetedFallback;
+
+        Future<bool> isPrimaryTargetAlbum(String albumId) async {
+          if ((previousTrackNumber != null &&
+                  previousTrackNumber != saved.trackNumber) ||
+              (previousDiscNumber != null &&
+                  previousDiscNumber != saved.discNumber)) {
+            return false;
+          }
+          if (currentAlbum.isNotEmpty) {
             try {
-              await trackRepository.addTrackAlbum(
-                track.id,
-                normalizedTargetAlbumId,
-                position: previousTrackNumber,
-                discNumber: previousDiscNumber ?? track.discNumber,
-              );
+              final target = await albumRepository.getAlbum(albumId);
+              if (target.title.trim().toLowerCase() !=
+                  currentAlbum.toLowerCase()) {
+                return false;
+              }
             } catch (_) {
-              // Best-effort rollback; preserve and rethrow original error.
+              // If album lookup is unavailable and previous metadata matched,
+              // conservatively treat as primary.
             }
-            rethrow;
           }
+          return true;
         }
-      } else if (desiredAlbum.isEmpty) {
-        if (currentAlbum.isNotEmpty) {
-          try {
-            final prevAlbums = await albumRepository.getAlbumsByTitle(
-              currentAlbum,
-            );
-            previousAlbumId = prevAlbums
-                .where(
-                  (a) =>
-                      a.title.trim().toLowerCase() ==
-                      currentAlbum.toLowerCase(),
-                )
-                .firstOrNull
-                ?.id;
-          } catch (_) {}
-        }
-        await trackRepository.removeTrackAlbum(track.id);
-      } else {
-        final existingAlbums = await albumRepository.getAlbumsByTitle(
-          desiredAlbum,
-        );
-        Album? targetAlbum = existingAlbums
-            .where(
-              (a) => a.title.trim().toLowerCase() == desiredAlbum.toLowerCase(),
-            )
-            .firstOrNull;
-        targetAlbum ??= await albumRepository.createAlbum(
-          Album(id: '', title: desiredAlbum),
-        );
-        resolvedTargetAlbumId = targetAlbum.id;
 
-        if (!albumChanged) {
-          previousAlbumId = targetAlbum.id;
+        if (!albumChanged && normalizedTargetAlbumId != null) {
+          resolvedTargetAlbumId = normalizedTargetAlbumId;
+          previousAlbumId = normalizedTargetAlbumId;
           if (track.trackNumber != null) {
+            var insertedNewLink = false;
             try {
               await trackRepository.updateTrackAlbum(
                 track.id,
-                targetAlbum.id,
+                normalizedTargetAlbumId,
                 position: track.trackNumber,
                 discNumber: track.discNumber,
               );
@@ -1007,104 +1136,341 @@ class CoreMusicService implements MusicService {
               if (e.code != 404) rethrow;
               await trackRepository.addTrackAlbum(
                 track.id,
-                targetAlbum.id,
+                normalizedTargetAlbumId,
                 position: track.trackNumber,
                 discNumber: track.discNumber,
               );
+              insertedNewLink = true;
             }
+            reconcileTargetedFallback = () async {
+              if (await isPrimaryTargetAlbum(normalizedTargetAlbumId)) {
+                currentPersistedTrack = _withAlbumProjection(
+                  currentPersistedTrack,
+                  albumTitle: currentPersistedTrack.albumTitle,
+                  trackNumber: track.trackNumber,
+                  discNumber: insertedNewLink
+                      ? track.discNumber
+                      : (track.discNumber ?? rollbackDiscNumber),
+                );
+              }
+            };
           } else {
-            // UpdateTrackAlbum has no clearPosition flag; scope removal to
-            // targetAlbum so sibling album links stay intact, then re-add.
+            // UpdateTrackAlbum has no clearPosition flag; remove and re-add the
+            // targeted album link unconditionally without reading saved primary
+            // trackNumber/discNumber projections.
             await trackRepository.removeTrackAlbum(
               track.id,
-              albumId: targetAlbum.id,
+              albumId: normalizedTargetAlbumId,
             );
             try {
               await trackRepository.addTrackAlbum(
                 track.id,
-                targetAlbum.id,
+                normalizedTargetAlbumId,
                 position: null,
-                discNumber: track.discNumber ?? rollbackDiscNumber,
+                discNumber: track.discNumber,
               );
+              reconcileTargetedFallback = () async {
+                if (await isPrimaryTargetAlbum(normalizedTargetAlbumId)) {
+                  currentPersistedTrack = _withAlbumProjection(
+                    currentPersistedTrack,
+                    albumTitle: currentPersistedTrack.albumTitle,
+                    trackNumber: null,
+                    discNumber: track.discNumber,
+                  );
+                }
+              };
             } catch (_) {
+              var rolledBack = false;
               try {
                 await trackRepository.addTrackAlbum(
                   track.id,
-                  targetAlbum.id,
-                  position: rollbackTrackNumber,
-                  discNumber: rollbackDiscNumber,
+                  normalizedTargetAlbumId,
+                  position: previousTrackNumber,
+                  discNumber: previousDiscNumber,
                 );
+                rolledBack = true;
               } catch (_) {
                 // Best-effort rollback; preserve and rethrow original error.
+              }
+              if (!rolledBack) {
+                try {
+                  final refetched = await trackRepository.getTrack(track.id);
+                  currentPersistedTrack = hydrateArtistName(refetched);
+                } catch (_) {
+                  if (await isPrimaryTargetAlbum(normalizedTargetAlbumId)) {
+                    currentPersistedTrack = _withAlbumProjection(
+                      currentPersistedTrack,
+                      albumTitle: null,
+                      trackNumber: null,
+                      discNumber: null,
+                    );
+                  }
+                }
               }
               rethrow;
             }
           }
-        } else {
+        } else if (desiredAlbum.isEmpty) {
           if (currentAlbum.isNotEmpty) {
-            if (currentAlbum.toLowerCase() == desiredAlbum.toLowerCase()) {
-              previousAlbumId = targetAlbum.id;
-            } else {
-              try {
-                final prevAlbums = await albumRepository.getAlbumsByTitle(
-                  currentAlbum,
-                );
-                previousAlbumId = prevAlbums
-                    .where(
-                      (a) =>
-                          a.title.trim().toLowerCase() ==
-                          currentAlbum.toLowerCase(),
-                    )
-                    .firstOrNull
-                    ?.id;
-              } catch (_) {}
-            }
-            await trackRepository.removeTrackAlbum(track.id);
+            try {
+              final prevAlbums = await albumRepository.getAlbumsByTitle(
+                currentAlbum,
+              );
+              previousAlbumId = prevAlbums
+                  .where(
+                    (a) =>
+                        a.title.trim().toLowerCase() ==
+                        currentAlbum.toLowerCase(),
+                  )
+                  .firstOrNull
+                  ?.id;
+            } catch (_) {}
           }
+          await trackRepository.removeTrackAlbum(track.id);
+          currentPersistedTrack = _withAlbumProjection(
+            currentPersistedTrack,
+            albumTitle: null,
+            trackNumber: null,
+            discNumber: null,
+          );
+        } else {
+          final existingAlbums = await albumRepository.getAlbumsByTitle(
+            desiredAlbum,
+          );
+          Album? targetAlbum = existingAlbums
+              .where(
+                (a) =>
+                    a.title.trim().toLowerCase() == desiredAlbum.toLowerCase(),
+              )
+              .firstOrNull;
+          targetAlbum ??= await albumRepository.createAlbum(
+            Album(id: '', title: desiredAlbum),
+          );
+          resolvedTargetAlbumId = targetAlbum.id;
 
-          try {
-            await trackRepository.addTrackAlbum(
-              track.id,
-              targetAlbum.id,
-              position: track.trackNumber,
-              discNumber: track.discNumber,
-            );
-          } catch (_) {
-            if (previousAlbumId != null && previousAlbumId.isNotEmpty) {
+          if (!albumChanged) {
+            previousAlbumId = targetAlbum.id;
+            if (track.trackNumber != null) {
+              var insertedNewLink = false;
+              try {
+                await trackRepository.updateTrackAlbum(
+                  track.id,
+                  targetAlbum.id,
+                  position: track.trackNumber,
+                  discNumber: track.discNumber,
+                );
+              } on LyraBridgeException catch (e) {
+                if (e.code != 404) rethrow;
+                await trackRepository.addTrackAlbum(
+                  track.id,
+                  targetAlbum.id,
+                  position: track.trackNumber,
+                  discNumber: track.discNumber,
+                );
+                insertedNewLink = true;
+              }
+              currentPersistedTrack = _withAlbumProjection(
+                currentPersistedTrack,
+                albumTitle: targetAlbum.title,
+                trackNumber: track.trackNumber,
+                discNumber: insertedNewLink
+                    ? track.discNumber
+                    : (track.discNumber ?? rollbackDiscNumber),
+              );
+            } else {
+              // UpdateTrackAlbum has no clearPosition flag; scope removal to
+              // targetAlbum so sibling album links stay intact, then re-add.
+              await trackRepository.removeTrackAlbum(
+                track.id,
+                albumId: targetAlbum.id,
+              );
               try {
                 await trackRepository.addTrackAlbum(
                   track.id,
-                  previousAlbumId,
-                  position: rollbackTrackNumber,
-                  discNumber: rollbackDiscNumber,
+                  targetAlbum.id,
+                  position: null,
+                  discNumber: track.discNumber ?? rollbackDiscNumber,
+                );
+                currentPersistedTrack = _withAlbumProjection(
+                  currentPersistedTrack,
+                  albumTitle: targetAlbum.title,
+                  trackNumber: null,
+                  discNumber: track.discNumber ?? rollbackDiscNumber,
                 );
               } catch (_) {
-                // Best-effort rollback; preserve and rethrow original error.
+                var rolledBack = false;
+                try {
+                  await trackRepository.addTrackAlbum(
+                    track.id,
+                    targetAlbum.id,
+                    position: rollbackTrackNumber,
+                    discNumber: rollbackDiscNumber,
+                  );
+                  rolledBack = true;
+                } catch (_) {
+                  // Best-effort rollback; preserve and rethrow original error.
+                }
+                if (!rolledBack) {
+                  currentPersistedTrack = _withAlbumProjection(
+                    currentPersistedTrack,
+                    albumTitle: null,
+                    trackNumber: null,
+                    discNumber: null,
+                  );
+                }
+                rethrow;
               }
             }
-            rethrow;
+          } else {
+            if (currentAlbum.isNotEmpty) {
+              if (currentAlbum.toLowerCase() == desiredAlbum.toLowerCase()) {
+                previousAlbumId = targetAlbum.id;
+              } else {
+                try {
+                  final prevAlbums = await albumRepository.getAlbumsByTitle(
+                    currentAlbum,
+                  );
+                  previousAlbumId = prevAlbums
+                      .where(
+                        (a) =>
+                            a.title.trim().toLowerCase() ==
+                            currentAlbum.toLowerCase(),
+                      )
+                      .firstOrNull
+                      ?.id;
+                } catch (_) {}
+              }
+              await trackRepository.removeTrackAlbum(track.id);
+            }
+
+            try {
+              await trackRepository.addTrackAlbum(
+                track.id,
+                targetAlbum.id,
+                position: track.trackNumber,
+                discNumber: track.discNumber,
+              );
+              currentPersistedTrack = _withAlbumProjection(
+                currentPersistedTrack,
+                albumTitle: targetAlbum.title,
+                trackNumber: track.trackNumber,
+                discNumber: track.discNumber,
+              );
+            } catch (_) {
+              var rolledBack = false;
+              if (currentAlbum.isNotEmpty &&
+                  previousAlbumId != null &&
+                  previousAlbumId.isNotEmpty) {
+                try {
+                  await trackRepository.addTrackAlbum(
+                    track.id,
+                    previousAlbumId,
+                    position: rollbackTrackNumber,
+                    discNumber: rollbackDiscNumber,
+                  );
+                  rolledBack = true;
+                } catch (_) {
+                  // Best-effort rollback; preserve and rethrow original error.
+                }
+              }
+              if (currentAlbum.isNotEmpty && !rolledBack) {
+                currentPersistedTrack = _withAlbumProjection(
+                  currentPersistedTrack,
+                  albumTitle: null,
+                  trackNumber: null,
+                  discNumber: null,
+                );
+              }
+              rethrow;
+            }
           }
         }
+        _invalidateCoverKeys(
+          coverKeys: [
+            'track:${track.id}',
+            if (resolvedTargetAlbumId != null &&
+                resolvedTargetAlbumId.isNotEmpty)
+              'album:$resolvedTargetAlbumId',
+            if (previousAlbumId != null && previousAlbumId.isNotEmpty)
+              'album:$previousAlbumId',
+            for (final artistId in affectedArtistIds) 'artist:$artistId',
+          ],
+          tileEntityIds: [
+            if (resolvedTargetAlbumId != null &&
+                resolvedTargetAlbumId.isNotEmpty)
+              resolvedTargetAlbumId,
+            if (previousAlbumId != null && previousAlbumId.isNotEmpty)
+              previousAlbumId,
+            ...affectedArtistIds,
+          ],
+        );
+        coverInvalidated = true;
+        try {
+          final refetched = await trackRepository.getTrack(track.id);
+          currentPersistedTrack = hydrateArtistName(refetched);
+        } catch (_) {
+          // Best-effort post-commit refresh; committed writes already succeeded.
+          await reconcileTargetedFallback?.call();
+        }
+        return currentPersistedTrack;
       }
-      _invalidateCoverKeys(
-        coverKeys: [
-          'track:${track.id}',
-          if (resolvedTargetAlbumId != null && resolvedTargetAlbumId.isNotEmpty)
-            'album:$resolvedTargetAlbumId',
-          if (previousAlbumId != null && previousAlbumId.isNotEmpty)
-            'album:$previousAlbumId',
-        ],
-        tileEntityIds: [
-          if (resolvedTargetAlbumId != null && resolvedTargetAlbumId.isNotEmpty)
-            resolvedTargetAlbumId,
-          if (previousAlbumId != null && previousAlbumId.isNotEmpty)
-            previousAlbumId,
-        ],
-      );
-      return trackRepository.getTrack(track.id);
-    }
 
-    return saved;
+      if (artistSynced) {
+        _invalidateCoverKeys(
+          coverKeys: [
+            'track:${track.id}',
+            for (final artistId in affectedArtistIds) 'artist:$artistId',
+          ],
+          tileEntityIds: affectedArtistIds,
+        );
+        coverInvalidated = true;
+        try {
+          final refetched = await trackRepository.getTrack(track.id);
+          currentPersistedTrack = hydrateArtistName(refetched);
+        } catch (_) {
+          // Best-effort post-commit refresh; committed writes already succeeded.
+        }
+        return currentPersistedTrack;
+      }
+
+      return hydrateArtistName(saved);
+    } catch (e, st) {
+      failedAfterPersist = true;
+      Error.throwWithStackTrace(
+        _wrapPartialTrackUpdateError(
+          persistedTrack: currentPersistedTrack,
+          artistsSynced: artistSynced,
+          cause: e,
+        ),
+        st,
+      );
+    } finally {
+      if (!coverInvalidated &&
+          (failedAfterPersist ||
+              artistSynced ||
+              previousAlbumId != null ||
+              resolvedTargetAlbumId != null)) {
+        _invalidateCoverKeys(
+          coverKeys: [
+            'track:${track.id}',
+            if (resolvedTargetAlbumId != null &&
+                resolvedTargetAlbumId.isNotEmpty)
+              'album:$resolvedTargetAlbumId',
+            if (previousAlbumId != null && previousAlbumId.isNotEmpty)
+              'album:$previousAlbumId',
+            for (final artistId in affectedArtistIds) 'artist:$artistId',
+          ],
+          tileEntityIds: [
+            if (resolvedTargetAlbumId != null &&
+                resolvedTargetAlbumId.isNotEmpty)
+              resolvedTargetAlbumId,
+            if (previousAlbumId != null && previousAlbumId.isNotEmpty)
+              previousAlbumId,
+            ...affectedArtistIds,
+          ],
+        );
+      }
+    }
   }
 
   @override
@@ -1209,10 +1575,7 @@ class CoreMusicService implements MusicService {
     required String entityId,
     required String textHash,
   }) {
-    return textRepository.unlinkText(
-      entityId: entityId,
-      textHash: textHash,
-    );
+    return textRepository.unlinkText(entityId: entityId, textHash: textHash);
   }
 
   @override
@@ -1425,5 +1788,131 @@ class CoreMusicService implements MusicService {
   @override
   Future<List<Album>> getArtistAlbums(String artistId) {
     return artistRepository.getArtistAlbums(artistId);
+  }
+
+  @override
+  Future<List<TrackArtistCredit>> getTrackArtists(String trackId) {
+    return trackRepository.getTrackArtists(trackId);
+  }
+
+  @override
+  Future<List<TrackArtistCredit>> setTrackArtists(
+    String trackId,
+    List<TrackArtistInput> artists,
+  ) async {
+    final affectedArtistIds = <String>{};
+    var preFetchSucceeded = false;
+    try {
+      final previous = await trackRepository.getTrackArtists(trackId);
+      preFetchSucceeded = true;
+      for (final credit in previous) {
+        final id = credit.artistId.trim();
+        if (id.isNotEmpty) affectedArtistIds.add(id);
+      }
+    } catch (_) {
+      // Best-effort pre-fetch so cache invalidation never blocks writes.
+    }
+    for (final input in artists) {
+      final id = input.artistId?.trim();
+      if (id != null && id.isNotEmpty) affectedArtistIds.add(id);
+    }
+    final result = await trackRepository.setTrackArtists(trackId, artists);
+    for (final credit in result) {
+      final id = credit.artistId.trim();
+      if (id.isNotEmpty) affectedArtistIds.add(id);
+    }
+    if (!preFetchSucceeded) {
+      // Previous artist IDs are unknown; clear all cover/collage caches so
+      // removed artists cannot remain permanently stale.
+      clearCoverCache();
+    } else {
+      _invalidateCoverKeys(
+        coverKeys: [
+          'track:$trackId',
+          for (final artistId in affectedArtistIds) 'artist:$artistId',
+        ],
+        tileEntityIds: affectedArtistIds,
+      );
+    }
+    return result;
+  }
+
+  @override
+  Future<List<ArtistAlias>> listArtistAliases({String? artistId}) {
+    return artistRepository.listAliases(artistId: artistId);
+  }
+
+  @override
+  Future<ArtistAlias> addArtistAlias({
+    required String artistId,
+    required String aliasName,
+    String source = 'manual',
+  }) {
+    return artistRepository.addAlias(
+      artistId: artistId,
+      aliasName: aliasName,
+      source: source,
+    );
+  }
+
+  @override
+  Future<void> removeArtistAlias(String aliasId) {
+    return artistRepository.removeAlias(aliasId);
+  }
+
+  @override
+  Future<ArtistNameResolution> resolveArtistName(String name) {
+    return artistRepository.resolveName(name);
+  }
+
+  @override
+  Future<MergeArtistPreview> getMergeArtistPreview({
+    required String targetArtistId,
+    required List<String> sourceArtistIds,
+    bool recordSourceNamesAsAliases = true,
+    bool preferTargetRoleOnConflict = true,
+  }) {
+    return artistRepository.getMergeArtistPreview(
+      targetArtistId: targetArtistId,
+      sourceArtistIds: sourceArtistIds,
+      recordSourceNamesAsAliases: recordSourceNamesAsAliases,
+      preferTargetRoleOnConflict: preferTargetRoleOnConflict,
+    );
+  }
+
+  @override
+  Future<MergeArtistResult> mergeArtist({
+    required String targetArtistId,
+    required List<String> sourceArtistIds,
+    bool recordSourceNamesAsAliases = true,
+    bool preferTargetRoleOnConflict = true,
+  }) async {
+    final result = await artistRepository.mergeArtist(
+      targetArtistId: targetArtistId,
+      sourceArtistIds: sourceArtistIds,
+      recordSourceNamesAsAliases: recordSourceNamesAsAliases,
+      preferTargetRoleOnConflict: preferTargetRoleOnConflict,
+    );
+    clearCoverCache();
+    return result;
+  }
+
+  @override
+  Future<SplitArtistResult> splitArtist({
+    required String sourceArtistId,
+    required List<TrackArtistInput> targets,
+    List<AliasRecordInput>? aliasesToRecord,
+    bool deleteSourceIfEmpty = true,
+    List<String>? trackIds,
+  }) async {
+    final result = await artistRepository.splitArtist(
+      sourceArtistId: sourceArtistId,
+      targets: targets,
+      aliasesToRecord: aliasesToRecord,
+      deleteSourceIfEmpty: deleteSourceIfEmpty,
+      trackIds: trackIds,
+    );
+    clearCoverCache();
+    return result;
   }
 }
