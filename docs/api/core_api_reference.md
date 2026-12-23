@@ -8,7 +8,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 版本：`v1.0.0`  
 適用核心：`Lyra Core Engine`  
-最後更新時間：2026-12-13
+最後更新時間：2026-12-23
 
 ---
 
@@ -190,7 +190,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 
 ## 2. 指令索引 (Command Index)
 
-本索引完整列出目前於 `CommandRegistry` 註冊之全部 **111 個核心指令**（包含 67 個既有向下相容的 PascalCase 指令，以及 44 個 `domain.snake_case` 指令；所有新增指令均遵循 [ADR 0003](../adr/0003-core-rpc-naming-convention.md) 統一採用 `domain.snake_case`）：
+本索引完整列出目前於 `CommandRegistry` 註冊之全部 **120 個核心指令**（包含 67 個既有向下相容的 PascalCase 指令，以及 53 個 `domain.snake_case` 指令；所有新增指令均遵循 [ADR 0003](../adr/0003-core-rpc-naming-convention.md) 統一採用 `domain.snake_case`）：
 
 | # | 領域分類 | 指令名稱 (Command) | 說明 |
 | :---: | :--- | :--- | :--- |
@@ -282,7 +282,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 86 | CAS Maintenance | `cas.verify_all` | 掃描並以 SHA-256 驗證全部 CAS 檔案完整性 |
 | 87 | CAS Maintenance | `cas.prune_orphans` | 乾跑列舉或清理未被引用的孤兒 CAS 資產（支援 `file_hashes` 與選填上層 `Audio`/`Image`/`Text` 回收旗標） |
 | 88 | CAS Maintenance | `cas.clear_waveforms` | 清除本機波形快取目錄中之 `.bin` 快取檔 |
-| 89 | Database | `db.stats` | 取得 SQLite 檔案容量、WAL、Schema 版本與全部 20 張資料表筆數統計 |
+| 89 | Database | `db.stats` | 取得 SQLite 檔案容量、WAL、Schema 版本與全部 21 張資料表筆數統計（含 `Artist_Alias`） |
 | 90 | Database | `db.browse_table` | 透過編譯期白名單安全分頁瀏覽與搜尋指定資料表列資料 |
 | 91 | Database | `db.checkpoint` | 執行 `PRAGMA wal_checkpoint(TRUNCATE)` 刷回 WAL 頁框 |
 | 92 | Database | `db.vacuum` | 執行 `VACUUM` 壓縮重整資料庫檔案並回收閒置空間 |
@@ -307,6 +307,13 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 111 | Track | `track.get_by_pcm_hash` | 依 `pcm_hash` 唯讀查詢參照該聲學實體之曲目清單 |
 | 112 | Track-Artist | `track.get_artists` | 依標準優先順序唯讀查詢曲目所有關聯演出者 |
 | 113 | Track-Artist | `track.set_artists` | 原子替換曲目的完整演出者名單 |
+| 114 | Artist | `artist.list_aliases` | 查詢演出者別名清單（支援選填 `artist_id` 過濾） |
+| 115 | Artist | `artist.add_alias` | 為指定演出者新增別名（拒絕自我別名與同演出者重複正規化別名） |
+| 116 | Artist | `artist.remove_alias` | 移除指定演出者別名並更新所屬實體 `Entity.updated_at` |
+| 117 | Artist | `artist.resolve_name` | 依正規化規則解析演出者名稱（比對主名與別名） |
+| 118 | Artist | `artist.preview_merge` | 唯讀預覽合併演出者之曲目遷移、角色／順位衝突、附屬資產與別名變更 |
+| 119 | Artist | `artist.merge` | 於單一原子交易內將多個來源演出者合併至目標演出者 |
+| 120 | Artist | `artist.split` | 於單一原子交易內將複合演出者拆分並重掛至多個目標演出者 |
 
 ---
 
@@ -322,17 +329,17 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 欄位 | 型別 | 必填 | 邊界與說明 |
 | :--- | :--- | :---: | :--- |
 | `pcm_hash` | `string` | 是 | 64 字元長度之十六進位 SHA-256 PCM 雜湊值。 |
-| `title` | `string` | 否 | 曲目標題。 |
-| `work_id` | `string` | 否 | 所屬音樂作品 UUID。 |
-| `recording_year` | `integer` | 否 | 錄音年份（1 ~ 9999）。 |
+| `title` | `string` | 否 | 曲目標題（單行字串，上限 `512` bytes，不可為 `null`）。 |
+| `work_id` | `string` | 否 | 所屬音樂作品 UUID（不可為 `null`）。 |
+| `recording_year` | `integer` | 否 | 錄音年份（1 ~ 3000）。 |
 | `recording_month` | `integer` | 否 | 錄音月份（1 ~ 12）。 |
 | `recording_day` | `integer` | 否 | 錄音日期（1 ~ 31）。 |
-| `recording_location` | `string` | 否 | 錄音地點文字說明。 |
-| `duration` | `integer` | 否 | 曲目長度（毫秒）。 |
-| `isrc` | `string` | 否 | 國際標準錄音代碼 (ISRC)。 |
-| `musicbrainz_id` | `string` | 否 | MusicBrainz Recording ID。 |
-| `ytm_id` | `string` | 否 | YouTube Music 識別碼。 |
-| `spotify_id` | `string` | 否 | Spotify 識別碼。 |
+| `recording_location` | `string` | 否 | 錄音地點文字說明（單行字串，上限 `512` bytes，不可為 `null`）。 |
+| `duration` | `integer` | 否 | 曲目長度（毫秒，`0..4294967295` / `uint32_t`，不可為 `null`）。 |
+| `isrc` | `string` | 否 | 國際標準錄音代碼 (ISRC)（單行字串，上限 `512` bytes，不可為 `null`）。 |
+| `musicbrainz_id` | `string` | 否 | MusicBrainz Recording ID（單行字串，上限 `512` bytes，不可為 `null`）。 |
+| `ytm_id` | `string` | 否 | YouTube Music 識別碼（單行字串，上限 `512` bytes，不可為 `null`）。 |
+| `spotify_id` | `string` | 否 | Spotify 識別碼（單行字串，上限 `512` bytes，不可為 `null`）。 |
 
 **Response 範例 (`code: 201`)**
 ```json
@@ -347,7 +354,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 }
 ```
 
-**常見 Error Types**：`MissingParameter`, `InvalidValue`, `WorkNotFound`, `DatabaseError`
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `AudioNotFound`, `WorkNotFound`, `DatabaseError`
 
 ---
 
@@ -360,7 +367,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | :--- | :--- | :---: | :--- |
 | `id` | `string` | 是 | 曲目 UUID。 |
 | `work_id` | `string \| null` | 否 | 關聯之 Work UUID；顯式傳入 `null` 可解除曲目與 Work 之關聯（空字串 `""` 將回傳 `InvalidValue`）。 |
-| 其餘欄位 | - | 否 | 同 `CreateTrack`（至少需提供一項欲更新欄位）。 |
+| 其餘欄位 | - | 否 | 同 `CreateTrack`（至少需提供一項欲更新欄位；所有選填欄位皆不可為 `null`，僅 `work_id` 例外）。 |
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -373,7 +380,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 }
 ```
 
-**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `WorkNotFound`, `DatabaseError`
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `TrackNotFound`, `AudioNotFound`, `WorkNotFound`, `DatabaseError`
 
 ---
 
@@ -468,13 +475,13 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 ---
 
 #### `track.get_by_pcm_hash`
-依 `pcm_hash`（自動去除前後空白，不可為空白字串）唯讀查詢所有目前參照該聲學實體的曲目清單。
+依 `pcm_hash`（自動去除前後空白後須為 64 字元小寫十六進位 SHA-256 字串 `[0-9a-f]{64}`）唯讀查詢所有目前參照該聲學實體的曲目清單。
 
 **Request 參數**
 
 | 欄位 | 型別 | 必填 | 邊界與說明 |
 | :--- | :--- | :---: | :--- |
-| `pcm_hash` | `string` | 是 | 聲學實體 PCM 雜湊值（單行字串，會去除前後空白）。 |
+| `pcm_hash` | `string` | 是 | 聲學實體 PCM 雜湊值（單行字串，會去除前後空白，須為 64 字元小寫十六進位 SHA-256 `[0-9a-f]{64}`）。 |
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -524,6 +531,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
     "already_in_cas": false,
     "duration": 214.5,
     "sample_rate": 44100,
+    "bit_depth": 16,
     "channels": 2,
     "format": "FLAC",
     "title": "Nocturne in E-flat major",
@@ -627,6 +635,10 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 }
 ```
 
+**回應欄位補充**：
+- `artist_ids` (`string[]`, 選填)：本次匯入實際關聯之全部演出者 UUID 清單（依角色權重與順序排列；無關聯演出者時省略此欄位）。
+- `work_id` (`string`, 選填)：透過 `work_override` 建立或比對關聯之音樂作品 UUID（未關聯作品時省略此欄位，不回傳 `null`）。
+
 **常見 Error Types**：`MissingParameter`, `InvalidValue`（檔案不存在、參數型別/空值不符或格式無法解碼）, `OutOfRange`（`track_number_override < 1`、`position < 0` 或陣列超過筆數上限）, `ArtistNotFound`, `Conflict`（演出者名稱或別名對應至多位既有藝人造成歧義）, `OperationFailed`, `DatabaseError`
 
 ---
@@ -640,10 +652,10 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 
 | 欄位 | 型別 | 必填 | 邊界與說明 |
 | :--- | :--- | :---: | :--- |
-| `name` | `string` | 是 | 演出者名稱。 |
-| `musicbrainz_id` | `string` | 否 | MusicBrainz Artist ID。 |
-| `ytm_id` | `string` | 否 | YouTube Music Channel ID。 |
-| `spotify_id` | `string` | 否 | Spotify Artist ID。 |
+| `name` | `string` | 是 | 演出者名稱（單行字串，上限 `512` bytes，不可為純空白）。 |
+| `musicbrainz_id` | `string` | 否 | MusicBrainz Artist ID（單行字串，上限 `512` bytes，不可為 `null` 或純空白）。 |
+| `ytm_id` | `string` | 否 | YouTube Music Channel ID（單行字串，上限 `512` bytes，不可為 `null` 或純空白）。 |
+| `spotify_id` | `string` | 否 | Spotify Artist ID（單行字串，上限 `512` bytes，不可為 `null` 或純空白）。 |
 
 **Response 範例 (`code: 201`)**
 ```json
@@ -669,7 +681,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 欄位 | 型別 | 必填 | 邊界與說明 |
 | :--- | :--- | :---: | :--- |
 | `id` | `string` | 是 | 演出者 UUID。 |
-| 其餘欄位 | - | 否 | 同 `CreateArtist`（至少提供一項欲更新欄位）。 |
+| 其餘欄位 | - | 否 | 同 `CreateArtist`（至少提供一項欲更新欄位；所有選填欄位皆不可為 `null`）。 |
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -682,7 +694,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 }
 ```
 
-**常見 Error Types**：`ArtistNotFound`, `InvalidValue`, `DatabaseError`
+**常見 Error Types**：`MissingParameter`, `ArtistNotFound`, `InvalidValue`, `DatabaseError`
 
 ---
 
@@ -739,7 +751,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 #### `GetArtistsByName`
 依名稱精確搜尋演出者。
 
-**Request 參數**：`name` (`string`, 必填)。
+**Request 參數**：`name` (`string`, 必填，單行非空白字串、上限 512 bytes；查詢前會自動裁切前後 Unicode 空白)。
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -754,7 +766,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 }
 ```
 
-**常見 Error Types**：`MissingParameter`, `DatabaseError`
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `DatabaseError`
 
 ---
 
@@ -833,6 +845,246 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 ```
 
 **常見 Error Types**：`MissingParameter`, `InvalidValue`, `ArtistNotFound`, `DatabaseError`
+
+---
+
+#### `artist.list_aliases`
+查詢演出者別名清單（可選依 `artist_id` 過濾）。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `artist_id` | `string` | 否 | 演出者 UUID（不可為 `null`；若指定不存在的 `artist_id` 回傳 `404 ArtistNotFound`）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "aliases": [
+      {
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
+        "artist_name": "YOASOBI",
+        "alias_name": "ヨアソビ",
+        "alias_normalized": "ヨアソビ",
+        "source": "manual",
+        "created_at": "2026-12-23 08:00:00"
+      }
+    ]
+  }
+}
+```
+
+**常見 Error Types**：`InvalidValue`, `ArtistNotFound`, `DatabaseError`
+
+---
+
+#### `artist.add_alias`
+為指定演出者新增別名，並於同一交易內更新所屬演出者之 `Entity.updated_at`。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `artist_id` | `string` | 是 | 演出者 UUID。 |
+| `alias_name` | `string` | 是 | 別名字串（非空白單行字串，上限 `512` bytes；正規化後不得與該演出者主名相同，否則回傳 `400 InvalidValue`）。 |
+| `source` | `string` | 否 | 別名來源列舉：`manual`（預設）、`merge`、`llm_confirmed`、`import`（不可為 `null`）。 |
+
+**規則**：
+- 同一演出者不得重複新增相同正規化別名（複合鍵 `UNIQUE(artist_id, alias_normalized)`），重複時回傳 `409 Conflict`。
+- 不同演出者允許共用相同正規化別名。
+
+**Response 範例 (`code: 201`)**
+```json
+{
+  "code": 201,
+  "data": {
+    "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+    "artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
+    "artist_name": "YOASOBI",
+    "alias_name": "ヨアソビ",
+    "alias_normalized": "ヨアソビ",
+    "source": "manual",
+    "created_at": "2026-12-23 08:00:00"
+  },
+  "message": "Add Artist_Alias success."
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `ArtistNotFound`, `Conflict`, `DatabaseError`
+
+---
+
+#### `artist.remove_alias`
+於單一交易內刪除指定演出者別名，並更新所屬演出者之 `Entity.updated_at`。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `alias_id` | `string` | 是 | 別名 UUID。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "alias_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+  },
+  "message": "Remove Artist_Alias success."
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `NotFound`, `DatabaseError`
+
+---
+
+#### `artist.resolve_name`
+依 Unicode NFC、大小寫折疊與空白折疊正規化規則解析演出者名稱，同時比對主名（`Artist.name`）與別名（`Artist_Alias.alias_normalized`）。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `name` | `string` | 是 | 待解析名稱（非空白單行字串，上限 `512` bytes）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "normalized": "ヨアソビ",
+    "matches": [
+      {
+        "artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
+        "name": "YOASOBI",
+        "matched_via": "alias",
+        "alias_name": "ヨアソビ"
+      }
+    ]
+  }
+}
+```
+- `matches` 為空陣列表示無命中、1 筆表示唯一命中、`>= 2` 筆表示歧義；`matched_via` 為 `"canonical"` 或 `"alias"`（僅 `"alias"` 時包含 `alias_name`）。
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `DatabaseError`
+
+---
+
+#### `artist.preview_merge`
+唯讀預覽將多個來源演出者合併至目標演出者之影響範圍，絕不寫入資料庫。所有涉及多演出者合併與衝突解決的 API 均遵循角色優先級權重：`main > featured > remixer > producer > conductor > performer > engineer`。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `target_artist_id` | `string` | 是 | 目標演出者 UUID。 |
+| `source_artist_ids` | `array<string>` | 是 | 來源演出者 UUID 陣列（1 ~ `128` 筆；不可為空且不可包含 `target_artist_id`）。 |
+| `record_source_names_as_aliases` | `boolean` | 否 | 是否將來源演出者主名列入 `aliases_to_add`（預設 `true`，不可為 `null`；與 `artist.merge` 行為完全一致）。 |
+| `prefer_target_role_on_conflict` | `boolean` | 否 | 目標與來源同處於同一曲目時，是否優先保留目標角色與順位（預設 `true`，不可為 `null`）。為 `false` 時依角色優先級權重（同權重取較小 `position`）決定勝出結果。 |
+
+**衝突回報規則**：
+- `role_conflicts` 依 `(track_id ASC, source_artist_id ASC)` 排序。
+- 當目標與來源之角色不同時一律回報；當 `prefer_target_role_on_conflict` 為 `false` 且同角色下來源具有更佳 `position`（非 `null` 優於 `null`，較小值優先）時，亦會回報為衝突並於項目中附帶選填欄位 `target_position`、`source_position`、`resolved_position`。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "migrated_track_count": 3,
+    "role_conflicts": [
+      {
+        "track_id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
+        "target_role": "featured",
+        "source_artist_id": "11111111-2222-4333-8444-555555555555",
+        "source_role": "main",
+        "resolved_role": "featured",
+        "target_position": 1,
+        "source_position": 0,
+        "resolved_position": 1
+      }
+    ],
+    "merged_image_count": 1,
+    "merged_tag_count": 2,
+    "merged_text_count": 0,
+    "aliases_to_add": ["Existing Source Alias", "Source Artist Name"]
+  }
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `ArtistNotFound`, `DatabaseError`
+
+---
+
+#### `artist.merge`
+於單一原子交易內將多個來源演出者合併至目標演出者：
+1. 遷移 `Track_Artist`（預設保留目標角色與順位；當 `prefer_target_role_on_conflict: false` 時依角色優先級權重與較小 `position` 更新）。
+2. 合併附屬資產：對目標尚未持有的圖片與文本雜湊，跨來源依確定性角色優先級（`Entity_Images`：`artist_avatar > artist_banner > artist_logo > front > ...`；`Entity_Text`：`biography > description > liner_notes > credits > lyrics > ...`）選出最高優先角色寫入目標；`Entity_Tag` 則以 `INSERT OR IGNORE` 合併。
+3. 轉移來源別名，並於 `record_source_names_as_aliases: true` 時將來源主名記錄為 `'merge'` 別名（自動排除與目標主名或既有別名正規化重複者）。
+4. 刪除來源 `Artist` 與 `Entity`，最後更新目標與受影響曲目之 `Entity.updated_at`。
+
+**Request 參數**：同 `artist.preview_merge`。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "target_artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
+    "merged_source_artist_ids": [
+      "11111111-2222-4333-8444-555555555555"
+    ],
+    "migrated_track_count": 3,
+    "merged_image_count": 1,
+    "merged_tag_count": 2,
+    "merged_text_count": 0,
+    "aliases_added": ["Existing Source Alias", "Source Artist Name"]
+  }
+}
+```
+- `aliases_added` (`string[]`)：本次合併實際新增寫入 `Artist_Alias` 之別名字串陣列（非整數計數）。
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `ArtistNotFound`, `DatabaseError`
+
+---
+
+#### `artist.split`
+於單一原子交易內將複合演出者之受影響曲目改掛至多個目標演出者。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `source_artist_id` | `string` | 是 | 欲拆分之來源演出者 UUID。 |
+| `targets` | `array<object>` | 是 | 目標演出者清單（1 ~ `128` 筆）；每筆須互斥提供 `artist_id`（UUID）或 `name`（非空白單行字串 ≤ `512`），選填 `role`（省略時繼承來源於該曲目之角色）與 `position`（整數 `>= 0`，不可為 `null`，省略時繼承來源順位）。任何解析至 `source_artist_id` 自身的目標均回傳 `400 InvalidValue`。 |
+| `aliases_to_record` | `array<object>` | 否 | 同步登錄之別名清單（上限 `128` 筆）；每筆必填 `alias_name`（非空白單行字串 ≤ `512`），互斥提供 `artist_id` 或 `canonical_artist_name`，選填 `source`（預設 `"manual"`；與 `ImportTrack` 預設 `"import"` 不同）。若 `alias_name` 正規化後與目標主名相同（自我別名），回傳 `400 InvalidValue` 並完整回滾。 |
+| `delete_source_if_empty` | `boolean` | 否 | 拆分後若來源演出者於 `Track_Artist`、`Artist_Alias`、`Entity_Images`、`Entity_Tag`、`Entity_Text` 全部 5 張參照表皆無任何剩餘關聯，則刪除來源 `Artist` 與 `Entity`（預設 `true`，不可為 `null`）。 |
+| `track_ids` | `array<string>` | 否 | 僅拆分指定曲目 UUID 清單（1 ~ `1000` 筆；傳入空陣列 `[]` 回傳 `400 InvalidValue`）。 |
+
+**零匹配（Zero-Match）行為**：
+- 若沒有任何曲目命中 `source_artist_id`（或指定的 `track_ids` 過濾條件），將提早回傳 `affected_track_count: 0`、`source_deleted: false`：不會建立新的目標演出者（避免孤兒實體）且略過 `delete_source_if_empty`，但仍會先驗證所有 `aliases_to_record` 目標（不存在回傳 `404 ArtistNotFound`，歧義回傳 `409 Conflict`），並將指向既有演出者的有效別名實際寫入 `Artist_Alias`。
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "source_artist_id": "11111111-2222-4333-8444-555555555555",
+    "source_deleted": true,
+    "affected_track_count": 2,
+    "target_artist_ids": [
+      "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
+      "9a8b7c6d-5e4f-4321-8765-43210fedcba9"
+    ],
+    "aliases_added": ["Alias A"]
+  }
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `ArtistNotFound`, `TrackNotFound`, `Conflict`（`targets[].name` 命中多個主名或共用別名演出者，或 `aliases_to_record[].canonical_artist_name` 命中多個主名演出者）, `DatabaseError`
 
 ---
 
@@ -1831,7 +2083,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 }
 ```
 
-**常見 Error Types**：`TrackNotFound`, `ArtistNotFound`, `InvalidValue`, `OutOfRange`, `DatabaseError`
+**常見 Error Types**：`MissingParameter`, `TrackNotFound`, `ArtistNotFound`, `InvalidValue`, `OutOfRange`, `DatabaseError`
 
 ---
 
@@ -1951,7 +2203,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ---
 
 #### `AddTrackAlbum`
-建立曲目與專輯之收錄關聯並可指定曲序。
+建立曲目與專輯之收錄關聯並可指定曲序與碟片編號（Schema v2）。
 
 **Request 參數**
 
@@ -1959,7 +2211,8 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 | :--- | :--- | :---: | :--- |
 | `track_id` | `string` | 是 | 曲目 UUID。 |
 | `album_id` | `string` | 是 | 專輯 UUID。 |
-| `position` | `integer` | 否 | 曲目在專輯中的曲序編號（`int32` 範圍）。 |
+| `position` | `integer` | 否 | 曲目在專輯中的曲序編號（`int32` 範圍，不可為 `null`）。 |
+| `disc_number` | `integer` | 否 | 曲目所在碟片編號（`1..INT32_MAX`，不可為 `null`）。 |
 
 **Response 範例 (`code: 201`)**
 ```json
@@ -1968,13 +2221,14 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
   "data": {
     "track_id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
     "album_id": "9f8e7d6c-5b4a-3210-fedc-ba9876543210",
-    "position": 1
+    "position": 1,
+    "disc_number": 1
   },
   "message": "Add Track_Album success."
 }
 ```
 
-**常見 Error Types**：`MissingParameter`, `InvalidValue`, `TrackNotFound`, `AlbumNotFound`, `DatabaseError`
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `TrackNotFound`, `AlbumNotFound`, `DatabaseError`
 
 ---
 
@@ -2003,7 +2257,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 }
 ```
 
-**常見 Error Types**：`MissingParameter`, `InvalidValue`, `RelationNotFound`, `DatabaseError`
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `RelationNotFound`, `DatabaseError`
 
 ---
 
@@ -3116,7 +3370,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 提供 SQLite 資料庫狀態診斷、編譯期白名單安全資料表瀏覽、WAL Checkpoint、VACUUM 與完整性檢查。
 
 #### `db.stats`
-取得 SQLite 檔案容量、WAL 狀態、可回收空間、頁面統計、`schema_version`、`sqlite_version` 與全部 20 張白名單資料表的記錄筆數統計。
+取得 SQLite 檔案容量、WAL 狀態、可回收空間、頁面統計、`schema_version`、`sqlite_version` 與全部 21 張白名單資料表的記錄筆數統計（含 `Artist_Alias`）。
 
 **Request 參數**：無參數 (`{}`)。
 
@@ -3133,7 +3387,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
     "integrity_status": "OK",
     "page_size_bytes": 4096,
     "page_count": 1024,
-    "schema_version": 1,
+    "schema_version": 3,
     "sqlite_version": "3.46.1",
     "journal_mode": "wal",
     "table_stats": [
@@ -3154,7 +3408,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 ---
 
 #### `db.browse_table`
-透過編譯期靜態白名單（`DatabaseMaintenanceService::kAllowedTables`，共 20 張表）安全分頁瀏覽指定資料表列資料，並支援全欄位轉文字跳脫 `LIKE` 搜尋。
+透過編譯期靜態白名單（`DatabaseMaintenanceService::kAllowedTables`，共 21 張表，含 `Artist_Alias`）安全分頁瀏覽指定資料表列資料，並支援全欄位轉文字跳脫 `LIKE` 搜尋。
 
 **Request 參數**
 

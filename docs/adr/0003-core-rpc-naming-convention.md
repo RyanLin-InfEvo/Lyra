@@ -13,7 +13,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 背景與問題脈絡 (Context)
 
-隨著 Lyra Core 的指令集成長至 106 個已註冊 RPC（位於 `core/src/handlers/*_handlers.cpp`），指令命名在歷史演進過程中出現兩套並行的風格：
+隨著 Lyra Core 的指令集於本 ADR 撰寫基準時成長至 106 個已註冊 RPC（截至 Phase 2 完成已擴展至 120 個：67 個 PascalCase + 53 個 `domain.snake_case`，詳見 [core_api_reference.md](../api/core_api_reference.md)），指令命名在歷史演進過程中出現兩套並行的風格：
 
 1. **早期實體與關聯 CRUD（67 個指令）**：採用 `VerbNoun` 形式的 **PascalCase**，包含：
    - `album_handlers.cpp`（7 個：`CreateAlbum`, `UpdateAlbum`, `GetAlbum`, `ListAlbums`, `DeleteAlbum`, `GetAlbumTracks`, `GetAlbumsByTitle`）
@@ -44,10 +44,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
    - 自 Phase 1.5 的 `library.query_tracks` 與 Phase 2 起，所有新註冊的 Core RPC 指令 **必須** 遵循 `<domain>.<verb_noun>` 的全小寫 `domain.snake_case` 命名規範，與既有 `audio.*`、`cas.*`、`db.*`、`tag.*`、`text.*`、`source_data.*`、`system.*` 保持一致。
    - `<domain>` 應對應邏輯領域單數名詞或子系統前綴（例如 `library.*`、`track.*`、`artist.*`、`album.*`、`work.*`、`playlist.*`、`audio.*`、`cas.*`、`db.*`、`tag.*`、`text.*`、`source_data.*`、`system.*`）。
    - `<verb_noun>` 使用精確且語意對稱的動作詞（如 `get_*`、`list_*`、`query_*`、`set_*`、`add_*`、`remove_*`、`preview_*`、`merge`、`split`、`resolve_*`）。
-   - Phase 2 新增指令依本規範定案為：
-     - `track.get_artists`、`track.get_tracks_artists`、`track.set_artists`
-     - `artist.list_aliases`、`artist.add_alias`、`artist.remove_alias`、`artist.resolve_name`
-     - `artist.preview_merge`、`artist.merge`、`artist.preview_split`、`artist.split`
+   - Phase 2 依本規範已實作 9 個新增指令（另有 2 個延後實作）：
+     - 已實作（9 個）：
+       - `track.get_artists`、`track.set_artists`
+       - `artist.list_aliases`、`artist.add_alias`、`artist.remove_alias`、`artist.resolve_name`
+       - `artist.preview_merge`、`artist.merge`、`artist.split`
+     - 規劃保留／尚未實作（Deferred，2 個）：`track.get_tracks_artists`、`artist.preview_split`
 
 2. **嚴格保留既有 67 個 PascalCase 指令之向下相容性 (Strict Backwards Compatibility)**：
    - 既有已註冊的 67 個 PascalCase 指令**不得進行破壞性更名或移除**。
