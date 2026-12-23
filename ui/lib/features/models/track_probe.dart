@@ -2,9 +2,43 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'dart:convert';
-import 'dart:typed_data';
 
-/// Per-field boolean toggles passed to Core `ImportTrack` RPC.
+import 'package:flutter/foundation.dart';
+
+import 'artist_governance.dart';
+
+const double _kMaxSafeDoubleInt = 9007199254740991.0;
+
+int? _parseSafeInt(dynamic value) {
+  if (value == null) return null;
+  if (value is int) return value;
+  if (value is num) {
+    final d = value.toDouble();
+    if (!d.isFinite ||
+        d != d.truncateToDouble() ||
+        d.abs() > _kMaxSafeDoubleInt) {
+      return null;
+    }
+    return d.toInt();
+  }
+  if (value is String) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return null;
+    final parsedInt = int.tryParse(trimmed);
+    if (parsedInt != null) return parsedInt;
+    final parsedDouble = double.tryParse(trimmed);
+    if (parsedDouble != null &&
+        parsedDouble.isFinite &&
+        parsedDouble == parsedDouble.truncateToDouble() &&
+        parsedDouble.abs() <= _kMaxSafeDoubleInt) {
+      return parsedDouble.toInt();
+    }
+  }
+  return null;
+}
+
+/// Per-field boolean toggles and Phase 2 overrides passed to Core `ImportTrack` RPC.
+@immutable
 class ImportEmbeddedFlags {
   final bool importEmbeddedTitle;
   final bool importEmbeddedArtist;
@@ -12,8 +46,17 @@ class ImportEmbeddedFlags {
   final bool importEmbeddedDate;
   final bool importEmbeddedCover;
   final bool importEmbeddedLyrics;
+  final bool importEmbeddedTrackNumber;
   final String? sourceType;
   final String? note;
+
+  /// Optional Phase 2 explicit overrides.
+  final String? titleOverride;
+  final String? albumOverride;
+  final String? workOverride;
+  final int? trackNumberOverride;
+  final List<TrackArtistInput>? artistsOverride;
+  final List<AliasRecordInput>? aliasesToRecord;
 
   const ImportEmbeddedFlags({
     this.importEmbeddedTitle = true,
@@ -22,8 +65,15 @@ class ImportEmbeddedFlags {
     this.importEmbeddedDate = true,
     this.importEmbeddedCover = true,
     this.importEmbeddedLyrics = true,
+    this.importEmbeddedTrackNumber = true,
     this.sourceType,
     this.note,
+    this.titleOverride,
+    this.albumOverride,
+    this.workOverride,
+    this.trackNumberOverride,
+    this.artistsOverride,
+    this.aliasesToRecord,
   });
 
   ImportEmbeddedFlags copyWith({
@@ -33,8 +83,21 @@ class ImportEmbeddedFlags {
     bool? importEmbeddedDate,
     bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
+    bool? importEmbeddedTrackNumber,
     String? sourceType,
     String? note,
+    String? titleOverride,
+    String? albumOverride,
+    String? workOverride,
+    int? trackNumberOverride,
+    List<TrackArtistInput>? artistsOverride,
+    List<AliasRecordInput>? aliasesToRecord,
+    bool clearTitleOverride = false,
+    bool clearAlbumOverride = false,
+    bool clearWorkOverride = false,
+    bool clearTrackNumberOverride = false,
+    bool clearArtistsOverride = false,
+    bool clearAliasesToRecord = false,
   }) {
     return ImportEmbeddedFlags(
       importEmbeddedTitle: importEmbeddedTitle ?? this.importEmbeddedTitle,
@@ -43,10 +106,74 @@ class ImportEmbeddedFlags {
       importEmbeddedDate: importEmbeddedDate ?? this.importEmbeddedDate,
       importEmbeddedCover: importEmbeddedCover ?? this.importEmbeddedCover,
       importEmbeddedLyrics: importEmbeddedLyrics ?? this.importEmbeddedLyrics,
+      importEmbeddedTrackNumber:
+          importEmbeddedTrackNumber ?? this.importEmbeddedTrackNumber,
       sourceType: sourceType ?? this.sourceType,
       note: note ?? this.note,
+      titleOverride: clearTitleOverride
+          ? null
+          : (titleOverride ?? this.titleOverride),
+      albumOverride: clearAlbumOverride
+          ? null
+          : (albumOverride ?? this.albumOverride),
+      workOverride: clearWorkOverride
+          ? null
+          : (workOverride ?? this.workOverride),
+      trackNumberOverride: clearTrackNumberOverride
+          ? null
+          : (trackNumberOverride ?? this.trackNumberOverride),
+      artistsOverride: clearArtistsOverride
+          ? null
+          : (artistsOverride ?? this.artistsOverride),
+      aliasesToRecord: clearAliasesToRecord
+          ? null
+          : (aliasesToRecord ?? this.aliasesToRecord),
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is ImportEmbeddedFlags &&
+        other.importEmbeddedTitle == importEmbeddedTitle &&
+        other.importEmbeddedArtist == importEmbeddedArtist &&
+        other.importEmbeddedAlbum == importEmbeddedAlbum &&
+        other.importEmbeddedDate == importEmbeddedDate &&
+        other.importEmbeddedCover == importEmbeddedCover &&
+        other.importEmbeddedLyrics == importEmbeddedLyrics &&
+        other.importEmbeddedTrackNumber == importEmbeddedTrackNumber &&
+        other.sourceType == sourceType &&
+        other.note == note &&
+        other.titleOverride == titleOverride &&
+        other.albumOverride == albumOverride &&
+        other.workOverride == workOverride &&
+        other.trackNumberOverride == trackNumberOverride &&
+        listEquals(other.artistsOverride, artistsOverride) &&
+        listEquals(other.aliasesToRecord, aliasesToRecord);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    importEmbeddedTitle,
+    importEmbeddedArtist,
+    importEmbeddedAlbum,
+    importEmbeddedDate,
+    importEmbeddedCover,
+    importEmbeddedLyrics,
+    importEmbeddedTrackNumber,
+    sourceType,
+    note,
+    titleOverride,
+    albumOverride,
+    workOverride,
+    trackNumberOverride,
+    artistsOverride == null ? null : Object.hashAll(artistsOverride!),
+    aliasesToRecord == null ? null : Object.hashAll(aliasesToRecord!),
+  );
+
+  @override
+  String toString() =>
+      'ImportEmbeddedFlags(title: $importEmbeddedTitle, artist: $importEmbeddedArtist, album: $importEmbeddedAlbum, date: $importEmbeddedDate, cover: $importEmbeddedCover, lyrics: $importEmbeddedLyrics, trackNumber: $importEmbeddedTrackNumber)';
 }
 
 /// Summary of an embedded lyrics tag discovered by `ProbeTrackMetadata`.
@@ -63,13 +190,7 @@ class ProbedLyricsSummary {
     this.preview = '',
   });
 
-  static int? _parseInt(dynamic value) {
-    if (value == null) return null;
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value.trim());
-    return null;
-  }
+  static int? _parseInt(dynamic value) => _parseSafeInt(value);
 
   factory ProbedLyricsSummary.fromJson(Map<String, dynamic> json) {
     return ProbedLyricsSummary(
@@ -105,6 +226,11 @@ class TrackProbeMetadata {
 
   final String? title;
   final String? artist;
+  final List<String> rawArtists;
+  final String? composer;
+  final String? rawArtist;
+  final String? rawTitle;
+  final String? rawAlbum;
   final String? albumArtist;
   final String? album;
   final String? date;
@@ -140,6 +266,11 @@ class TrackProbeMetadata {
     this.format = '',
     this.title,
     this.artist,
+    this.rawArtists = const [],
+    this.composer,
+    this.rawArtist,
+    this.rawTitle,
+    this.rawAlbum,
     this.albumArtist,
     this.album,
     this.date,
@@ -163,13 +294,7 @@ class TrackProbeMetadata {
     return s.trim().isEmpty ? null : s;
   }
 
-  static int? _parseInt(dynamic value) {
-    if (value == null) return null;
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value.trim());
-    return null;
-  }
+  static int? _parseInt(dynamic value) => _parseSafeInt(value);
 
   static double? _parseDouble(dynamic value) {
     if (value == null) return null;
@@ -177,6 +302,17 @@ class TrackProbeMetadata {
     if (value is num) return value.toDouble();
     if (value is String) return double.tryParse(value.trim());
     return null;
+  }
+
+  static List<String> _parseStringList(dynamic value) {
+    if (value is! List) return const [];
+    final out = <String>[];
+    for (final item in value) {
+      if (item is! String) continue;
+      final s = item.trim();
+      if (s.isNotEmpty) out.add(s);
+    }
+    return List<String>.unmodifiable(out);
   }
 
   factory TrackProbeMetadata.fromJson(Map<String, dynamic> json) {
@@ -214,6 +350,11 @@ class TrackProbeMetadata {
       format: json['format']?.toString() ?? '',
       title: _nonEmptyString(json['title']),
       artist: _nonEmptyString(json['artist']),
+      rawArtists: _parseStringList(json['raw_artists']),
+      composer: _nonEmptyString(json['composer']),
+      rawArtist: _nonEmptyString(json['raw_artist']),
+      rawTitle: _nonEmptyString(json['raw_title']),
+      rawAlbum: _nonEmptyString(json['raw_album']),
       albumArtist: _nonEmptyString(json['album_artist']),
       album: _nonEmptyString(json['album']),
       date: _nonEmptyString(json['date']),
@@ -228,12 +369,14 @@ class TrackProbeMetadata {
       coverCodec: _nonEmptyString(json['cover_codec']),
       coverThumbnailBase64: _nonEmptyString(json['cover_thumbnail_base64']),
       coverThumbnailMime: _nonEmptyString(json['cover_thumbnail_mime']),
-      embeddedLyrics: lyrics,
+      embeddedLyrics: List<ProbedLyricsSummary>.unmodifiable(lyrics),
     );
   }
 
   bool get hasEmbeddedTitle => title != null && title!.trim().isNotEmpty;
-  bool get hasEmbeddedArtist => artist != null && artist!.trim().isNotEmpty;
+  bool get hasEmbeddedArtist =>
+      (artist != null && artist!.trim().isNotEmpty) ||
+      rawArtists.any((a) => a.trim().isNotEmpty);
   bool get hasEmbeddedAlbumArtist =>
       albumArtist != null && albumArtist!.trim().isNotEmpty;
   bool get hasEmbeddedAlbum => album != null && album!.trim().isNotEmpty;

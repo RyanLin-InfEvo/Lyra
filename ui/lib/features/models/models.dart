@@ -3,6 +3,7 @@
 
 export 'album.dart';
 export 'artist.dart';
+export 'artist_governance.dart';
 export 'asset.dart';
 export 'audio.dart';
 export 'cas_object.dart';

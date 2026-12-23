@@ -34,6 +34,7 @@ import 'package:ui/features/models/playlist.dart';
 import 'package:ui/features/models/source_data.dart';
 import 'package:ui/features/models/track_probe.dart';
 import 'package:ui/features/models/tag.dart';
+import 'package:ui/features/models/artist_governance.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/models/work.dart';
 import 'package:ui/core/models/audio_version_comparison.dart';
@@ -892,6 +893,601 @@ void main() {
 
         final emptyImage = ImageAsset.fromJson({});
         expect(emptyImage.isSquare, isFalse);
+      },
+    );
+
+    test(
+      'ArtistGovernance typed models handle nulls, coercion, and round-trip serialization safely',
+      () {
+        // TrackArtistCredit
+        final emptyCredit = TrackArtistCredit.fromJson({});
+        expect(emptyCredit.artistId, '');
+        expect(emptyCredit.name, '');
+        expect(emptyCredit.role, 'main');
+        expect(emptyCredit.position, isNull);
+
+        final credit = TrackArtistCredit.fromJson({
+          'id': 42,
+          'name': 'Miles Davis',
+          'role': 'featured',
+          'position': 2.0,
+        });
+        expect(credit.artistId, '42');
+        expect(credit.name, 'Miles Davis');
+        expect(credit.role, 'featured');
+        expect(credit.position, 2);
+        expect(credit.toJson(), {
+          'artist_id': '42',
+          'name': 'Miles Davis',
+          'role': 'featured',
+          'position': 2,
+        });
+        final inputFromCredit = credit.toInput(positionOverride: 1);
+        expect(inputFromCredit.toJson(), {
+          'artist_id': '42',
+          'role': 'featured',
+          'position': 1,
+        });
+
+        // ArtistAlias & AliasRecordInput
+        final emptyAlias = ArtistAlias.fromJson({});
+        expect(emptyAlias.id, '');
+        expect(emptyAlias.artistId, '');
+        expect(emptyAlias.aliasName, '');
+        expect(emptyAlias.source, 'manual');
+        expect(emptyAlias.createdAt, isNull);
+
+        final alias = ArtistAlias.fromJson({
+          'id': 1001,
+          'artist_id': 'art-001',
+          'artist_name': 'Miles Davis',
+          'alias_name': 'Miles Dewey Davis III',
+          'alias_normalized': 'miles dewey davis iii',
+          'source': 'import',
+          'created_at': '2026-06-01T12:00:00.000Z',
+        });
+        expect(alias.id, '1001');
+        expect(alias.artistId, 'art-001');
+        expect(alias.artistName, 'Miles Davis');
+        expect(alias.aliasName, 'Miles Dewey Davis III');
+        expect(alias.aliasNormalized, 'miles dewey davis iii');
+        expect(alias.source, 'import');
+        expect(alias.createdAt, isNotNull);
+
+        const aliasInput = AliasRecordInput(
+          aliasName: '  Miles D.  ',
+          canonicalArtistName: ' Miles Davis ',
+          source: 'llm_confirmed',
+        );
+        expect(aliasInput.toJson(), {
+          'alias_name': 'Miles D.',
+          'canonical_artist_name': 'Miles Davis',
+          'source': 'llm_confirmed',
+        });
+
+        // ArtistNameResolution
+        final unmatched = ArtistNameResolution.fromJson({});
+        expect(unmatched.isUnmatched, isTrue);
+        expect(unmatched.isUnique, isFalse);
+        expect(unmatched.uniqueMatch, isNull);
+
+        final resolved = ArtistNameResolution.fromJson({
+          'normalized': 'miles d.',
+          'matches': [
+            {
+              'artist_id': 'art-001',
+              'name': 'Miles Davis',
+              'matched_via': 'alias',
+              'alias_name': 'Miles D.',
+            },
+          ],
+        });
+        expect(resolved.normalized, 'miles d.');
+        expect(resolved.isUnique, isTrue);
+        expect(resolved.isAmbiguous, isFalse);
+        expect(resolved.uniqueMatch!.isAlias, isTrue);
+        expect(resolved.uniqueMatch!.isCanonical, isFalse);
+        expect(resolved.uniqueMatch!.artistId, 'art-001');
+
+        // MergeArtistPreview, MergeArtistResult, SplitArtistResult
+        final preview = MergeArtistPreview.fromJson({
+          'migrated_track_count': 3.0,
+          'merged_image_count': 1,
+          'merged_tag_count': 2,
+          'merged_text_count': 0,
+          'aliases_to_add': ['Miles D.'],
+          'role_conflicts': [
+            {
+              'track_id': 'trk-001',
+              'target_role': 'main',
+              'source_artist_id': 'art-dup',
+              'source_role': 'featured',
+              'resolved_role': 'main',
+            },
+          ],
+        });
+        expect(preview.migratedTrackCount, 3);
+        expect(preview.roleConflicts.single.resolvedRole, 'main');
+        expect(preview.aliasesToAdd, equals(['Miles D.']));
+
+        final mergeRes = MergeArtistResult.fromJson({
+          'target_artist_id': 'art-001',
+          'merged_source_artist_ids': ['art-dup'],
+          'migrated_track_count': 3,
+          'aliases_added': ['Miles D.'],
+        });
+        expect(mergeRes.targetArtistId, 'art-001');
+        expect(mergeRes.mergedSourceArtistIds, equals(['art-dup']));
+        expect(mergeRes.aliasesAdded, equals(['Miles D.']));
+
+        final splitRes = SplitArtistResult.fromJson({
+          'source_artist_id': 'art-joint',
+          'source_deleted': true,
+          'affected_track_count': 4,
+          'target_artist_ids': ['art-001', 'art-002'],
+          'aliases_added': ['Miles & Pink'],
+        });
+        expect(splitRes.sourceArtistId, 'art-joint');
+        expect(splitRes.sourceDeleted, isTrue);
+        expect(splitRes.affectedTrackCount, 4);
+        expect(splitRes.targetArtistIds, equals(['art-001', 'art-002']));
+        expect(splitRes.aliasesAdded, equals(['Miles & Pink']));
+      },
+    );
+
+    test(
+      'Artist governance models defensively parse stringified ints and filter null list entries',
+      () {
+        final creditFromIntStr = TrackArtistCredit.fromJson({
+          'artist_id': 'art-1',
+          'name': 'Artist One',
+          'role': 'featured',
+          'position': '3',
+        });
+        expect(creditFromIntStr.position, 3);
+
+        final creditFromDoubleStr = TrackArtistCredit.fromJson({
+          'artist_id': 'art-2',
+          'name': 'Artist Two',
+          'position': '2.0',
+        });
+        expect(creditFromDoubleStr.position, 2);
+
+        final creditBadPos = TrackArtistCredit.fromJson({
+          'artist_id': 'art-3',
+          'name': 'Artist Three',
+          'position': 'not-a-number',
+        });
+        expect(creditBadPos.position, isNull);
+
+        final preview = MergeArtistPreview.fromJson({
+          'migrated_track_count': '3',
+          'merged_image_count': '2.0',
+          'merged_tag_count': '1',
+          'merged_text_count': 'bad',
+          'aliases_to_add': [null, 'Valid Alias', '   ', null],
+        });
+        expect(preview.migratedTrackCount, 3);
+        expect(preview.mergedImageCount, 2);
+        expect(preview.mergedTagCount, 1);
+        expect(preview.mergedTextCount, 0);
+        expect(preview.aliasesToAdd, equals(['Valid Alias']));
+
+        final previewNullOnly = MergeArtistPreview.fromJson({
+          'aliases_to_add': [null],
+        });
+        expect(previewNullOnly.aliasesToAdd, isEmpty);
+
+        final mergeRes = MergeArtistResult.fromJson({
+          'target_artist_id': 'art-001',
+          'merged_source_artist_ids': [null, 'art-src-1', null],
+          'migrated_track_count': '4',
+          'merged_image_count': '2.0',
+          'merged_tag_count': '5',
+          'merged_text_count': '1.0',
+          'aliases_added': [null, 'Alias A'],
+        });
+        expect(mergeRes.mergedSourceArtistIds, equals(['art-src-1']));
+        expect(mergeRes.migratedTrackCount, 4);
+        expect(mergeRes.mergedImageCount, 2);
+        expect(mergeRes.mergedTagCount, 5);
+        expect(mergeRes.mergedTextCount, 1);
+        expect(mergeRes.aliasesAdded, equals(['Alias A']));
+
+        final mergeResNullOnly = MergeArtistResult.fromJson({
+          'target_artist_id': 'art-001',
+          'merged_source_artist_ids': [null],
+          'aliases_added': [null],
+        });
+        expect(mergeResNullOnly.mergedSourceArtistIds, isEmpty);
+        expect(mergeResNullOnly.aliasesAdded, isEmpty);
+
+        final splitRes = SplitArtistResult.fromJson({
+          'source_artist_id': 'art-joint',
+          'source_deleted': true,
+          'affected_track_count': '2.0',
+          'target_artist_ids': [null, 'art-a', null, 'art-b'],
+          'aliases_added': [null, 'Joint Alias', null],
+        });
+        expect(splitRes.affectedTrackCount, 2);
+        expect(splitRes.targetArtistIds, equals(['art-a', 'art-b']));
+        expect(splitRes.aliasesAdded, equals(['Joint Alias']));
+
+        final splitResNullOnly = SplitArtistResult.fromJson({
+          'source_artist_id': 'art-joint',
+          'affected_track_count': '3',
+          'target_artist_ids': [null],
+          'aliases_added': [null],
+        });
+        expect(splitResNullOnly.affectedTrackCount, 3);
+        expect(splitResNullOnly.targetArtistIds, isEmpty);
+        expect(splitResNullOnly.aliasesAdded, isEmpty);
+      },
+    );
+
+    test(
+      'Artist governance parsers reject fractional/overflow floats, non-string list entries, and edge inputs',
+      () {
+        // Fractional and out-of-range numeric values must not silently truncate/saturate.
+        final fractionalDouble = TrackArtistCredit.fromJson({
+          'artist_id': 'art-1',
+          'name': 'Artist',
+          'position': 2.7,
+        });
+        expect(fractionalDouble.position, isNull);
+
+        final fractionalStr = TrackArtistCredit.fromJson({
+          'artist_id': 'art-1',
+          'name': 'Artist',
+          'position': '2.7',
+        });
+        expect(fractionalStr.position, isNull);
+
+        final hugeFloat = TrackArtistCredit.fromJson({
+          'artist_id': 'art-1',
+          'name': 'Artist',
+          'position': '1e20',
+        });
+        expect(hugeFloat.position, isNull);
+
+        final nanPos = TrackArtistCredit.fromJson({
+          'artist_id': 'art-1',
+          'name': 'Artist',
+          'position': double.nan,
+        });
+        expect(nanPos.position, isNull);
+
+        // Non-string list entries must be skipped instead of stringified.
+        final dirtyLists = MergeArtistPreview.fromJson({
+          'aliases_to_add': [
+            null,
+            {'bad': 1},
+            ['nested'],
+            true,
+            123,
+            '  Clean Alias  ',
+          ],
+        });
+        expect(dirtyLists.aliasesToAdd, equals(['Clean Alias']));
+
+        // TrackArtistCredit.fromJson blank artist_id fallback & blank role fallback.
+        final fallbackCredit = TrackArtistCredit.fromJson({
+          'artist_id': '   ',
+          'id': 'art-fallback',
+          'name': 'Fallback Artist',
+          'role': '   ',
+        });
+        expect(fallbackCredit.artistId, 'art-fallback');
+        expect(fallbackCredit.role, 'main');
+
+        // TrackArtistCredit.toInput() with blank artistId + blank name omits invalid empty name.
+        const blankCredit = TrackArtistCredit(
+          artistId: '   ',
+          name: '   ',
+          role: 'main',
+          position: 4,
+        );
+        expect(blankCredit.toInput().toJson(), {'role': 'main', 'position': 4});
+        expect(blankCredit.toInput(clearPosition: true).toJson(), {
+          'role': 'main',
+        });
+
+        // TrackArtistCredit.toInput() blank artistId + non-blank name fallback, copyWith, toJson, ==/hashCode.
+        const nameFallbackCredit = TrackArtistCredit(
+          artistId: '   ',
+          name: '  Guest Soloist  ',
+          role: 'featured',
+        );
+        expect(nameFallbackCredit.toInput().toJson(), {
+          'name': 'Guest Soloist',
+          'role': 'featured',
+        });
+        expect(nameFallbackCredit.toJson(), {
+          'artist_id': '   ',
+          'name': '  Guest Soloist  ',
+          'role': 'featured',
+        });
+        final withPos = nameFallbackCredit.copyWith(position: 2);
+        expect(withPos.position, 2);
+        expect(
+          withPos.copyWith(clearPosition: true),
+          equals(nameFallbackCredit),
+        );
+        expect(
+          withPos.copyWith(clearPosition: true).hashCode,
+          equals(nameFallbackCredit.hashCode),
+        );
+
+        // ArtistRoleConstants edge cases & C++ parity.
+        expect(ArtistRoleConstants.orderedRoles.length, 7);
+        expect(
+          ArtistRoleConstants.allowedAliasSources,
+          containsAll(['manual', 'merge', 'llm_confirmed', 'import']),
+        );
+        for (var i = 0; i < ArtistRoleConstants.orderedRoles.length; i++) {
+          final role = ArtistRoleConstants.orderedRoles[i];
+          expect(ArtistRoleConstants.isValidRole(role), isTrue);
+          expect(ArtistRoleConstants.weightOf(role), i);
+        }
+        expect(ArtistRoleConstants.isValidRole('unknown_role'), isFalse);
+        expect(ArtistRoleConstants.weightOf('unknown_role'), 7);
+        expect(ArtistRoleConstants.labelOf(''), 'Main');
+        expect(ArtistRoleConstants.labelOf('   '), 'Main');
+        expect(ArtistRoleConstants.labelOf(' producer '), 'Producer');
+        expect(ArtistRoleConstants.labelOf('🎵mix'), '🎵mix');
+
+        // Governance models toJson(), ==, hashCode, and unmodifiable lists.
+        final aliasA = ArtistAlias.fromJson({
+          'id': 'al-1',
+          'artist_id': 'art-1',
+          'artist_name': 'Artist',
+          'alias_name': 'Alias',
+          'alias_normalized': 'alias',
+          'source': 'manual',
+          'created_at': '2026-06-01T12:00:00.000Z',
+        });
+        final aliasB = ArtistAlias.fromJson(aliasA.toJson());
+        expect(aliasB, equals(aliasA));
+        expect(aliasB.hashCode, equals(aliasA.hashCode));
+        expect(aliasB.createdAt, DateTime.utc(2026, 6, 1, 12, 0, 0));
+
+        // Blank source / matched_via fallback and local DateTime UTC normalization.
+        final localTimestamp = DateTime(2026, 6, 1, 12, 0, 0);
+        final blankSourceAlias = ArtistAlias.fromJson({
+          'id': 'al-2',
+          'artist_id': 'art-1',
+          'alias_name': 'Alias',
+          'source': '   ',
+          'created_at': localTimestamp,
+        });
+        expect(blankSourceAlias.source, 'manual');
+        expect(blankSourceAlias.createdAt, isNotNull);
+        expect(blankSourceAlias.createdAt!.isUtc, isTrue);
+        expect(blankSourceAlias.createdAt, localTimestamp.toUtc());
+
+        final emptySourceAlias = ArtistAlias.fromJson({
+          'id': 'al-3',
+          'artist_id': 'art-1',
+          'alias_name': 'Alias',
+          'source': '',
+        });
+        expect(emptySourceAlias.source, 'manual');
+
+        final blankMatchedVia = ArtistNameMatch.fromJson({
+          'artist_id': 'art-1',
+          'name': 'Artist',
+          'matched_via': '   ',
+        });
+        expect(blankMatchedVia.matchedVia, 'canonical');
+        expect(blankMatchedVia.isCanonical, isTrue);
+
+        final emptyMatchedVia = ArtistNameMatch.fromJson({
+          'artist_id': 'art-1',
+          'name': 'Artist',
+          'matched_via': '',
+        });
+        expect(emptyMatchedVia.matchedVia, 'canonical');
+        expect(emptyMatchedVia.isCanonical, isTrue);
+
+        final resolution = ArtistNameResolution.fromJson({
+          'normalized': 'artist',
+          'matches': [
+            'ignored-non-map',
+            {
+              'artist_id': 'art-1',
+              'name': 'Artist',
+              'matched_via': 'alias',
+              'alias_name': 'Alias',
+            },
+          ],
+        });
+        expect(resolution.matches, hasLength(1));
+        expect(
+          () => resolution.matches.add(resolution.matches.first),
+          throwsUnsupportedError,
+        );
+        final resolutionCopy = ArtistNameResolution.fromJson(
+          resolution.toJson(),
+        );
+        expect(resolutionCopy, equals(resolution));
+        expect(resolutionCopy.hashCode, equals(resolution.hashCode));
+
+        final preview = MergeArtistPreview.fromJson({
+          'migrated_track_count': 2,
+          'role_conflicts': [
+            'ignored-non-map',
+            {
+              'track_id': 't-1',
+              'track_title': 'Song',
+              'target_role': 'main',
+              'source_role': 'featured',
+              'resolved_role': 'main',
+            },
+          ],
+          'merged_image_count': 1,
+          'merged_tag_count': 0,
+          'merged_text_count': 0,
+          'aliases_to_add': ['Alias A'],
+        });
+        expect(preview.roleConflicts, hasLength(1));
+        expect(() => preview.aliasesToAdd.add('x'), throwsUnsupportedError);
+        final previewCopy = MergeArtistPreview.fromJson(preview.toJson());
+        expect(previewCopy, equals(preview));
+        expect(previewCopy.hashCode, equals(preview.hashCode));
+
+        final mergeRes = MergeArtistResult.fromJson({
+          'target_artist_id': 'art-1',
+          'merged_source_artist_ids': ['art-2'],
+          'migrated_track_count': 3,
+          'merged_image_count': 1,
+          'merged_tag_count': 2,
+          'merged_text_count': 0,
+          'aliases_added': ['Old Name'],
+        });
+        final mergeResCopy = MergeArtistResult.fromJson(mergeRes.toJson());
+        expect(mergeResCopy, equals(mergeRes));
+        expect(mergeResCopy.hashCode, equals(mergeRes.hashCode));
+
+        final splitRes = SplitArtistResult.fromJson({
+          'source_artist_id': 'art-1',
+          'source_deleted': true,
+          'affected_track_count': 4,
+          'target_artist_ids': ['art-2', 'art-3'],
+          'aliases_added': ['Combined'],
+        });
+        final splitResCopy = SplitArtistResult.fromJson(splitRes.toJson());
+        expect(splitResCopy, equals(splitRes));
+        expect(splitResCopy.hashCode, equals(splitRes.hashCode));
+      },
+    );
+
+    test(
+      'Track.copyWith(clearArtistName), ImportEmbeddedFlags, and TrackProbeMetadata handle Phase 2 fields safely',
+      () {
+        // Track.copyWith(clearArtistName: true)
+        final track = Track(
+          id: 'trk-1',
+          title: 'So What',
+          pcmHash: 'hash-1',
+          artistName: 'Miles Davis',
+        );
+        expect(track.copyWith(clearArtistName: true).artistName, isNull);
+        expect(
+          track
+              .copyWith(artistName: 'Ignored', clearArtistName: true)
+              .artistName,
+          isNull,
+        );
+        expect(
+          track.copyWith(artistName: 'Bill Evans').artistName,
+          'Bill Evans',
+        );
+
+        // ImportEmbeddedFlags defaults, copyWith, clear*Override precedence, and equality
+        const defaults = ImportEmbeddedFlags();
+        expect(defaults.importEmbeddedTrackNumber, isTrue);
+        expect(defaults.titleOverride, isNull);
+
+        const overridden = ImportEmbeddedFlags(
+          importEmbeddedTrackNumber: false,
+          titleOverride: 'Title',
+          albumOverride: 'Album',
+          workOverride: 'Work',
+          trackNumberOverride: 5,
+          artistsOverride: [TrackArtistInput(name: 'Ado', role: 'main')],
+          aliasesToRecord: [AliasRecordInput(aliasName: 'Ado-san')],
+        );
+        final copiedSame = defaults.copyWith(
+          importEmbeddedTrackNumber: false,
+          titleOverride: 'Title',
+          albumOverride: 'Album',
+          workOverride: 'Work',
+          trackNumberOverride: 5,
+          artistsOverride: const [TrackArtistInput(name: 'Ado', role: 'main')],
+          aliasesToRecord: const [AliasRecordInput(aliasName: 'Ado-san')],
+        );
+        expect(copiedSame, equals(overridden));
+        expect(copiedSame.hashCode, equals(overridden.hashCode));
+
+        final cleared = overridden.copyWith(
+          titleOverride: 'Should Be Cleared',
+          albumOverride: 'Should Be Cleared',
+          workOverride: 'Should Be Cleared',
+          trackNumberOverride: 99,
+          artistsOverride: const [TrackArtistInput(name: 'Ignored')],
+          aliasesToRecord: const [AliasRecordInput(aliasName: 'Ignored')],
+          clearTitleOverride: true,
+          clearAlbumOverride: true,
+          clearWorkOverride: true,
+          clearTrackNumberOverride: true,
+          clearArtistsOverride: true,
+          clearAliasesToRecord: true,
+        );
+        expect(cleared.titleOverride, isNull);
+        expect(cleared.albumOverride, isNull);
+        expect(cleared.workOverride, isNull);
+        expect(cleared.trackNumberOverride, isNull);
+        expect(cleared.artistsOverride, isNull);
+        expect(cleared.aliasesToRecord, isNull);
+        expect(
+          const ImportEmbeddedFlags(artistsOverride: []),
+          isNot(equals(const ImportEmbeddedFlags())),
+        );
+        expect(
+          const ImportEmbeddedFlags(aliasesToRecord: []),
+          isNot(equals(const ImportEmbeddedFlags())),
+        );
+
+        // TrackProbeMetadata new Phase 2 fields, defensive parsing, and unmodifiable lists
+        final probed = TrackProbeMetadata.fromJson({
+          'source_path': '/music/demo.flac',
+          'raw_artists': [
+            null,
+            {'bad': 1},
+            '  YOASOBI  ',
+            '   ',
+            'Ayase',
+          ],
+          'composer': 'Ayase',
+          'raw_artist': 'YOASOBI / Ayase',
+          'raw_title': 'Idol (Raw)',
+          'raw_album': 'THE BOOK 3 (Raw)',
+          'file_size': double.nan,
+          'sample_rate': double.infinity,
+          'parsed_track_position': 2.7,
+          'embedded_lyrics': [
+            {
+              'language': 'jpn',
+              'format': 'lrc',
+              'line_count': double.infinity,
+              'preview': 'hi',
+            },
+          ],
+        });
+        expect(probed.rawArtists, equals(['YOASOBI', 'Ayase']));
+        expect(probed.composer, 'Ayase');
+        expect(probed.rawArtist, 'YOASOBI / Ayase');
+        expect(probed.rawTitle, 'Idol (Raw)');
+        expect(probed.rawAlbum, 'THE BOOK 3 (Raw)');
+        expect(probed.fileSize, 0);
+        expect(probed.sampleRate, 0);
+        expect(probed.parsedTrackPosition, isNull);
+        expect(probed.embeddedLyrics.single.lineCount, 0);
+        expect(probed.hasEmbeddedArtist, isTrue);
+        expect(() => probed.rawArtists.add('mut'), throwsUnsupportedError);
+        expect(
+          () => probed.embeddedLyrics.add(const ProbedLyricsSummary()),
+          throwsUnsupportedError,
+        );
+
+        final blankRawOnly = TrackProbeMetadata(
+          sourcePath: '/music/blank.flac',
+          fileName: 'blank.flac',
+          fallbackTitle: 'blank',
+          artist: '   ',
+          rawArtists: const ['   '],
+        );
+        expect(blankRawOnly.hasEmbeddedArtist, isFalse);
       },
     );
   });
