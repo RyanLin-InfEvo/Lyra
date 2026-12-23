@@ -17,11 +17,13 @@
 
 #include "../models/album.h"
 #include "../models/artist.h"
+#include "../models/artist_alias.h"
 #include "../models/asset.h"
 #include "../models/audio.h"
 #include "../models/text.h"
 #include "../models/track.h"
 #include "../utils/make_error.h"
+#include "repositories/i_track_repository.h"
 
 namespace lyra {
 
@@ -77,8 +79,13 @@ struct TrackProbeResult {
 
     std::optional<std::string> title = std::nullopt;
     std::optional<std::string> artist = std::nullopt;
+    std::vector<std::string> raw_artists;
     std::optional<std::string> album_artist = std::nullopt;
+    std::optional<std::string> composer = std::nullopt;
     std::optional<std::string> album = std::nullopt;
+    std::optional<std::string> raw_artist = std::nullopt;
+    std::optional<std::string> raw_title = std::nullopt;
+    std::optional<std::string> raw_album = std::nullopt;
     std::optional<std::string> date = std::nullopt;
     std::optional<uint16_t> recording_year = std::nullopt;
     std::optional<uint8_t> recording_month = std::nullopt;
@@ -104,8 +111,17 @@ struct TrackImportRequest {
     bool import_embedded_artist = true;
     bool import_embedded_album = true;
     bool import_embedded_date = true;
+    bool import_embedded_track_number = true;
     bool import_embedded_cover = true;
     bool import_embedded_lyrics = true;
+
+    // Optional overrides (Phase 2)
+    std::optional<std::string> title_override = std::nullopt;
+    std::optional<std::string> album_override = std::nullopt;
+    std::optional<std::string> work_override = std::nullopt;
+    std::optional<int> track_number_override = std::nullopt;
+    std::optional<std::vector<SetTrackArtistInput>> artists_override = std::nullopt;
+    std::vector<AliasRecordInput> aliases_to_record;
 };
 
 struct TrackImportResult {
@@ -113,7 +129,9 @@ struct TrackImportResult {
     std::string pcm_hash;
     std::string title;
     std::optional<std::string> artist_id = std::nullopt;
+    std::vector<std::string> artist_ids;
     std::optional<std::string> album_id = std::nullopt;
+    std::optional<std::string> work_id = std::nullopt;
     std::optional<std::string> cover_image_hash = std::nullopt;
     std::vector<Text> imported_texts;
 };
@@ -134,11 +152,11 @@ class IngestionService {
         const ConfigurationService *config_service = nullptr);
 
     tl::expected<TrackProbeResult, Error> probe_track_metadata(const TrackProbeRequest &request);
-    tl::expected<AssetIngestResult, std::string> ingest_asset(
+    tl::expected<AssetIngestResult, Error> ingest_asset(
         const std::string &source_path,
         const std::string &source_type = "",
         const std::string &note = "");
-    tl::expected<TrackImportResult, std::string> import_track(const TrackImportRequest &request);
+    tl::expected<TrackImportResult, Error> import_track(const TrackImportRequest &request);
 
   private:
     struct StagedCoverArt;
@@ -153,14 +171,14 @@ class IngestionService {
         StagedCoverArt &staged_cover,
         std::vector<std::filesystem::path> *out_created_cas_files = nullptr);
 
-    tl::expected<StagedAudioIngest, std::string> stage_audio_ingest(
+    tl::expected<StagedAudioIngest, Error> stage_audio_ingest(
         const std::string &source_path,
         const std::string &source_type,
         const std::string &note,
         bool extract_cover_art,
-        const utils::MediaMetadata *pre_extracted_meta);
+        bool require_extracted_meta);
 
-    tl::expected<AssetIngestResult, std::string> commit_staged_audio_ingest(
+    tl::expected<AssetIngestResult, Error> commit_staged_audio_ingest(
         StagedAudioIngest &staged,
         std::filesystem::path *out_audio_path = nullptr,
         std::vector<std::filesystem::path> *out_created_cas_files = nullptr);

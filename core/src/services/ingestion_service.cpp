@@ -5,6 +5,7 @@
  */
 
 #include "ingestion_service.h"
+#include "artist_governance_service.h"
 
 #include <algorithm>
 #include <cctype>
@@ -16,6 +17,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -43,6 +45,7 @@
 #include "../utils/audio_helper.h"
 #include "../utils/sha256.h"
 #include "../utils/storage_helper.h"
+#include "../utils/unicode_normalizer.h"
 #include "../utils/utf8_helper.h"
 #include "../utils/uuid_generator.h"
 
@@ -159,7 +162,7 @@ ImageFormatInfo detect_image_format(const std::vector<uint8_t> &img_bytes) {
 }
 
 bool has_non_whitespace(const std::optional<std::string> &value) {
-    return value.has_value() && value->find_first_not_of(" \t\r\n") != std::string::npos;
+    return value.has_value() && !utils::trim_unicode_whitespace(*value).empty();
 }
 
 std::string sanitize_utf8_for_json(std::string_view input) {
@@ -208,6 +211,70 @@ std::optional<std::string> sanitize_optional_tag(const std::optional<std::string
         return std::nullopt;
     }
     return sanitize_utf8_for_json(*tag);
+}
+
+constexpr size_t kMaxRawArtistBytes = 512;
+
+std::string truncate_utf8_safe(std::string_view input, size_t max_bytes) {
+    if (input.size() <= max_bytes) {
+        return std::string(input);
+    }
+    size_t cut = max_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(input[cut]) & 0xC0u) == 0x80u) {
+        --cut;
+    }
+    return std::string(input.substr(0, cut));
+}
+
+std::optional<std::string> sanitize_artist_tag(const std::optional<std::string> &tag) {
+    if (!tag.has_value()) {
+        return std::nullopt;
+    }
+    const std::string_view view(*tag);
+    if (view.find('\0') == std::string_view::npos) {
+        std::string clean = utils::trim_unicode_whitespace(sanitize_utf8_for_json(*tag));
+        if (clean.empty()) {
+            return std::nullopt;
+        }
+        if (clean.size() > kMaxRawArtistBytes) {
+            clean = utils::trim_unicode_whitespace(truncate_utf8_safe(clean, kMaxRawArtistBytes));
+        }
+        if (clean.empty()) {
+            return std::nullopt;
+        }
+        return clean;
+    }
+    std::string joined;
+    joined.reserve(std::min(tag->size(), kMaxRawArtistBytes));
+    size_t start = 0;
+    while (start <= view.size()) {
+        size_t end = view.find('\0', start);
+        if (end == std::string_view::npos) {
+            end = view.size();
+        }
+        std::string segment = utils::trim_unicode_whitespace(view.substr(start, end - start));
+        if (!segment.empty()) {
+            if (!joined.empty()) {
+                joined += "; ";
+            }
+            joined += segment;
+        }
+        if (end >= view.size()) {
+            break;
+        }
+        start = end + 1;
+    }
+    if (joined.empty()) {
+        return std::nullopt;
+    }
+    std::string clean = sanitize_utf8_for_json(joined);
+    if (clean.size() > kMaxRawArtistBytes) {
+        clean = utils::trim_unicode_whitespace(truncate_utf8_safe(clean, kMaxRawArtistBytes));
+    }
+    if (clean.empty()) {
+        return std::nullopt;
+    }
+    return clean;
 }
 
 int count_text_lines(std::string_view normalized) {
@@ -410,7 +477,7 @@ class SingleCasRollbackGuard {
 
     ~SingleCasRollbackGuard() {
         if (active && !path.empty()) {
-            utils::StorageHelper::remove_file(path);
+            (void)utils::StorageHelper::remove_file(path);
         }
     }
 
@@ -424,11 +491,12 @@ class SingleCasRollbackGuard {
 
 class CasRollbackCleanup {
   public:
-    explicit CasRollbackCleanup(std::vector<std::filesystem::path> &paths) : m_paths(paths) {}
+    explicit CasRollbackCleanup(std::vector<std::filesystem::path> &paths)
+        : m_paths(paths) {}
     ~CasRollbackCleanup() {
         if (!m_active) return;
         for (const auto &p : m_paths) {
-            utils::StorageHelper::remove_file(p);
+            (void)utils::StorageHelper::remove_file(p);
         }
     }
     void dismiss() { m_active = false; }
@@ -581,6 +649,7 @@ struct IngestionService::StagedAudioIngest {
     std::filesystem::path resolved_audio_path;
     std::unique_ptr<utils::TempCleanup> audio_cleanup;
     std::optional<StagedCoverArt> cover_art;
+    std::optional<utils::MediaMetadata> extracted_meta;
 };
 
 IngestionService::IngestionService(
@@ -687,9 +756,23 @@ tl::expected<TrackProbeResult, Error> IngestionService::probe_track_metadata(
     result.format = !probed_format.empty() ? probed_format : ext_info.format_label;
 
     result.title = sanitize_optional_tag(tags.title);
-    result.artist = sanitize_optional_tag(tags.artist);
+    result.artist = sanitize_artist_tag(tags.artist);
+    result.raw_artists.reserve(tags.raw_artists.size());
+    for (const auto &ra : tags.raw_artists) {
+        std::string sanitized = utils::trim_unicode_whitespace(sanitize_utf8_for_json(ra));
+        if (sanitized.size() > kMaxRawArtistBytes) {
+            sanitized = utils::trim_unicode_whitespace(truncate_utf8_safe(sanitized, kMaxRawArtistBytes));
+        }
+        if (!sanitized.empty()) {
+            result.raw_artists.push_back(std::move(sanitized));
+        }
+    }
     result.album_artist = sanitize_optional_tag(tags.album_artist);
+    result.composer = sanitize_optional_tag(tags.composer);
     result.album = sanitize_optional_tag(tags.album);
+    result.raw_artist = result.artist;
+    result.raw_title = result.title;
+    result.raw_album = result.album;
     result.date = sanitize_optional_tag(tags.date);
     if (result.date.has_value()) {
         const ParsedRecordingDate parsed_date = parse_recording_date(*result.date);
@@ -896,11 +979,15 @@ std::optional<std::string> IngestionService::commit_staged_cover_art(
             }
         }
 
-        if (local_cas_guard.active && out_created_cas_files != nullptr) {
-            out_created_cas_files->push_back(local_cas_guard.path);
+        const bool transfer_cas = local_cas_guard.active && out_created_cas_files != nullptr;
+        if (transfer_cas) {
+            out_created_cas_files->reserve(out_created_cas_files->size() + 1);
         }
-        local_cas_guard.dismiss();
         cover_tx->commit();
+        local_cas_guard.dismiss();
+        if (transfer_cas) {
+            out_created_cas_files->push_back(std::move(local_cas_guard.path));
+        }
     } catch (const std::exception &e) {
         std::cerr << "[WARN] Exception persisting cover image " << staged_cover.image_hash << ": " << e.what() << "\n";
         return std::nullopt;
@@ -909,32 +996,40 @@ std::optional<std::string> IngestionService::commit_staged_cover_art(
     return staged_cover.image_hash;
 }
 
-tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService::stage_audio_ingest(
+tl::expected<IngestionService::StagedAudioIngest, Error> IngestionService::stage_audio_ingest(
     const std::string &source_path,
     const std::string &source_type,
     const std::string &note,
     bool extract_cover_art,
-    const utils::MediaMetadata *pre_extracted_meta) {
+    bool require_extracted_meta) {
     const std::string raw_ext = std::filesystem::path(source_path).extension().string();
     const bool raw_ext_valid = utils::StorageHelper::is_valid_extension(raw_ext);
     const std::string safe_temp_ext = raw_ext_valid ? raw_ext : "";
     auto try_build_dedup_staged =
         [&](const std::string &candidate_hash)
-        -> tl::expected<std::optional<StagedAudioIngest>, std::string> {
+        -> tl::expected<std::optional<StagedAudioIngest>, Error> {
         auto existing_asset_res = m_asset_repo.get(candidate_hash);
         if (!existing_asset_res.has_value()) {
-            return std::optional<StagedAudioIngest>{std::nullopt};
+            if (existing_asset_res.error().find("Asset not found") != std::string::npos) {
+                return std::optional<StagedAudioIngest>{std::nullopt};
+            }
+            return tl::unexpected(Error{ErrorType::DatabaseError, "Failed to query existing asset: " + existing_asset_res.error()});
+        }
+        if (existing_asset_res->asset_type != "audio") {
+            return tl::unexpected(Error{
+                ErrorType::InvalidValue,
+                "Source file matches an existing non-audio asset (type: " + existing_asset_res->asset_type + ")."});
         }
         auto pcm_hashes_res = m_asset_repo.get_audio_by_asset(candidate_hash);
         if (!pcm_hashes_res.has_value()) {
-            return tl::unexpected("Failed to query audio relations: " + pcm_hashes_res.error());
+            return tl::unexpected(Error{ErrorType::DatabaseError, "Failed to query audio relations: " + pcm_hashes_res.error()});
         }
         if (pcm_hashes_res.value().empty()) {
-            return tl::unexpected("Asset exists but has no associated audio");
+            return tl::unexpected(Error{ErrorType::DatabaseError, "Asset exists but has no associated audio"});
         }
         auto audio_res = m_audio_repo.get(pcm_hashes_res.value()[0]);
         if (!audio_res.has_value()) {
-            return tl::unexpected("Failed to retrieve audio metadata for existing asset: " + audio_res.error());
+            return tl::unexpected(Error{ErrorType::DatabaseError, "Failed to retrieve audio metadata for existing asset: " + audio_res.error()});
         }
 
         StagedAudioIngest dedup;
@@ -952,7 +1047,7 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
         try {
             cas_dir = utils::StorageHelper::resolve_cas_dir(m_storage_root, candidate_hash);
         } catch (const std::exception &e) {
-            return tl::unexpected("Failed to resolve CAS directory: " + std::string(e.what()));
+            return tl::unexpected(Error{ErrorType::OperationFailed, "Failed to resolve CAS directory: " + std::string(e.what())});
         }
         if (auto found_res = utils::StorageHelper::find_file_by_prefix(cas_dir, candidate_hash);
             found_res.has_value()) {
@@ -966,7 +1061,7 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
             try {
                 candidate = utils::StorageHelper::resolve_cas_path(m_storage_root, candidate_hash, dedup_ext);
             } catch (const std::exception &e) {
-                return tl::unexpected("Failed to resolve CAS path: " + std::string(e.what()));
+                return tl::unexpected(Error{ErrorType::OperationFailed, "Failed to resolve CAS path: " + std::string(e.what())});
             }
             std::error_code ec;
             if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
@@ -977,21 +1072,19 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
         }
         dedup.resolved_audio_path = resolved_audio_path;
 
-        if (extract_cover_art && m_image_repo) {
-            std::optional<utils::MediaMetadata> on_demand_meta;
-            const utils::MediaMetadata *cover_meta = pre_extracted_meta;
-            if (cover_meta == nullptr) {
-                auto meta_res = utils::AudioHelper::extract_metadata(resolved_audio_path.string());
-                if (!meta_res.has_value() && resolved_audio_path.string() != source_path) {
-                    meta_res = utils::AudioHelper::extract_metadata(source_path);
-                }
-                if (meta_res.has_value()) {
-                    on_demand_meta = std::move(meta_res.value());
-                    cover_meta = &(*on_demand_meta);
-                }
+        if (require_extracted_meta || (extract_cover_art && m_image_repo)) {
+            auto meta_res = utils::AudioHelper::extract_metadata(resolved_audio_path.string());
+            if (!meta_res.has_value() && resolved_audio_path.string() != source_path) {
+                meta_res = utils::AudioHelper::extract_metadata(source_path);
             }
-            if (cover_meta != nullptr && cover_meta->has_cover_art) {
-                dedup.cover_art = stage_cover_art(resolved_audio_path, source_path, *cover_meta);
+            if (meta_res.has_value()) {
+                dedup.extracted_meta = std::move(meta_res.value());
+            } else if (require_extracted_meta) {
+                return tl::unexpected(Error{ErrorType::InvalidValue, "Failed to extract metadata: " + meta_res.error()});
+            }
+            if (extract_cover_art && m_image_repo && dedup.extracted_meta.has_value() &&
+                dedup.extracted_meta->has_cover_art) {
+                dedup.cover_art = stage_cover_art(resolved_audio_path, source_path, *dedup.extracted_meta);
             }
         }
         return std::optional<StagedAudioIngest>{std::move(dedup)};
@@ -1020,20 +1113,20 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
     try {
         temp_path = utils::StorageHelper::generate_temp_path(m_storage_root, safe_temp_ext);
     } catch (const std::exception &e) {
-        return tl::unexpected("Failed to allocate temporary file path: " + std::string(e.what()));
+        return tl::unexpected(Error{ErrorType::OperationFailed, "Failed to allocate temporary file path: " + std::string(e.what())});
     }
 
     auto cleanup = std::make_unique<utils::TempCleanup>(temp_path);
 
     if (auto copy_res = utils::StorageHelper::copy_to_temp(source_path, temp_path);
         !copy_res.has_value()) {
-        return tl::unexpected(copy_res.error());
+        return tl::unexpected(Error{ErrorType::OperationFailed, copy_res.error()});
     }
 
     // Re-hash the isolated temp copy (outside SQLite write lock) to guard against TOCTOU mutation.
     std::string file_hash = utils::Sha256::hash_file(temp_path.string());
     if (file_hash.empty()) {
-        return tl::unexpected("Failed to calculate SHA-256 hash of file");
+        return tl::unexpected(Error{ErrorType::OperationFailed, "Failed to calculate SHA-256 hash of file"});
     }
 
     // Re-probe CAS dedup in case source_path changed into or raced with an existing asset during copy.
@@ -1053,22 +1146,24 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
     staged.source_type = source_type;
     staged.note = note;
 
-    // Extract audio metadata (reuse pre-extracted metadata when provided by import_track)
-    utils::MediaMetadata extracted_meta;
-    if (pre_extracted_meta != nullptr) {
-        extracted_meta = *pre_extracted_meta;
-    } else {
-        auto metadata_res = utils::AudioHelper::extract_metadata(temp_path.string());
-        if (!metadata_res.has_value()) {
-            return tl::unexpected("Failed to extract audio metadata: " + metadata_res.error());
-        }
-        extracted_meta = std::move(metadata_res.value());
+    // Always extract audio metadata from the isolated temp_path copy to eliminate TOCTOU races.
+    auto metadata_res = utils::AudioHelper::extract_metadata(temp_path.string());
+    if (!metadata_res.has_value()) {
+        return tl::unexpected(Error{ErrorType::InvalidValue, "Failed to extract audio metadata: " + metadata_res.error()});
     }
+    utils::MediaMetadata extracted_meta = std::move(metadata_res.value());
 
-    // Validate metadata
+    // Validate metadata (including uint32_t millisecond duration upper bound to avoid UB on Track.duration conversion)
+    constexpr double kMaxTrackDurationSec =
+        static_cast<double>(std::numeric_limits<uint32_t>::max()) / 1000.0;
     if (!std::isfinite(extracted_meta.duration) || extracted_meta.duration <= 0.0 ||
         extracted_meta.channels <= 0 || extracted_meta.sample_rate <= 0) {
-        return tl::unexpected("Invalid audio metadata: duration, channels, and sample rate must be finite and greater than zero.");
+        return tl::unexpected(Error{ErrorType::InvalidValue, "Invalid audio metadata: duration, channels, and sample rate must be finite and greater than zero."});
+    }
+    if (extracted_meta.duration > kMaxTrackDurationSec ||
+        std::llround(extracted_meta.duration * 1000.0) >
+            static_cast<long long>(std::numeric_limits<uint32_t>::max())) {
+        return tl::unexpected(Error{ErrorType::OutOfRange, "Audio duration exceeds maximum supported 32-bit millisecond range."});
     }
 
     // Calculate PCM hash via ffmpeg (outside SQLite write lock), reusing probed stream index when available.
@@ -1077,7 +1172,7 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
             ? utils::AudioHelper::calculate_pcm_hash(temp_path.string(), *extracted_meta.audio_stream_index)
             : utils::AudioHelper::calculate_pcm_hash(temp_path.string());
     if (!pcm_hash_res.has_value()) {
-        return tl::unexpected("Failed to calculate PCM hash: " + pcm_hash_res.error());
+        return tl::unexpected(Error{ErrorType::InvalidValue, "Failed to calculate PCM hash: " + pcm_hash_res.error()});
     }
     std::string pcm_hash = pcm_hash_res.value();
 
@@ -1092,17 +1187,17 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
     try {
         target_path = utils::StorageHelper::resolve_cas_path(m_storage_root, file_hash, cas_ext);
     } catch (const std::exception &e) {
-        return tl::unexpected("Failed to resolve CAS path: " + std::string(e.what()));
+        return tl::unexpected(Error{ErrorType::OperationFailed, "Failed to resolve CAS path: " + std::string(e.what())});
     }
 
     // Get file size from temp path before moving
     auto size_res = utils::StorageHelper::get_file_size(temp_path);
     if (!size_res.has_value()) {
-        return tl::unexpected(size_res.error());
+        return tl::unexpected(Error{ErrorType::OperationFailed, size_res.error()});
     }
     const uintmax_t file_size = size_res.value();
     if (file_size > static_cast<uintmax_t>(std::numeric_limits<int64_t>::max())) {
-        return tl::unexpected("File size exceeds maximum 64-bit signed integer range");
+        return tl::unexpected(Error{ErrorType::OutOfRange, "File size exceeds maximum 64-bit signed integer range"});
     }
 
     Asset asset;
@@ -1132,10 +1227,11 @@ tl::expected<IngestionService::StagedAudioIngest, std::string> IngestionService:
     staged.temp_path = temp_path;
     staged.target_path = std::move(target_path);
     staged.audio_cleanup = std::move(cleanup);
+    staged.extracted_meta = std::move(extracted_meta);
     return staged;
 }
 
-tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_audio_ingest(
+tl::expected<AssetIngestResult, Error> IngestionService::commit_staged_audio_ingest(
     StagedAudioIngest &staged,
     std::filesystem::path *out_audio_path,
     std::vector<std::filesystem::path> *out_created_cas_files) {
@@ -1170,7 +1266,7 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
 
         auto audio_existed_res = m_asset_repo.exists(asset.file_hash);
         if (!audio_existed_res.has_value()) {
-            return tl::unexpected("Failed to check existing asset: " + audio_existed_res.error());
+            return tl::unexpected(Error{ErrorType::DatabaseError, "Failed to check existing asset: " + audio_existed_res.error()});
         }
         audio_existed_in_db = audio_existed_res.value();
 
@@ -1192,7 +1288,7 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
             // Atomically publish file to deterministic CAS location without overwriting existing objects.
             auto move_res = utils::StorageHelper::move_to_cas_if_absent(staged.temp_path, target_path);
             if (!move_res.has_value()) {
-                return tl::unexpected(move_res.error());
+                return tl::unexpected(Error{ErrorType::OperationFailed, move_res.error()});
             }
             const bool created_audio_cas = move_res.value();
             if (staged.audio_cleanup) {
@@ -1204,14 +1300,14 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
             }
         } else {
             if (auto seal_res = utils::StorageHelper::ensure_readonly(target_path); !seal_res) {
-                return tl::unexpected(seal_res.error());
+                return tl::unexpected(Error{ErrorType::OperationFailed, seal_res.error()});
             }
         }
 
         if (!audio_existed_in_db) {
             if (auto insert_res = m_asset_repo.insert_asset_with_audio(asset, audio);
                 !insert_res.has_value()) {
-                return tl::unexpected("Failed to insert asset and audio: " + insert_res.error());
+                return tl::unexpected(Error{ErrorType::DatabaseError, "Failed to insert asset and audio: " + insert_res.error()});
             }
 
             if (m_source_data_repo) {
@@ -1232,18 +1328,22 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
                 source_data.note = staged.note;
                 if (auto sd_res = m_source_data_repo->insert(source_data);
                     !sd_res.has_value()) {
-                    return tl::unexpected("Failed to insert source data: " + sd_res.error());
+                    return tl::unexpected(Error{ErrorType::DatabaseError, "Failed to insert source data: " + sd_res.error()});
                 }
             }
         }
 
-        if (audio_cas_guard.active && out_created_cas_files != nullptr) {
-            out_created_cas_files->push_back(audio_cas_guard.path);
+        const bool transfer_cas = audio_cas_guard.active && out_created_cas_files != nullptr;
+        if (transfer_cas) {
+            out_created_cas_files->reserve(out_created_cas_files->size() + 1);
         }
-        audio_cas_guard.dismiss();
         tx->commit();
+        audio_cas_guard.dismiss();
+        if (transfer_cas) {
+            out_created_cas_files->push_back(std::move(audio_cas_guard.path));
+        }
     } catch (const std::exception &e) {
-        return tl::unexpected(std::string("Database error during asset ingestion: ") + e.what());
+        return tl::unexpected(Error{ErrorType::DatabaseError, std::string("Database error during asset ingestion: ") + e.what()});
     }
 
     if (auto persisted_asset = m_asset_repo.get(asset.file_hash); persisted_asset.has_value()) {
@@ -1275,11 +1375,15 @@ tl::expected<AssetIngestResult, std::string> IngestionService::commit_staged_aud
     return res;
 }
 
-tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset(
+tl::expected<AssetIngestResult, Error> IngestionService::ingest_asset(
     const std::string &source_path,
     const std::string &source_type,
     const std::string &note) {
-    auto staged_res = stage_audio_ingest(source_path, source_type, note, true, nullptr);
+    if (auto validated_path = validate_regular_source_file(source_path); !validated_path) {
+        return tl::unexpected(validated_path.error());
+    }
+
+    auto staged_res = stage_audio_ingest(source_path, source_type, note, true, false);
     if (!staged_res.has_value()) {
         return tl::unexpected(staged_res.error());
     }
@@ -1291,181 +1395,515 @@ tl::expected<AssetIngestResult, std::string> IngestionService::ingest_asset(
     }
 
     precompute_waveform_if_needed(staged_res->audio.pcm_hash, audio_path);
-    return commit_res;
+    return commit_res.value();
 }
 
-tl::expected<TrackImportResult, std::string> IngestionService::import_track(const TrackImportRequest &request) {
+tl::expected<TrackImportResult, Error> IngestionService::import_track(const TrackImportRequest &request) {
     // 0. Validate source_path is an existing regular local file before spawning ffprobe/ffmpeg.
     if (auto validated_path = validate_regular_source_file(request.source_path); !validated_path) {
-        return tl::unexpected(validated_path.error().message);
+        return tl::unexpected(validated_path.error());
     }
 
-    // 1. Extract metadata tags first (outside SQLite write lock)
-    auto metadata_res = utils::AudioHelper::extract_metadata(request.source_path);
-    if (!metadata_res) {
-        return tl::unexpected("Failed to extract metadata: " + metadata_res.error());
-    }
-    const auto &tags = metadata_res.value();
+    // 0b. Fail-fast static validation of request overrides and alias entries BEFORE heavy
+    //     stage_audio_ingest (file copy, SHA-256 hashing, ffmpeg PCM decode, ffprobe).
+    auto validate_utf8_no_nul = [](std::string_view value, const char *field_name) -> tl::expected<void, Error> {
+        if (value.find('\0') != std::string_view::npos) {
+            return tl::unexpected(Error{ErrorType::InvalidValue,
+                                        std::string(field_name) + " must not contain NUL bytes."});
+        }
+        if (!utils::is_valid_utf8(value)) {
+            return tl::unexpected(Error{ErrorType::InvalidValue,
+                                        std::string(field_name) + " must be valid UTF-8."});
+        }
+        return {};
+    };
 
-    // 2. Stage audio copy, SHA-256 hash, CAS dedup probe, ffmpeg PCM decode, and cover art
+    if (request.title_override.has_value()) {
+        if (auto res = validate_utf8_no_nul(*request.title_override, "title_override"); !res) {
+            return tl::unexpected(res.error());
+        }
+        if (utils::trim_unicode_whitespace(*request.title_override).empty()) {
+            return tl::unexpected(Error{ErrorType::InvalidValue, "title_override must not be empty or whitespace-only."});
+        }
+    }
+    if (request.album_override.has_value()) {
+        if (auto res = validate_utf8_no_nul(*request.album_override, "album_override"); !res) {
+            return tl::unexpected(res.error());
+        }
+        if (utils::trim_unicode_whitespace(*request.album_override).empty()) {
+            return tl::unexpected(Error{ErrorType::InvalidValue, "album_override must not be empty or whitespace-only."});
+        }
+    }
+    if (request.work_override.has_value()) {
+        if (auto res = validate_utf8_no_nul(*request.work_override, "work_override"); !res) {
+            return tl::unexpected(res.error());
+        }
+        if (utils::trim_unicode_whitespace(*request.work_override).empty()) {
+            return tl::unexpected(Error{ErrorType::InvalidValue, "work_override must not be empty or whitespace-only."});
+        }
+    }
+    if (request.track_number_override.has_value() && *request.track_number_override < 1) {
+        return tl::unexpected(Error{ErrorType::OutOfRange, "track_number_override must be >= 1."});
+    }
+    if (request.artists_override.has_value()) {
+        for (const auto &entry : *request.artists_override) {
+            if (entry.artist_id.has_value() && entry.name.has_value()) {
+                return tl::unexpected(Error{ErrorType::InvalidValue,
+                                            "artists_override entry must not specify both artist_id and name."});
+            }
+            if (entry.artist_id.has_value()) {
+                if (auto res = validate_utf8_no_nul(*entry.artist_id, "artists_override.artist_id"); !res) {
+                    return tl::unexpected(res.error());
+                }
+                if (!entry.artist_id->empty() &&
+                    utils::trim_unicode_whitespace(*entry.artist_id).empty()) {
+                    return tl::unexpected(Error{ErrorType::InvalidValue,
+                                                "artists_override entry artist_id must not be whitespace-only."});
+                }
+            }
+            if (entry.name.has_value()) {
+                if (auto res = validate_utf8_no_nul(*entry.name, "artists_override.name"); !res) {
+                    return tl::unexpected(res.error());
+                }
+            }
+            if (!entry.artist_id.has_value() && !entry.name.has_value()) {
+                return tl::unexpected(Error{ErrorType::MissingParameter, "Either artist_id or name must be provided for artists_override entry."});
+            }
+            const bool has_id = entry.artist_id.has_value() && !entry.artist_id->empty();
+            bool has_name = false;
+            if (entry.name.has_value()) {
+                const std::string trimmed_name = utils::trim_unicode_whitespace(*entry.name);
+                has_name = !trimmed_name.empty() && !normalize_artist_name(trimmed_name).empty();
+            }
+            if (!has_id && !has_name) {
+                return tl::unexpected(Error{ErrorType::InvalidValue, "Either artist_id or name must be provided for artists_override entry."});
+            }
+            if (entry.position.has_value() && *entry.position < 0) {
+                return tl::unexpected(Error{ErrorType::OutOfRange,
+                                            "artists_override entry position must be >= 0."});
+            }
+        }
+    }
+    for (const auto &alias_input : request.aliases_to_record) {
+        if (auto res = validate_utf8_no_nul(alias_input.alias_name, "aliases_to_record.alias_name"); !res) {
+            return tl::unexpected(res.error());
+        }
+        const std::string trimmed_alias = utils::trim_unicode_whitespace(alias_input.alias_name);
+        if (trimmed_alias.empty() || normalize_artist_name(trimmed_alias).empty()) {
+            return tl::unexpected(Error{ErrorType::InvalidValue, "alias_name must not be empty."});
+        }
+        if (!is_valid_alias_source(alias_input.source)) {
+            std::string preview = sanitize_utf8_for_json(alias_input.source);
+            if (preview.size() > 64) {
+                size_t cut = 64;
+                while (cut > 0 && (static_cast<unsigned char>(preview[cut]) & 0xC0) == 0x80) {
+                    --cut;
+                }
+                preview = preview.substr(0, cut) + "...";
+            }
+            return tl::unexpected(Error{ErrorType::InvalidValue, "Invalid alias source: " + preview});
+        }
+        if (alias_input.artist_id.has_value()) {
+            if (auto res = validate_utf8_no_nul(*alias_input.artist_id, "aliases_to_record.artist_id"); !res) {
+                return tl::unexpected(res.error());
+            }
+        }
+        if (alias_input.canonical_artist_name.has_value()) {
+            if (auto res = validate_utf8_no_nul(*alias_input.canonical_artist_name, "aliases_to_record.canonical_artist_name"); !res) {
+                return tl::unexpected(res.error());
+            }
+        }
+        if (alias_input.artist_id.has_value() && alias_input.canonical_artist_name.has_value()) {
+            return tl::unexpected(Error{ErrorType::InvalidValue,
+                                        "Alias entry must not specify both artist_id and canonical_artist_name."});
+        }
+        if (!alias_input.artist_id.has_value() && !alias_input.canonical_artist_name.has_value()) {
+            return tl::unexpected(Error{ErrorType::MissingParameter,
+                                        "Alias entry requires artist_id or canonical_artist_name."});
+        }
+        const bool has_id = alias_input.artist_id.has_value() &&
+                            !utils::trim_unicode_whitespace(*alias_input.artist_id).empty();
+        bool has_canonical = false;
+        if (alias_input.canonical_artist_name.has_value()) {
+            const std::string trimmed_canon = utils::trim_unicode_whitespace(*alias_input.canonical_artist_name);
+            has_canonical = !trimmed_canon.empty() && !normalize_artist_name(trimmed_canon).empty();
+        }
+        if (!has_id && !has_canonical) {
+            if (alias_input.canonical_artist_name.has_value()) {
+                return tl::unexpected(Error{ErrorType::InvalidValue, "canonical_artist_name must not be empty."});
+            }
+            return tl::unexpected(Error{ErrorType::InvalidValue,
+                                        "Alias entry requires artist_id or canonical_artist_name."});
+        }
+    }
+
+    // 1. Stage audio copy, SHA-256 hash, CAS dedup probe, ffmpeg PCM decode, metadata extraction
+    //    (from the isolated temp copy or immutable CAS file to avoid TOCTOU races), and cover art
     //    extraction OUTSIDE BEGIN IMMEDIATE so SQLite is never write-locked during heavy I/O.
     auto staged_res = stage_audio_ingest(
         request.source_path,
         request.source_type,
         request.note,
         request.import_embedded_cover,
-        &tags);
+        /*require_extracted_meta=*/true);
     if (!staged_res) {
-        return tl::unexpected("Asset ingestion failed: " + staged_res.error());
+        return tl::unexpected(Error{staged_res.error().type, "Asset ingestion failed: " + staged_res.error().message});
     }
+    if (!staged_res->extracted_meta.has_value()) {
+        return tl::unexpected(Error{ErrorType::InvalidValue, "Failed to extract metadata from staged audio."});
+    }
+    const utils::MediaMetadata tags = *staged_res->extracted_meta;
 
-    // 3. Open BEGIN IMMEDIATE ONLY for the final short CAS publication + DB metadata writes,
+    // 2. Open BEGIN IMMEDIATE ONLY for the final short CAS publication + DB metadata writes,
     //    while preserving CasRollbackCleanup on any DB failure.
-    auto tx = m_db_context.begin_transaction();
-    std::vector<std::filesystem::path> newly_created_cas_files;
-    CasRollbackCleanup cas_cleanup(newly_created_cas_files);
-
     std::filesystem::path ingested_audio_path;
-    auto ingest_res = commit_staged_audio_ingest(
-        staged_res.value(),
-        &ingested_audio_path,
-        &newly_created_cas_files);
-    if (!ingest_res) {
-        return tl::unexpected("Asset ingestion failed: " + ingest_res.error());
-    }
-    const auto &audio_json = ingest_res.value().metadata;
-    std::string pcm_hash = audio_json["pcm_hash"].get<std::string>();
-    double duration_sec = audio_json["duration"].get<double>();
-
-    // 4. Extract metadata fields
-    std::string title;
-    if (request.import_embedded_title && has_non_whitespace(tags.title)) {
-        title = sanitize_utf8_for_json(*tags.title);
-    } else {
-        title = sanitize_utf8_for_json(std::filesystem::path(request.source_path).stem().string());
-    }
-
-    // 5. Artist deduplication & creation
-    std::string artist_id;
-    if (request.import_embedded_artist && has_non_whitespace(tags.artist)) {
-        const std::string artist_name = sanitize_utf8_for_json(*tags.artist);
-        auto artist_lookup = m_artist_repo.get_by_name(artist_name);
-        if (!artist_lookup) {
-            return tl::unexpected("Database error retrieving artist: " + artist_lookup.error());
-        }
-        if (!artist_lookup.value().empty()) {
-            artist_id = artist_lookup.value()[0].id;
-        } else {
-            Artist artist;
-            artist.id = UuidGenerator::generate_v4();
-            artist.name = artist_name;
-            if (auto res = m_artist_repo.insert(artist); !res) {
-                return tl::unexpected("Failed to create artist: " + res.error());
-            }
-            artist_id = artist.id;
-        }
-    }
-
-    // 6. Album deduplication & creation
-    std::string album_id;
-    if (request.import_embedded_album && has_non_whitespace(tags.album)) {
-        const std::string album_title = sanitize_utf8_for_json(*tags.album);
-        auto album_lookup = m_album_repo.get_by_title(album_title);
-        if (!album_lookup) {
-            return tl::unexpected("Database error retrieving album: " + album_lookup.error());
-        }
-        if (!album_lookup.value().empty()) {
-            album_id = album_lookup.value()[0].id;
-        } else {
-            Album album;
-            album.id = UuidGenerator::generate_v4();
-            album.title = album_title;
-            if (auto res = m_album_repo.insert(album); !res) {
-                return tl::unexpected("Failed to create album: " + res.error());
-            }
-            album_id = album.id;
-        }
-    }
-
-    // 7. Track creation
-    std::optional<uint16_t> recording_year = std::nullopt;
-    std::optional<uint8_t> recording_month = std::nullopt;
-    std::optional<uint8_t> recording_day = std::nullopt;
-    if (request.import_embedded_date && has_non_whitespace(tags.date)) {
-        const ParsedRecordingDate parsed_date = parse_recording_date(*tags.date);
-        recording_year = parsed_date.year;
-        recording_month = parsed_date.month;
-        recording_day = parsed_date.day;
-    }
-
+    std::optional<std::string> cover_image_hash;
     Track track;
-    track.id = UuidGenerator::generate_v4();
-    track.pcm_hash = pcm_hash;
-    track.title = title;
-    track.recording_year = recording_year;
-    track.recording_month = recording_month;
-    track.recording_day = recording_day;
-    track.duration = static_cast<uint32_t>(duration_sec * 1000.0);
+    std::string artist_id;
+    std::vector<std::string> linked_artist_ids;
+    std::string album_id;
+    std::optional<std::string> work_id;
 
-    if (auto create_track_res = m_track_repo.insert(track); !create_track_res) {
-        return tl::unexpected("Failed to create track: " + create_track_res.error());
-    }
+    try {
+        auto tx = m_db_context.begin_transaction();
+        std::vector<std::filesystem::path> newly_created_cas_files;
+        CasRollbackCleanup cas_cleanup(newly_created_cas_files);
 
-    // 8. Link Artist
-    if (!artist_id.empty()) {
-        TrackArtistParams artist_params;
-        artist_params.track_id = track.id;
-        artist_params.artist_id = artist_id;
-        artist_params.role = ArtistRole::Main;
-        artist_params.position = 1;
-        if (auto link_artist_res = m_track_repo.add_artist(artist_params);
-            !link_artist_res) {
-            return tl::unexpected("Failed to link artist to track: " + link_artist_res.error());
-        }
-    }
-
-    // 9. Link Album
-    if (!album_id.empty()) {
-        std::optional<int> position = std::nullopt;
-        if (has_non_whitespace(tags.track)) {
-            position = parse_track_position(*tags.track);
-        }
-
-        TrackAlbumParams album_params;
-        album_params.track_id = track.id;
-        album_params.album_id = album_id;
-        album_params.position = position;
-        if (auto link_album_res = m_track_repo.add_album(album_params);
-            !link_album_res) {
-            return tl::unexpected("Failed to link album to track: " + link_album_res.error());
-        }
-    }
-
-    // 10. Link Cover Image if requested and present
-    if (request.import_embedded_cover && ingest_res.value().cover_image_hash.has_value() && m_image_repo) {
-        const std::string &cover_hash = *ingest_res.value().cover_image_hash;
-        if (auto link_track_img = m_image_repo->link_entity(track.id, cover_hash, "front");
-            !link_track_img) {
-            return tl::unexpected("Failed to link cover image to track: " + link_track_img.error());
-        }
-        if (!album_id.empty()) {
-            auto existing_images = m_image_repo->get_images_by_entity(album_id);
-            if (!existing_images) {
-                return tl::unexpected("Failed to query album images: " + existing_images.error());
+        auto ingest_res = commit_staged_audio_ingest(
+            staged_res.value(),
+            &ingested_audio_path,
+            &newly_created_cas_files);
+        if (!ingest_res) {
+            const auto &err = ingest_res.error();
+            if (err.type == ErrorType::DatabaseError) {
+                return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Asset ingestion failed: " + err.message});
             }
-            if (existing_images.value().empty()) {
-                if (auto link_album_img = m_image_repo->link_entity(album_id, cover_hash, "front");
-                    !link_album_img) {
-                    return tl::unexpected("Failed to link cover image to album: " + link_album_img.error());
+            return tl::unexpected(Error{err.type, "Asset ingestion failed: " + err.message});
+        }
+        cover_image_hash = ingest_res.value().cover_image_hash;
+        const auto &audio_json = ingest_res.value().metadata;
+        std::string pcm_hash = audio_json["pcm_hash"].get<std::string>();
+        double duration_sec = audio_json["duration"].get<double>();
+        constexpr double kMaxTrackDurationSec =
+            static_cast<double>(std::numeric_limits<uint32_t>::max()) / 1000.0;
+        if (!std::isfinite(duration_sec) || duration_sec <= 0.0) {
+            return tl::unexpected(Error{ErrorType::InvalidValue, "Invalid audio duration in persisted audio metadata."});
+        }
+        if (duration_sec > kMaxTrackDurationSec ||
+            std::llround(duration_sec * 1000.0) >
+                static_cast<long long>(std::numeric_limits<uint32_t>::max())) {
+            return tl::unexpected(Error{ErrorType::OutOfRange, "Audio duration exceeds maximum supported 32-bit millisecond range."});
+        }
+
+        auto &db = m_db_context.get_db();
+
+        // 4. Extract metadata fields (honoring title_override)
+        std::string title;
+        if (request.title_override.has_value() && !utils::trim_unicode_whitespace(*request.title_override).empty()) {
+            title = sanitize_utf8_for_json(utils::trim_unicode_whitespace(*request.title_override));
+        } else if (request.import_embedded_title && has_non_whitespace(tags.title)) {
+            title = sanitize_utf8_for_json(*tags.title);
+        } else {
+            title = sanitize_utf8_for_json(std::filesystem::path(request.source_path).stem().string());
+        }
+
+        // 5. Artist deduplication & creation (honoring artists_override + multi-value raw_artists
+        //    and unified canonical-exact -> canonical-normalized -> unique-alias -> create order)
+        std::vector<std::string> default_artist_ids;
+        if (!request.artists_override.has_value() && request.import_embedded_artist) {
+            std::unordered_set<std::string> seen_default_artist_ids;
+            constexpr size_t kMaxRawArtists = 128;
+            constexpr size_t kMaxExtractedArtistTagBytes = 512;
+            auto truncate_utf8_bytes = [](std::string_view s, size_t max_bytes) -> std::string_view {
+                if (s.size() <= max_bytes) {
+                    return s;
+                }
+                size_t end = max_bytes;
+                while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0u) == 0x80u) {
+                    --end;
+                }
+                return s.substr(0, end);
+            };
+            auto resolve_and_append_artist = [&](const std::string &raw_name) -> tl::expected<void, Error> {
+                if (default_artist_ids.size() >= kMaxRawArtists) {
+                    return {};
+                }
+                std::string trimmed = utils::trim_unicode_whitespace(sanitize_utf8_for_json(raw_name));
+                if (trimmed.size() > kMaxExtractedArtistTagBytes) {
+                    trimmed = utils::trim_unicode_whitespace(truncate_utf8_bytes(trimmed, kMaxExtractedArtistTagBytes));
+                }
+                if (trimmed.empty()) {
+                    return {};
+                }
+                auto resolved = ArtistGovernanceService::resolve_or_create_artist(
+                    db, std::nullopt, trimmed);
+                if (!resolved) {
+                    if (resolved.error().type == ErrorType::DatabaseError) {
+                        return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to resolve artist: " + resolved.error().message});
+                    }
+                    return tl::unexpected(resolved.error());
+                }
+                if (seen_default_artist_ids.insert(*resolved).second) {
+                    default_artist_ids.push_back(*resolved);
+                }
+                return {};
+            };
+
+            if (!tags.raw_artists.empty()) {
+                for (const auto &raw_entry : tags.raw_artists) {
+                    if (auto r = resolve_and_append_artist(raw_entry); !r) {
+                        return tl::unexpected(r.error());
+                    }
+                }
+            } else if (auto sanitized_artist = sanitize_artist_tag(tags.artist); sanitized_artist.has_value()) {
+                if (auto r = resolve_and_append_artist(*sanitized_artist); !r) {
+                    return tl::unexpected(r.error());
                 }
             }
         }
-    }
 
-    // 11. Disarm CAS rollback guard before commit (never unlink after releasing BEGIN IMMEDIATE)
-    cas_cleanup.dismiss();
-    tx->commit();
-    tx.reset();
+        // 6. Album deduplication & creation (honoring album_override)
+        std::optional<std::string> effective_album_title;
+        if (request.album_override.has_value() && !utils::trim_unicode_whitespace(*request.album_override).empty()) {
+            effective_album_title = sanitize_utf8_for_json(utils::trim_unicode_whitespace(*request.album_override));
+        } else if (request.import_embedded_album && has_non_whitespace(tags.album)) {
+            effective_album_title = sanitize_utf8_for_json(*tags.album);
+        }
+        if (effective_album_title.has_value()) {
+            auto album_lookup = m_album_repo.get_by_title(*effective_album_title);
+            if (!album_lookup) {
+                return tl::unexpected(Error{ErrorType::DatabaseError, "Database error retrieving album: " + album_lookup.error()});
+            }
+            if (!album_lookup.value().empty()) {
+                album_id = album_lookup.value()[0].id;
+            } else {
+                Album album;
+                album.id = UuidGenerator::generate_v4();
+                album.title = *effective_album_title;
+                if (auto res = m_album_repo.insert(album); !res) {
+                    return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to create album: " + res.error()});
+                }
+                album_id = album.id;
+            }
+        }
+
+        // 6b. Optional Work resolution/creation (honoring work_override)
+        if (request.work_override.has_value() && !utils::trim_unicode_whitespace(*request.work_override).empty()) {
+            const std::string work_title = sanitize_utf8_for_json(utils::trim_unicode_whitespace(*request.work_override));
+            SQLite::Statement find_work(db, "SELECT id FROM Work WHERE title = ? ORDER BY id ASC LIMIT 1");
+            find_work.bind(1, work_title);
+            if (find_work.executeStep()) {
+                work_id = find_work.getColumn(0).getString();
+                find_work.reset();
+            } else {
+                find_work.reset();
+                const std::string new_work_id = UuidGenerator::generate_v4();
+                {
+                    SQLite::Statement ins_ent(db, "INSERT INTO Entity (id, entity_type) VALUES (?, 'work')");
+                    ins_ent.bind(1, new_work_id);
+                    const int affected = ins_ent.exec();
+                    ins_ent.reset();
+                    if (affected == 0) {
+                        return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to insert Entity row for work: " + new_work_id});
+                    }
+                }
+                {
+                    SQLite::Statement ins_work(db, "INSERT INTO Work (id, title) VALUES (?, ?)");
+                    ins_work.bind(1, new_work_id);
+                    ins_work.bind(2, work_title);
+                    const int affected = ins_work.exec();
+                    ins_work.reset();
+                    if (affected == 0) {
+                        return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to insert Work row: " + new_work_id});
+                    }
+                }
+                work_id = new_work_id;
+            }
+        }
+
+        // 7. Track creation
+        std::optional<uint16_t> recording_year = std::nullopt;
+        std::optional<uint8_t> recording_month = std::nullopt;
+        std::optional<uint8_t> recording_day = std::nullopt;
+        if (request.import_embedded_date && has_non_whitespace(tags.date)) {
+            const ParsedRecordingDate parsed_date = parse_recording_date(*tags.date);
+            recording_year = parsed_date.year;
+            recording_month = parsed_date.month;
+            recording_day = parsed_date.day;
+        }
+
+        track.id = UuidGenerator::generate_v4();
+        track.pcm_hash = pcm_hash;
+        track.title = title;
+        track.work_id = work_id;
+        track.recording_year = recording_year;
+        track.recording_month = recording_month;
+        track.recording_day = recording_day;
+        track.duration = static_cast<uint32_t>(std::llround(duration_sec * 1000.0));
+
+        if (auto create_track_res = m_track_repo.insert(track); !create_track_res) {
+            return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to create track: " + create_track_res.error()});
+        }
+
+        // 8. Link Artist(s)
+        if (request.artists_override.has_value()) {
+            std::vector<SetTrackArtistInput> sanitized_artists = *request.artists_override;
+            for (auto &entry : sanitized_artists) {
+                if (entry.name.has_value()) {
+                    entry.name = utils::trim_unicode_whitespace(sanitize_utf8_for_json(*entry.name));
+                }
+            }
+            auto set_res = m_track_repo.set_artists(track.id, sanitized_artists);
+            if (!set_res) {
+                const auto &err = set_res.error();
+                if (err.type == ErrorType::DatabaseError) {
+                    return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to set track artists: " + err.message});
+                }
+                return tl::unexpected(err);
+            }
+            for (const auto &credit : set_res.value()) {
+                linked_artist_ids.push_back(credit.artist_id);
+            }
+            if (!linked_artist_ids.empty()) {
+                artist_id = linked_artist_ids[0];
+            }
+        } else if (!default_artist_ids.empty()) {
+            for (size_t i = 0; i < default_artist_ids.size(); ++i) {
+                TrackArtistParams artist_params;
+                artist_params.track_id = track.id;
+                artist_params.artist_id = default_artist_ids[i];
+                artist_params.role = ArtistRole::Main;
+                artist_params.position = static_cast<int>(i);
+                if (auto link_artist_res = m_track_repo.add_artist(artist_params);
+                    !link_artist_res) {
+                    return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to link artist to track: " + link_artist_res.error()});
+                }
+                linked_artist_ids.push_back(default_artist_ids[i]);
+            }
+            artist_id = linked_artist_ids[0];
+        }
+
+        // 8b. Record aliases_to_record (INSERT OR IGNORE on (artist_id, alias_normalized))
+        //     Static format checks already succeeded in step 0b before staging.
+        for (const auto &alias_input : request.aliases_to_record) {
+            const std::string trimmed_alias =
+                utils::trim_unicode_whitespace(sanitize_utf8_for_json(alias_input.alias_name));
+            if (trimmed_alias.empty()) {
+                return tl::unexpected(Error{ErrorType::InvalidValue, "alias_name must not be empty."});
+            }
+            std::string target_aid;
+            std::string target_canonical_name;
+            const bool has_id = alias_input.artist_id.has_value() &&
+                                !utils::trim_unicode_whitespace(*alias_input.artist_id).empty();
+            if (has_id) {
+                SQLite::Statement chk(db, "SELECT name FROM Artist WHERE id = ?");
+                chk.bind(1, *alias_input.artist_id);
+                if (!chk.executeStep()) {
+                    chk.reset();
+                    return tl::unexpected(Error{ErrorType::ArtistNotFound, "Artist not found: " + *alias_input.artist_id});
+                }
+                target_aid = *alias_input.artist_id;
+                target_canonical_name = chk.getColumn(0).getString();
+                chk.reset();
+            } else if (alias_input.canonical_artist_name.has_value()) {
+                const std::string canonical =
+                    utils::trim_unicode_whitespace(sanitize_utf8_for_json(*alias_input.canonical_artist_name));
+                if (canonical.empty()) {
+                    return tl::unexpected(Error{ErrorType::InvalidValue, "canonical_artist_name must not be empty."});
+                }
+                auto found_res = ArtistGovernanceService::find_unique_artist_id_by_name(db, canonical);
+                if (!found_res) {
+                    return tl::unexpected(found_res.error());
+                }
+                if (!found_res->has_value()) {
+                    return tl::unexpected(Error{ErrorType::ArtistNotFound, "Artist not found for canonical name: " + canonical});
+                }
+                target_aid = **found_res;
+                SQLite::Statement get_name_stmt(db, "SELECT name FROM Artist WHERE id = ?");
+                get_name_stmt.bind(1, target_aid);
+                if (get_name_stmt.executeStep()) {
+                    target_canonical_name = get_name_stmt.getColumn(0).getString();
+                }
+                get_name_stmt.reset();
+            } else {
+                return tl::unexpected(Error{ErrorType::InvalidValue, "Alias entry requires artist_id or canonical_artist_name."});
+            }
+
+            const std::string norm = normalize_artist_name(trimmed_alias);
+            const std::string target_norm = normalize_artist_name(target_canonical_name);
+            if (!norm.empty() && norm != target_norm) {
+                SQLite::Statement ins(
+                    db,
+                    "INSERT OR IGNORE INTO Artist_Alias "
+                    "(id, artist_id, alias_name, alias_normalized, source) "
+                    "VALUES (?, ?, ?, ?, ?)");
+                ins.bind(1, UuidGenerator::generate_v4());
+                ins.bind(2, target_aid);
+                ins.bind(3, trimmed_alias);
+                ins.bind(4, norm);
+                ins.bind(5, alias_input.source);
+                const int inserted = ins.exec();
+                ins.reset();
+                if (inserted > 0) {
+                    SQLite::Statement touch_ent(db, "UPDATE Entity SET updated_at = CURRENT_TIMESTAMP WHERE id = ?");
+                    touch_ent.bind(1, target_aid);
+                    const int touched = touch_ent.exec();
+                    touch_ent.reset();
+                    if (touched == 0) {
+                        return tl::unexpected(Error{ErrorType::DatabaseError, "Failed to update Entity.updated_at for artist: " + target_aid});
+                    }
+                }
+            }
+        }
+
+        // 9. Link Album (honoring track_number_override)
+        if (!album_id.empty()) {
+            std::optional<int> position = std::nullopt;
+            if (request.track_number_override.has_value()) {
+                position = *request.track_number_override;
+            } else if (request.import_embedded_track_number && has_non_whitespace(tags.track)) {
+                position = parse_track_position(*tags.track);
+            }
+
+            TrackAlbumParams album_params;
+            album_params.track_id = track.id;
+            album_params.album_id = album_id;
+            album_params.position = position;
+            if (auto link_album_res = m_track_repo.add_album(album_params);
+                !link_album_res) {
+                return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to link album to track: " + link_album_res.error()});
+            }
+        }
+
+        // 10. Link Cover Image if requested and present
+        if (request.import_embedded_cover && ingest_res.value().cover_image_hash.has_value() && m_image_repo) {
+            const std::string &cover_hash = *ingest_res.value().cover_image_hash;
+            if (auto link_track_img = m_image_repo->link_entity(track.id, cover_hash, "front");
+                !link_track_img) {
+                return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to link cover image to track: " + link_track_img.error()});
+            }
+            if (!album_id.empty()) {
+                auto existing_images = m_image_repo->get_images_by_entity(album_id);
+                if (!existing_images) {
+                    return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to query album images: " + existing_images.error()});
+                }
+                if (existing_images.value().empty()) {
+                    if (auto link_album_img = m_image_repo->link_entity(album_id, cover_hash, "front");
+                        !link_album_img) {
+                        return tl::unexpected(Error{ErrorType::DatabaseError, "Database error: Failed to link cover image to album: " + link_album_img.error()});
+                    }
+                }
+            }
+        }
+
+        // 11. Commit DB transaction before disarming CAS rollback guard so any commit failure
+        //     (e.g., SQLITE_FULL / SQLITE_IOERR) rolls back and cleans up newly staged CAS files.
+        tx->commit();
+        cas_cleanup.dismiss();
+        tx.reset();
+    } catch (const std::exception &e) {
+        return tl::unexpected(Error{ErrorType::DatabaseError, std::string("Database error: ") + e.what()});
+    }
 
     // 11b. Post-commit waveform precomputation (when ingestion.mode == "full")
     precompute_waveform_if_needed(track.pcm_hash, ingested_audio_path);
@@ -1476,11 +1914,16 @@ tl::expected<TrackImportResult, std::string> IngestionService::import_track(cons
         std::unordered_set<std::string> seen_text_hashes;
         for (const auto &lyr : tags.embedded_lyrics) {
             try {
+                const std::string_view stripped = TextService::strip_utf8_bom(lyr.content);
+                if (trim_ascii_view(stripped).empty()) {
+                    continue;
+                }
+                const std::string normalized = TextService::normalize_line_endings(stripped);
                 SaveTextRequest text_req;
                 text_req.entity_id = track.id;
                 text_req.role = "lyrics";
-                text_req.content = lyr.content;
-                text_req.format = TextService::detect_lyrics_format(lyr.content);
+                text_req.content = normalized;
+                text_req.format = TextService::detect_lyrics_format(normalized);
                 if (!lyr.language.empty()) {
                     text_req.language = lyr.language;
                 }
@@ -1507,9 +1950,11 @@ tl::expected<TrackImportResult, std::string> IngestionService::import_track(cons
     res.pcm_hash = track.pcm_hash;
     res.title = track.title.value_or("");
     if (!artist_id.empty()) res.artist_id = artist_id;
+    res.artist_ids = std::move(linked_artist_ids);
     if (!album_id.empty()) res.album_id = album_id;
+    if (work_id.has_value()) res.work_id = work_id;
     if (request.import_embedded_cover && m_image_repo != nullptr) {
-        res.cover_image_hash = ingest_res.value().cover_image_hash;
+        res.cover_image_hash = cover_image_hash;
     }
     res.imported_texts = std::move(imported_texts);
 

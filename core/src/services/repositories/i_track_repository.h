@@ -6,6 +6,7 @@
 
 #include "../../models/relation_types.h"
 #include "../../models/track.h"
+#include "../../utils/make_error.h"
 #include "../../utils/paginated_result.h"
 #include <optional>
 #include <string>
@@ -52,6 +53,20 @@ struct LibraryTrackArtist {
     std::optional<int> position;
 };
 
+struct TrackArtistCredit {
+    std::string artist_id;
+    std::string name;
+    std::string role;
+    std::optional<int> position = std::nullopt;
+};
+
+struct SetTrackArtistInput {
+    std::optional<std::string> artist_id = std::nullopt;
+    std::optional<std::string> name = std::nullopt;
+    ArtistRole role = ArtistRole::Main;
+    std::optional<int> position = std::nullopt;
+};
+
 struct LibraryTrackProjection {
     Track track;
     std::optional<std::string> album_id;
@@ -85,6 +100,11 @@ class ITrackRepository {
     virtual tl::expected<void, std::string> add_artist(const TrackArtistParams &params) = 0;
     virtual tl::expected<void, std::string> remove_artist(const std::string &track_id, const std::string &artist_id) = 0;
     virtual tl::expected<void, std::string> update_artist(const TrackArtistParams &params) = 0;
+    virtual tl::expected<std::vector<TrackArtistCredit>, Error> get_artists(
+        const std::string &track_id) = 0;
+    virtual tl::expected<std::vector<TrackArtistCredit>, Error> set_artists(
+        const std::string &track_id,
+        const std::vector<SetTrackArtistInput> &artists) = 0;
 
     // Track-Album relations
     virtual tl::expected<void, std::string> add_album(const TrackAlbumParams &params) = 0;

@@ -336,7 +336,8 @@ class TestJsonValidator(BaseLyraTestCase):
             "UpdateTrackArtist",
             {"track_id": track_id, "artist_id": artist_id, "role": None, "position": 2},
         )
-        self.assertResponseCode(upd_ta, 200)
+        self.assertResponseCode(upd_ta, 400)
+        self.assertEqual(upd_ta["error"]["type"], "InvalidValue")
 
         playlist_id = self.dispatch("CreatePlaylist", {"title": "NullPosPlaylist"})["data"]["id"]
         add_pt = self.dispatch(
@@ -631,33 +632,50 @@ class TestJsonValidator(BaseLyraTestCase):
             201,
         )
         pl_id = self.dispatch("CreatePlaylist", {"title": "BoundsPL"})["data"]["id"]
-        for bad_pos, expected_msg in (
-            (INT_MIN_MINUS_1, "must be >= -2147483648"),
-            (2147483648, "must be <= 2147483647"),
-            (UINT64_MAX, "must be <= 2147483647"),
-            (INT64_MAX_PLUS_1, "must be <= 2147483647"),
+        # Exact -1 boundary on Track_Artist position (must be >= 0)
+        self.assertValidationError(
+            self.dispatch("AddTrackArtist", {"track_id": tid, "artist_id": art_id, "role": "main", "position": -1}),
+            expected_type="OutOfRange",
+            expected_message_content="must be >= 0",
+        )
+        self.assertValidationError(
+            self.dispatch("UpdateTrackArtist", {"track_id": tid, "artist_id": art_id, "position": -1}),
+            expected_type="OutOfRange",
+            expected_message_content="must be >= 0",
+        )
+        for bad_pos, expected_track_msg, expected_pl_msg in (
+            (INT_MIN_MINUS_1, "must be >= 0", "must be >= -2147483648"),
+            (2147483648, "must be <= 2147483647", "must be <= 2147483647"),
+            (UINT64_MAX, "must be <= 2147483647", "must be <= 2147483647"),
+            (INT64_MAX_PLUS_1, "must be <= 2147483647", "must be <= 2147483647"),
         ):
             self.assertValidationError(
                 self.dispatch("AddTrackArtist", {"track_id": tid, "artist_id": art_id, "role": "main", "position": bad_pos}),
                 expected_type="OutOfRange",
-                expected_message_content=expected_msg,
+                expected_message_content=expected_track_msg,
             )
             self.assertValidationError(
                 self.dispatch("UpdateTrackArtist", {"track_id": tid, "artist_id": art_id, "position": bad_pos}),
                 expected_type="OutOfRange",
-                expected_message_content=expected_msg,
+                expected_message_content=expected_track_msg,
             )
             self.assertValidationError(
                 self.dispatch("AddPlaylistTrack", {"playlist_id": pl_id, "track_id": tid, "position": bad_pos}),
                 expected_type="OutOfRange",
-                expected_message_content=expected_msg,
+                expected_message_content=expected_pl_msg,
             )
 
-        # Empty UpdateTrackArtist (all optional fields omitted or null) -> InvalidValue
+        # Empty UpdateTrackArtist (all optional fields omitted) -> InvalidValue ("No fields provided to update.")
+        self.assertValidationError(
+            self.dispatch("UpdateTrackArtist", {"track_id": tid, "artist_id": art_id}),
+            expected_type="InvalidValue",
+            expected_message_content="No fields provided to update.",
+        )
+        # Explicit null on UpdateTrackArtist optional fields -> InvalidValue ("must not be null")
         self.assertValidationError(
             self.dispatch("UpdateTrackArtist", {"track_id": tid, "artist_id": art_id, "role": None, "position": None}),
             expected_type="InvalidValue",
-            expected_message_content="No fields provided to update.",
+            expected_message_content="must not be null",
         )
 
         # ConfigurationService integer uint64_t > INT64_MAX wraparound must fail on upper limit, not "cannot be negative"
@@ -703,13 +721,123 @@ class TestJsonValidator(BaseLyraTestCase):
         self.assertValidationError(
             self.dispatch("ImportTrack", {"source_path": overlong_path}),
             expected_type="InvalidValue",
-            expected_message_content="Source path does not exist or is not a regular file",
+            expected_message_content="Max length is 4096",
         )
         self.assertValidationError(
             self.dispatch("ProbeTrackMetadata", {"source_path": overlong_path}),
             expected_type="InvalidValue",
+            expected_message_content="Max length is 4096",
+        )
+        overlong_component = "/" + ("a" * 300) + ".wav"
+        self.assertValidationError(
+            self.dispatch("ImportTrack", {"source_path": overlong_component}),
+            expected_type="InvalidValue",
             expected_message_content="Source path does not exist or is not a regular file",
         )
+        self.assertValidationError(
+            self.dispatch("ProbeTrackMetadata", {"source_path": overlong_component}),
+            expected_type="InvalidValue",
+            expected_message_content="Source path does not exist or is not a regular file",
+        )
+
+
+    def test_wave1b_track_explicit_null_and_error_regressions(self):
+        """Wave 1B: explicit null rejection on Track optional fields, work_id null-clear, CreateTrack 404 AudioNotFound, GetTracksByPcmHash Sha256Hex."""
+        # 1. CreateTrack with nonexistent valid SHA-256 pcm_hash -> 404 AudioNotFound (not 500 DatabaseError)
+        missing_pcm = self.valid_pcm_hash("missing-audio-404")
+        res_missing_audio = self.dispatch("CreateTrack", {"pcm_hash": missing_pcm, "title": "Orphan"})
+        self.assertResponseCode(res_missing_audio, 404)
+        self.assertEqual(res_missing_audio["error"]["type"], "AudioNotFound")
+
+        # 2. GetTracksByPcmHash validates Sha256Hex
+        self.assertValidationError(
+            self.dispatch("track.get_by_pcm_hash", {"pcm_hash": "not-a-valid-sha256"}),
+            expected_type="InvalidValue",
+        )
+
+        # 3. UpdateTrack rejects explicit null on non-nullable optional fields, while allowing work_id: None
+        pcm = self.valid_pcm_hash(f"wave1b-null-{uuid.uuid4().hex[:8]}")
+        self.ensure_audio(pcm)
+        res_work = self.dispatch("CreateWork", {"title": "Wave1B Work"})
+        self.assertResponseCode(res_work, 201)
+        work_id = res_work["data"]["id"]
+        res_trk = self.dispatch("CreateTrack", {"pcm_hash": pcm, "title": "Wave1B Track", "work_id": work_id})
+        self.assertResponseCode(res_trk, 201)
+        tid = res_trk["data"]["id"]
+
+        for field in (
+            "pcm_hash",
+            "title",
+            "recording_year",
+            "recording_month",
+            "recording_day",
+            "recording_location",
+            "duration",
+            "isrc",
+            "musicbrainz_id",
+            "ytm_id",
+            "spotify_id",
+        ):
+            self.assertValidationError(
+                self.dispatch("UpdateTrack", {"id": tid, field: None}),
+                expected_type="InvalidValue",
+                expected_message_content="must not be null",
+            )
+
+        # Explicit work_id: None clears work_id
+        res_clear_work = self.dispatch("UpdateTrack", {"id": tid, "work_id": None})
+        self.assertResponseCode(res_clear_work, 200)
+        got = self.dispatch("GetTrack", {"id": tid})
+        self.assertResponseCode(got, 200)
+        self.assertFalse(got["data"].get("work_id"))
+
+        # 4. AddTrackArtist and AddTrackAlbum reject explicit null on optional integer fields
+        res_art = self.dispatch("CreateArtist", {"name": "Wave1B Artist"})
+        self.assertResponseCode(res_art, 201)
+        art_id = res_art["data"]["id"]
+        res_alb = self.dispatch("CreateAlbum", {"title": "Wave1B Album"})
+        self.assertResponseCode(res_alb, 201)
+        alb_id = res_alb["data"]["id"]
+        self.assertValidationError(
+            self.dispatch("AddTrackArtist", {"track_id": tid, "artist_id": art_id, "role": "main", "position": None}),
+            expected_type="InvalidValue",
+            expected_message_content="must not be null",
+        )
+        self.assertValidationError(
+            self.dispatch("AddTrackAlbum", {"track_id": tid, "album_id": alb_id, "position": None}),
+            expected_type="InvalidValue",
+            expected_message_content="must not be null",
+        )
+        self.assertValidationError(
+            self.dispatch("AddTrackAlbum", {"track_id": tid, "album_id": alb_id, "disc_number": None}),
+            expected_type="InvalidValue",
+            expected_message_content="must not be null",
+        )
+
+        # 5. CreateTrack and UpdateTrackAlbum reject explicit null on optional fields
+        for field in ("title", "work_id", "recording_year", "recording_month", "recording_day", "duration"):
+            self.assertValidationError(
+                self.dispatch("CreateTrack", {"pcm_hash": "d" * 64, field: None}),
+                expected_type="InvalidValue",
+                expected_message_content="must not be null",
+            )
+        # Establish (tid, alb_id) relation before UpdateTrackAlbum disc_number clear
+        self.assertResponseCode(
+            self.dispatch("AddTrackAlbum", {"track_id": tid, "album_id": alb_id, "position": 1, "disc_number": 2}),
+            201,
+        )
+        self.assertValidationError(
+            self.dispatch("UpdateTrackAlbum", {"track_id": tid, "album_id": alb_id, "position": None}),
+            expected_type="InvalidValue",
+            expected_message_content="must not be null",
+        )
+        disc_clear_res = self.dispatch(
+            "UpdateTrackAlbum",
+            {"track_id": tid, "album_id": alb_id, "disc_number": None},
+        )
+        self.assertEqual(disc_clear_res["code"], 200)
+        self.assertIn("disc_number", disc_clear_res["data"])
+        self.assertIsNone(disc_clear_res["data"]["disc_number"])
 
 
 if __name__ == "__main__":

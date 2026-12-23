@@ -15,9 +15,11 @@
 #include "../src/services/repositories/sqlite/sqlite_source_data_repository.h"
 #include "../src/services/repositories/sqlite/sqlite_track_repository.h"
 #include "../src/services/waveform_service.h"
+#include "../src/utils/sha256.h"
 #include "../src/utils/storage_helper.h"
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -92,7 +94,7 @@ bool test_ingest_asset_workflow(const std::string &temp_dir) {
     // 1. Ingest asset
     auto ingest_res = service.ingest_asset(wav_path);
     if (!ingest_res.has_value()) {
-        std::cerr << "ingest_asset failed: " << ingest_res.error() << std::endl;
+        std::cerr << "ingest_asset failed: " << ingest_res.error().message << std::endl;
         return false;
     }
 
@@ -124,7 +126,7 @@ bool test_ingest_asset_workflow(const std::string &temp_dir) {
     // 3. Verify deduplication (and no duplicate Source_Data created)
     auto dup_res = service.ingest_asset(wav_path);
     if (!dup_res.has_value()) {
-        std::cerr << "Duplicate ingest_asset failed: " << dup_res.error() << std::endl;
+        std::cerr << "Duplicate ingest_asset failed: " << dup_res.error().message << std::endl;
         return false;
     }
     assert(dup_res.value().asset.file_hash == file_hash);
@@ -163,7 +165,7 @@ bool test_import_track_workflow(const std::string &temp_dir) {
 
     auto import_res = service.import_track(req);
     if (!import_res.has_value()) {
-        std::cerr << "import_track failed: " << import_res.error() << std::endl;
+        std::cerr << "import_track failed: " << import_res.error().message << std::endl;
         return false;
     }
 
@@ -199,7 +201,7 @@ bool test_import_track_workflow(const std::string &temp_dir) {
     write_dummy_wav(cd_wav_path, 1.2, 44100, 2);
     auto custom_ingest_res = service.ingest_asset(cd_wav_path, "  CD RIP  ", "EAC v1.6 lossless rip");
     if (!custom_ingest_res.has_value()) {
-        std::cerr << "Custom ingest_asset failed: " << custom_ingest_res.error() << std::endl;
+        std::cerr << "Custom ingest_asset failed: " << custom_ingest_res.error().message << std::endl;
         return false;
     }
     auto cd_sd_res = source_data_repo.get_by_asset(custom_ingest_res.value().asset.file_hash);
@@ -676,8 +678,8 @@ bool test_import_rollback_and_null_image_repo_cas_cleanup(const std::string &tem
         IngestionService svc4(
             ctx4, asset_repo4, audio_repo4, artist_repo4, album_repo4, track_repo4, root4.string(), &image_repo4, &source_data_repo4);
 
-        tl::expected<AssetIngestResult, std::string> res_a = tl::unexpected(std::string("uninitialized"));
-        tl::expected<AssetIngestResult, std::string> res_b = tl::unexpected(std::string("uninitialized"));
+        tl::expected<AssetIngestResult, Error> res_a = tl::unexpected(Error{ErrorType::OperationFailed, "uninitialized"});
+        tl::expected<AssetIngestResult, Error> res_b = tl::unexpected(Error{ErrorType::OperationFailed, "uninitialized"});
         std::thread t1([&]() { res_a = svc4.ingest_asset(lower_wav, "race_a", "note_a"); });
         std::thread t2([&]() { res_b = svc4.ingest_asset(upper_wav, "race_b", "note_b"); });
         t1.join();
@@ -800,8 +802,9 @@ bool test_empty_storage_root_returns_error(const std::string &temp_dir) {
         auto res = service.ingest_asset(wav.string(), "local", "empty_root");
         if (res.has_value()) {
             std::cerr << "ingest_asset unexpectedly succeeded with empty storage_root" << std::endl;
-        } else if (res.error().find("Storage root must not be empty") == std::string::npos) {
-            std::cerr << "ingest_asset returned unexpected error for empty storage_root: " << res.error() << std::endl;
+        } else if (res.error().type != ErrorType::OperationFailed ||
+                   res.error().message.find("Storage root must not be empty") == std::string::npos) {
+            std::cerr << "ingest_asset returned unexpected error for empty storage_root: " << res.error().message << std::endl;
         } else {
             ok = true;
         }
@@ -874,6 +877,551 @@ bool test_reused_existing_cas_is_resealed_to_readonly(const std::string &temp_di
 #endif
 }
 
+
+bool test_sqlite_full_auto_rollback_cleans_cas_files(const std::string &temp_dir) {
+    std::cout << "Running test_sqlite_full_auto_rollback_cleans_cas_files..." << std::endl;
+    namespace fs = std::filesystem;
+
+    auto count_cas_files = [](const fs::path &root) -> size_t {
+        size_t count = 0;
+        const fs::path objects_dir = root / "objects";
+        if (fs::exists(objects_dir)) {
+            for (const auto &entry : fs::recursive_directory_iterator(objects_dir)) {
+                if (entry.is_regular_file()) {
+                    ++count;
+                }
+            }
+        }
+        return count;
+    };
+
+    // 1. Force SQLITE_FULL auto-rollback during import_track (exercises CasRollbackCleanup)
+    {
+        const fs::path root = fs::path(temp_dir) / "lyra_sqlite_full_import_track";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        fs::create_directories(root);
+
+        const std::string db_path = (root / "test.db").string();
+        SqliteDatabaseContext ctx(db_path);
+        SqliteAlbumRepository album_repo(ctx);
+        SqliteArtistRepository artist_repo(ctx);
+        SqliteAssetRepository asset_repo(ctx);
+        SqliteAudioRepository audio_repo(ctx);
+        SqliteTrackRepository track_repo(ctx);
+        SqliteImageRepository image_repo(ctx);
+        SqliteSourceDataRepository source_data_repo(ctx);
+        IngestionService service(ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+
+        const fs::path wav_path = root / "full_import.wav";
+        write_dummy_wav(wav_path.string(), 0.5, 44100, 2);
+
+        int page_count = 0;
+        {
+            SQLite::Statement stmt(ctx.get_db(), "PRAGMA page_count");
+            if (!stmt.executeStep()) {
+                std::cerr << "Failed to query PRAGMA page_count" << std::endl;
+                fs::remove_all(root, ec);
+                return false;
+            }
+            page_count = stmt.getColumn(0).getInt();
+            stmt.reset();
+            if (page_count <= 0) {
+                std::cerr << "Invalid PRAGMA page_count: " << page_count << std::endl;
+                fs::remove_all(root, ec);
+                return false;
+            }
+        }
+        ctx.get_db().exec("PRAGMA max_page_count = " + std::to_string(page_count));
+
+        TrackImportRequest req;
+        req.source_path = wav_path.string();
+        // Large title forces overflow page allocation during Track insert -> SQLITE_FULL auto-rollback
+        req.title_override = std::string(16384, 't');
+
+        auto res = service.import_track(req);
+        if (res.has_value()) {
+            std::cerr << "Expected import_track to fail under tight PRAGMA max_page_count" << std::endl;
+            fs::remove_all(root, ec);
+            return false;
+        }
+        if (res.error().type != ErrorType::DatabaseError) {
+            std::cerr << "Expected DatabaseError on import_track SQLITE_FULL, got: " << res.error().message << std::endl;
+            fs::remove_all(root, ec);
+            return false;
+        }
+
+        const size_t orphans = count_cas_files(root);
+        if (orphans != 0) {
+            std::cerr << "Expected 0 orphaned CAS files after import_track SQLITE_FULL auto-rollback, found "
+                      << orphans << std::endl;
+            fs::remove_all(root, ec);
+            return false;
+        }
+
+        fs::remove_all(root, ec);
+    }
+
+    // 2. Force SQLITE_FULL auto-rollback during ingest_asset (exercises SingleCasRollbackGuard)
+    {
+        const fs::path root = fs::path(temp_dir) / "lyra_sqlite_full_ingest_asset";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        fs::create_directories(root);
+
+        const std::string db_path = (root / "test.db").string();
+        SqliteDatabaseContext ctx(db_path);
+        SqliteAlbumRepository album_repo(ctx);
+        SqliteArtistRepository artist_repo(ctx);
+        SqliteAssetRepository asset_repo(ctx);
+        SqliteAudioRepository audio_repo(ctx);
+        SqliteTrackRepository track_repo(ctx);
+        SqliteImageRepository image_repo(ctx);
+        SqliteSourceDataRepository source_data_repo(ctx);
+        IngestionService service(ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+
+        const fs::path wav_path = root / "full_ingest.wav";
+        write_dummy_wav(wav_path.string(), 0.6, 44100, 2);
+
+        int page_count = 0;
+        {
+            SQLite::Statement stmt(ctx.get_db(), "PRAGMA page_count");
+            if (!stmt.executeStep()) {
+                std::cerr << "Failed to query PRAGMA page_count" << std::endl;
+                fs::remove_all(root, ec);
+                return false;
+            }
+            page_count = stmt.getColumn(0).getInt();
+            stmt.reset();
+            if (page_count <= 0) {
+                std::cerr << "Invalid PRAGMA page_count: " << page_count << std::endl;
+                fs::remove_all(root, ec);
+                return false;
+            }
+        }
+        ctx.get_db().exec("PRAGMA max_page_count = " + std::to_string(page_count));
+
+        // Large note forces overflow page allocation during Source_Data insert -> SQLITE_FULL auto-rollback
+        auto res = service.ingest_asset(wav_path.string(), "local", std::string(16384, 'n'));
+        if (res.has_value()) {
+            std::cerr << "Expected ingest_asset to fail under tight PRAGMA max_page_count" << std::endl;
+            fs::remove_all(root, ec);
+            return false;
+        }
+        if (res.error().type != ErrorType::DatabaseError) {
+            std::cerr << "Expected DatabaseError on ingest_asset SQLITE_FULL, got: " << res.error().message << std::endl;
+            fs::remove_all(root, ec);
+            return false;
+        }
+
+        const size_t orphans = count_cas_files(root);
+        if (orphans != 0) {
+            std::cerr << "Expected 0 orphaned CAS files after ingest_asset SQLITE_FULL auto-rollback, found "
+                      << orphans << std::endl;
+            fs::remove_all(root, ec);
+            return false;
+        }
+
+        fs::remove_all(root, ec);
+    }
+
+    // 3. Force SQLite ON CONFLICT / RAISE(ROLLBACK) auto-rollback during import_track (exercises CasRollbackCleanup with autocommit == 1)
+    {
+        const fs::path root = fs::path(temp_dir) / "lyra_sqlite_rollback_trigger_import_track";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        fs::create_directories(root);
+
+        const std::string db_path = (root / "test.db").string();
+        SqliteDatabaseContext ctx(db_path);
+        SqliteAlbumRepository album_repo(ctx);
+        SqliteArtistRepository artist_repo(ctx);
+        SqliteAssetRepository asset_repo(ctx);
+        SqliteAudioRepository audio_repo(ctx);
+        SqliteTrackRepository track_repo(ctx);
+        SqliteImageRepository image_repo(ctx);
+        SqliteSourceDataRepository source_data_repo(ctx);
+        IngestionService service(ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+
+        ctx.get_db().exec("CREATE TRIGGER fail_track_rollback BEFORE INSERT ON Track BEGIN SELECT RAISE(ROLLBACK, 'simulated auto-rollback'); END;");
+
+        const fs::path wav_path = root / "rollback_trigger.wav";
+        write_dummy_wav(wav_path.string(), 0.7, 44100, 2);
+
+        TrackImportRequest req;
+        req.source_path = wav_path.string();
+
+        auto res = service.import_track(req);
+        if (res.has_value()) {
+            std::cerr << "Expected import_track to fail under RAISE(ROLLBACK) trigger" << std::endl;
+            fs::remove_all(root, ec);
+            return false;
+        }
+        if (res.error().type != ErrorType::DatabaseError) {
+            std::cerr << "Expected DatabaseError on RAISE(ROLLBACK) trigger, got: " << res.error().message << std::endl;
+            fs::remove_all(root, ec);
+            return false;
+        }
+
+        const size_t orphans = count_cas_files(root);
+        if (orphans != 0) {
+            std::cerr << "Expected 0 orphaned CAS files after import_track RAISE(ROLLBACK) auto-rollback, found "
+                      << orphans << std::endl;
+            fs::remove_all(root, ec);
+            return false;
+        }
+
+        fs::remove_all(root, ec);
+    }
+
+    return true;
+}
+
+bool test_try_build_dedup_staged_propagates_db_error(const std::string &temp_dir) {
+    std::cout << "Running test_try_build_dedup_staged_propagates_db_error..." << std::endl;
+    namespace fs = std::filesystem;
+
+    const fs::path root = fs::path(temp_dir) / "lyra_dedup_db_error_propagation";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+
+    const std::string db_path = (root / "test.db").string();
+    SqliteDatabaseContext ctx(db_path);
+    SqliteAlbumRepository album_repo(ctx);
+    SqliteArtistRepository artist_repo(ctx);
+    SqliteAssetRepository asset_repo(ctx);
+    SqliteAudioRepository audio_repo(ctx);
+    SqliteTrackRepository track_repo(ctx);
+    SqliteImageRepository image_repo(ctx);
+    SqliteSourceDataRepository source_data_repo(ctx);
+    IngestionService service(ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+
+    const fs::path wav_path = root / "dedup_db_err.wav";
+    write_dummy_wav(wav_path.string(), 0.4, 44100, 2);
+
+    // Drop Asset table so m_asset_repo.get() fails with a real SQLite DB error (not "Asset not found.").
+    ctx.get_db().exec("PRAGMA foreign_keys = OFF; DROP TABLE Asset;");
+
+    TrackImportRequest req;
+    req.source_path = wav_path.string();
+    auto res = service.import_track(req);
+    if (res.has_value()) {
+        std::cerr << "Expected import_track to propagate DB error from try_build_dedup_staged" << std::endl;
+        fs::remove_all(root, ec);
+        return false;
+    }
+    if (res.error().type != ErrorType::DatabaseError) {
+        std::cerr << "Expected DatabaseError, got: " << res.error().message << std::endl;
+        fs::remove_all(root, ec);
+        return false;
+    }
+    size_t cas_files = 0;
+    const fs::path objects_dir = root / "objects";
+    if (fs::exists(objects_dir, ec)) {
+        for (const auto &entry : fs::recursive_directory_iterator(objects_dir, ec)) {
+            if (entry.is_regular_file(ec)) ++cas_files;
+        }
+    }
+    if (cas_files != 0) {
+        std::cerr << "Expected 0 CAS files written when dedup check fails with DB error" << std::endl;
+        fs::remove_all(root, ec);
+        return false;
+    }
+
+    fs::remove_all(root, ec);
+    return true;
+}
+
+bool test_import_track_step0b_validation_and_embedded_track_number(const std::string &temp_dir) {
+    std::cout << "Running test_import_track_step0b_validation_and_embedded_track_number..." << std::endl;
+    namespace fs = std::filesystem;
+
+    const fs::path root = fs::path(temp_dir) / "lyra_step0b_and_track_num_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+
+    const std::string db_path = (root / "test.db").string();
+    SqliteDatabaseContext ctx(db_path);
+    SqliteAlbumRepository album_repo(ctx);
+    SqliteArtistRepository artist_repo(ctx);
+    SqliteAssetRepository asset_repo(ctx);
+    SqliteAudioRepository audio_repo(ctx);
+    SqliteTrackRepository track_repo(ctx);
+    SqliteImageRepository image_repo(ctx);
+    SqliteSourceDataRepository source_data_repo(ctx);
+    IngestionService service(ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+
+    const fs::path flac_path = root / "embedded_track_num.flac";
+    auto fail = [&](const std::string &msg) -> bool {
+        std::cerr << msg << std::endl;
+        fs::remove_all(root, ec);
+        return false;
+    };
+
+    int r_flac = std::system(
+        ("ffmpeg -y -v error -f lavfi -i sine=frequency=440:duration=0.3 -c:a flac "
+         "-metadata \"ALBUM=Embedded TrackNum Album\" -metadata \"TRACK=7\" \"" +
+         flac_path.string() + "\" > /dev/null 2>&1")
+            .c_str());
+    if (r_flac != 0) {
+        return fail("ffmpeg failed to generate embedded_track_num.flac");
+    }
+
+    auto count_cas_files = [&]() -> size_t {
+        size_t count = 0;
+        const fs::path objects_dir = root / "objects";
+        if (fs::exists(objects_dir, ec)) {
+            for (const auto &entry : fs::recursive_directory_iterator(objects_dir, ec)) {
+                if (entry.is_regular_file(ec)) ++count;
+            }
+        }
+        return count;
+    };
+
+    auto expect_err = [&](const TrackImportRequest &req, ErrorType expected_type, const char *label) -> bool {
+        auto res = service.import_track(req);
+        if (res.has_value()) {
+            std::cerr << "Expected failure for " << label << ", but import_track succeeded." << std::endl;
+            return false;
+        }
+        if (res.error().type != expected_type) {
+            std::cerr << "Unexpected error type for " << label << ": " << res.error().message << std::endl;
+            return false;
+        }
+        return true;
+    };
+
+    // 1. Step 0b: OutOfRange for track_number_override < 1 and artists_override position < 0
+    {
+        TrackImportRequest req;
+        req.source_path = flac_path.string();
+        req.track_number_override = 0;
+        if (!expect_err(req, ErrorType::OutOfRange, "track_number_override=0")) return fail("step0b failed");
+    }
+    {
+        TrackImportRequest req;
+        req.source_path = flac_path.string();
+        SetTrackArtistInput artist_in;
+        artist_in.name = "Valid Artist";
+        artist_in.position = -1;
+        req.artists_override = std::vector<SetTrackArtistInput>{artist_in};
+        if (!expect_err(req, ErrorType::OutOfRange, "artists_override.position=-1")) return fail("step0b failed");
+    }
+
+    // 2. Step 0b: Reject artist_id.has_value() && name.has_value() even when one is empty string
+    {
+        TrackImportRequest req;
+        req.source_path = flac_path.string();
+        SetTrackArtistInput artist_in;
+        artist_in.artist_id = "";
+        artist_in.name = "Valid Artist";
+        req.artists_override = std::vector<SetTrackArtistInput>{artist_in};
+        if (!expect_err(req, ErrorType::InvalidValue, "empty artist_id + name")) return fail("step0b failed");
+    }
+    {
+        TrackImportRequest req;
+        req.source_path = flac_path.string();
+        SetTrackArtistInput artist_in;
+        artist_in.artist_id = "11111111-1111-4111-8111-111111111111";
+        artist_in.name = "";
+        req.artists_override = std::vector<SetTrackArtistInput>{artist_in};
+        if (!expect_err(req, ErrorType::InvalidValue, "artist_id + empty name")) return fail("step0b failed");
+    }
+
+    // 3. Step 0b: Reject NUL bytes and invalid UTF-8 on string overrides, artists_override, and aliases_to_record
+    const std::string with_nul("abc\0def", 7);
+    const std::string bad_utf8("\xFF\xFE", 2);
+    for (const std::string &bad : {with_nul, bad_utf8}) {
+        {
+            TrackImportRequest req;
+            req.source_path = flac_path.string();
+            req.title_override = bad;
+            if (!expect_err(req, ErrorType::InvalidValue, "title_override bad bytes")) return fail("step0b failed");
+        }
+        {
+            TrackImportRequest req;
+            req.source_path = flac_path.string();
+            req.album_override = bad;
+            if (!expect_err(req, ErrorType::InvalidValue, "album_override bad bytes")) return fail("step0b failed");
+        }
+        {
+            TrackImportRequest req;
+            req.source_path = flac_path.string();
+            req.work_override = bad;
+            if (!expect_err(req, ErrorType::InvalidValue, "work_override bad bytes")) return fail("step0b failed");
+        }
+        {
+            TrackImportRequest req;
+            req.source_path = flac_path.string();
+            SetTrackArtistInput a;
+            a.artist_id = bad;
+            req.artists_override = std::vector<SetTrackArtistInput>{a};
+            if (!expect_err(req, ErrorType::InvalidValue, "artists_override.artist_id bad bytes")) return fail("step0b failed");
+        }
+        {
+            TrackImportRequest req;
+            req.source_path = flac_path.string();
+            SetTrackArtistInput a;
+            a.name = bad;
+            req.artists_override = std::vector<SetTrackArtistInput>{a};
+            if (!expect_err(req, ErrorType::InvalidValue, "artists_override.name bad bytes")) return fail("step0b failed");
+        }
+        {
+            TrackImportRequest req;
+            req.source_path = flac_path.string();
+            AliasRecordInput alias;
+            alias.alias_name = bad;
+            alias.canonical_artist_name = "Canon";
+            alias.source = "manual";
+            req.aliases_to_record.push_back(alias);
+            if (!expect_err(req, ErrorType::InvalidValue, "alias_name bad bytes")) return fail("step0b failed");
+        }
+        {
+            TrackImportRequest req;
+            req.source_path = flac_path.string();
+            AliasRecordInput alias;
+            alias.alias_name = "Alt";
+            alias.canonical_artist_name = bad;
+            alias.source = "manual";
+            req.aliases_to_record.push_back(alias);
+            if (!expect_err(req, ErrorType::InvalidValue, "canonical_artist_name bad bytes")) return fail("step0b failed");
+        }
+        {
+            TrackImportRequest req;
+            req.source_path = flac_path.string();
+            AliasRecordInput alias;
+            alias.alias_name = "Alt";
+            alias.artist_id = bad;
+            alias.source = "manual";
+            req.aliases_to_record.push_back(alias);
+            if (!expect_err(req, ErrorType::InvalidValue, "alias artist_id bad bytes")) return fail("step0b failed");
+        }
+    }
+    // Fail-fast guarantee: zero CAS files written during static validation failures
+    if (count_cas_files() != 0) {
+        return fail("Expected 0 CAS files after static validation failures");
+    }
+
+    // 4. import_embedded_track_number toggle behavior
+    auto query_album_position = [&](const std::string &track_id, std::optional<int> &out_pos) -> bool {
+        SQLite::Statement stmt(ctx.get_db(), "SELECT position FROM Track_Album WHERE track_id = ?");
+        stmt.bind(1, track_id);
+        if (!stmt.executeStep()) {
+            stmt.reset();
+            return false;
+        }
+        if (stmt.getColumn(0).isNull()) {
+            out_pos = std::nullopt;
+        } else {
+            out_pos = stmt.getColumn(0).getInt();
+        }
+        stmt.reset();
+        return true;
+    };
+
+    {
+        TrackImportRequest req;
+        req.source_path = flac_path.string();
+        req.import_embedded_track_number = false;
+        auto res = service.import_track(req);
+        std::optional<int> pos;
+        if (!res.has_value() || !query_album_position(res->track_id, pos) || pos.has_value()) {
+            return fail("Expected null Track_Album.position when import_embedded_track_number=false");
+        }
+    }
+    {
+        TrackImportRequest req;
+        req.source_path = flac_path.string();
+        req.import_embedded_track_number = true;
+        auto res = service.import_track(req);
+        std::optional<int> pos;
+        if (!res.has_value() || !query_album_position(res->track_id, pos) || !pos.has_value() || *pos != 7) {
+            return fail("Expected Track_Album.position == 7 when import_embedded_track_number=true");
+        }
+    }
+    {
+        TrackImportRequest req;
+        req.source_path = flac_path.string();
+        req.import_embedded_track_number = false;
+        req.track_number_override = 12;
+        auto res = service.import_track(req);
+        std::optional<int> pos;
+        if (!res.has_value() || !query_album_position(res->track_id, pos) || !pos.has_value() || *pos != 12) {
+            return fail("Expected Track_Album.position == 12 when track_number_override=12");
+        }
+    }
+
+    fs::remove_all(root, ec);
+    return true;
+}
+
+
+bool test_stage_audio_ingest_rejects_non_audio_asset_collision(const std::string &temp_dir) {
+    std::cout << "Running test_stage_audio_ingest_rejects_non_audio_asset_collision..." << std::endl;
+    namespace fs = std::filesystem;
+
+    const fs::path root = fs::path(temp_dir) / "lyra_non_audio_collision";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+
+    const std::string db_path = (root / "test.db").string();
+    SqliteDatabaseContext ctx(db_path);
+    SqliteAlbumRepository album_repo(ctx);
+    SqliteArtistRepository artist_repo(ctx);
+    SqliteAssetRepository asset_repo(ctx);
+    SqliteAudioRepository audio_repo(ctx);
+    SqliteTrackRepository track_repo(ctx);
+    SqliteImageRepository image_repo(ctx);
+    SqliteSourceDataRepository source_data_repo(ctx);
+    IngestionService service(ctx, asset_repo, audio_repo, artist_repo, album_repo, track_repo, root.string(), &image_repo, &source_data_repo);
+
+    const fs::path wav_path = root / "collide_non_audio.wav";
+    write_dummy_wav(wav_path.string(), 0.4, 44100, 2);
+
+    std::string wav_hash = utils::Sha256::hash_file(wav_path.string());
+    if (wav_hash.empty()) {
+        std::cerr << "Failed to hash wav_path" << std::endl;
+        fs::remove_all(root, ec);
+        return false;
+    }
+    Asset img_asset;
+    img_asset.file_hash = wav_hash;
+    img_asset.file_size = static_cast<int64_t>(fs::file_size(wav_path));
+    img_asset.asset_type = "image";
+    img_asset.mime_type = "image/png";
+    if (auto ins = asset_repo.insert(img_asset); !ins.has_value()) {
+        std::cerr << "Failed to seed colliding image asset: " << ins.error() << std::endl;
+        fs::remove_all(root, ec);
+        return false;
+    }
+
+    TrackImportRequest req;
+    req.source_path = wav_path.string();
+    auto res = service.import_track(req);
+    if (res.has_value()) {
+        std::cerr << "Expected import_track to reject non-audio asset collision" << std::endl;
+        fs::remove_all(root, ec);
+        return false;
+    }
+    if (res.error().type != ErrorType::InvalidValue) {
+        std::cerr << "Expected InvalidValue on non-audio collision, got: " << res.error().message << std::endl;
+        fs::remove_all(root, ec);
+        return false;
+    }
+    if (res.error().message.find("non-audio asset") == std::string::npos) {
+        std::cerr << "Expected message to mention non-audio asset, got: " << res.error().message << std::endl;
+        fs::remove_all(root, ec);
+        return false;
+    }
+
+    fs::remove_all(root, ec);
+    return true;
+}
+
+
 int main(int argc, char *argv[]) {
     std::string temp_dir = ".";
     if (argc > 1) {
@@ -891,6 +1439,10 @@ int main(int argc, char *argv[]) {
         if (!test_dedup_skips_temp_copy_while_new_ingest_requires_temp(temp_dir)) success = false;
         if (!test_empty_storage_root_returns_error(temp_dir)) success = false;
         if (!test_reused_existing_cas_is_resealed_to_readonly(temp_dir)) success = false;
+        if (!test_sqlite_full_auto_rollback_cleans_cas_files(temp_dir)) success = false;
+        if (!test_try_build_dedup_staged_propagates_db_error(temp_dir)) success = false;
+        if (!test_import_track_step0b_validation_and_embedded_track_number(temp_dir)) success = false;
+        if (!test_stage_audio_ingest_rejects_non_audio_asset_collision(temp_dir)) success = false;
     } catch (const std::exception &e) {
         std::cerr << "Exception in IngestionService tests: " << e.what() << std::endl;
         success = false;

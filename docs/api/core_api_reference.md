@@ -305,6 +305,8 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 | 109 | Audio | `audio.delete` | 刪除未受曲目或子版本參照之 `Audio` 記錄（否則回傳 `409 Conflict`） |
 | 110 | Asset | `asset.delete` | 刪除未受 `Image`/`Text` 參照且非任何 `Audio` 唯一容器之 `Asset` 記錄（否則回傳 `409 Conflict`） |
 | 111 | Track | `track.get_by_pcm_hash` | 依 `pcm_hash` 唯讀查詢參照該聲學實體之曲目清單 |
+| 112 | Track-Artist | `track.get_artists` | 依標準優先順序唯讀查詢曲目所有關聯演出者 |
+| 113 | Track-Artist | `track.set_artists` | 原子替換曲目的完整演出者名單 |
 
 ---
 
@@ -526,7 +528,13 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
     "format": "FLAC",
     "title": "Nocturne in E-flat major",
     "artist": "Frédéric Chopin",
+    "raw_artists": ["Frédéric Chopin"],
+    "album_artist": "Frédéric Chopin",
+    "composer": "Frédéric Chopin",
     "album": "Nocturne in E-flat major",
+    "raw_artist": "Frédéric Chopin",
+    "raw_title": "Nocturne in E-flat major",
+    "raw_album": "Nocturne in E-flat major",
     "date": "2026-07-14",
     "recording_year": 2026,
     "recording_month": 7,
@@ -575,15 +583,22 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 
 | 欄位 | 型別 | 必填 | 邊界與說明 |
 | :--- | :--- | :---: | :--- |
-| `source_path` | `string` | 是 | 本機音訊檔案絕對路徑。 |
-| `source_type` | `string` | 否 | 來源類型標記（如 `"cd_rip"`, `"digital_download"`）。 |
-| `note` | `string` | 否 | 匯入來源備註。 |
+| `source_path` | `string` | 是 | 本機音訊檔案絕對路徑（最大長度 4096）。 |
+| `source_type` | `string` | 否 | 來源類型標記（如 `"cd_rip"`, `"digital_download"`；最大長度 512，不可為 `null`）。 |
+| `note` | `string` | 否 | 匯入來源備註（不可為 `null`）。 |
 | `import_embedded_title` | `boolean` | 否 | 是否採用內嵌 `title` 標籤（預設 `true`；為 `false` 時一律退回檔名 stem，不可為 `null`）。 |
-| `import_embedded_artist` | `boolean` | 否 | 是否自動建立／關聯內嵌 `artist`（預設 `true`；不可為 `null`）。 |
-| `import_embedded_album` | `boolean` | 否 | 是否自動建立／關聯內嵌 `album` 與曲序 `track`（預設 `true`；不可為 `null`）。 |
+| `import_embedded_artist` | `boolean` | 否 | 是否自動建立／關聯內嵌 `artist` / `raw_artists`（預設 `true`；0-based `position`，不可為 `null`）。 |
+| `import_embedded_album` | `boolean` | 否 | 是否自動建立／關聯內嵌 `album`（預設 `true`；不可為 `null`）。 |
 | `import_embedded_date` | `boolean` | 否 | 是否寫入內嵌 `date` 解析之錄製年月日（預設 `true`；不可為 `null`）。 |
+| `import_embedded_track_number` | `boolean` | 否 | 是否採用內嵌 `track` 曲序寫入 `Track_Album.position`（預設 `true`；不可為 `null`）。 |
 | `import_embedded_cover` | `boolean` | 否 | 是否抽取並關聯內嵌封面圖片（預設 `true`；為 `false` 時不寫入 CAS/DB，不可為 `null`）。 |
 | `import_embedded_lyrics` | `boolean` | 否 | 是否自動匯入音訊檔內嵌歌詞 tag（預設 `true`；不可為 `null`）。 |
+| `title_override` | `string` | 否 | 覆寫曲目標題（非空白單行字串，最大長度 512，不可為 `null`）。 |
+| `album_override` | `string` | 否 | 覆寫專輯標題並查重或建立 `Album`（非空白單行字串，最大長度 512，不可為 `null`）。 |
+| `work_override` | `string` | 否 | 覆寫作品標題並查重或建立 `Work`（非空白單行字串，最大長度 512，不可為 `null`）。 |
+| `track_number_override` | `integer` | 否 | 覆寫專輯曲序（整數 `>= 1`，不可為 `null`）。 |
+| `artists_override` | `array<object>` | 否 | 覆寫曲目演出者名單（上限 128 筆）；每筆須互斥指定 `artist_id`（UUID）或 `name`（非空白字串 ≤ 512），選填 `role`（預設 `"main"`）與 `position`（整數 `>= 0`，不可為 `null`）。 |
+| `aliases_to_record` | `array<object>` | 否 | 於匯入交易內記錄的藝人別名（上限 128 筆）；每筆須提供 `alias_name`、互斥指定 `artist_id`（UUID）或 `canonical_artist_name`，選填 `source`（預設 `"import"`；允許 `manual`, `merge`, `llm_confirmed`, `import`）。 |
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -594,7 +609,9 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
     "pcm_hash": "a1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0",
     "title": "Nocturne in E-flat major, Op. 9, No. 2",
     "artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
+    "artist_ids": ["3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d"],
     "album_id": "f1e2d3c4-b5a6-9870-1234-56789abcdef0",
+    "work_id": "9a8b7c6d-5e4f-4321-890a-bcdef1234567",
     "cover_image_hash": "b2c3d4e5f6a17890123456789abcdef0123456789abcdef0123456789abcdef1",
     "imported_texts": [
       {
@@ -610,7 +627,7 @@ void lyra_register_owned_event_callback(LyraOwnedEventCallback callback, void *u
 }
 ```
 
-**常見 Error Types**：`MissingParameter`, `InvalidValue`（檔案不存在、參數型別不符或格式無法解碼）
+**常見 Error Types**：`MissingParameter`, `InvalidValue`（檔案不存在、參數型別/空值不符或格式無法解碼）, `OutOfRange`（`track_number_override < 1`、`position < 0` 或陣列超過筆數上限）, `ArtistNotFound`, `Conflict`（演出者名稱或別名對應至多位既有藝人造成歧義）, `OperationFailed`, `DatabaseError`
 
 ---
 
@@ -1584,7 +1601,7 @@ Asset 代表實體二進位檔案（如 `.flac`, `.mp3`, `.jpg`）。CAS 存放�
 
 - `already_existed` (`boolean`)：若該實體檔案已存在於資料庫／CAS 中而走查重複用路徑（未重新寫入 `Source_Data` 來源記錄），則回傳 `true`；全新匯入則回傳 `false`。
 
-**常見 Error Types**：`MissingParameter`, `InvalidValue`
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `OperationFailed`, `DatabaseError`
 
 ---
 
@@ -1798,7 +1815,7 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 | `track_id` | `string` | 是 | 曲目 UUID。 |
 | `artist_id` | `string` | 是 | 演出者 UUID。 |
 | `role` | `string` | 是 | 角色列舉值：`main`, `featured`, `remixer`, `producer`, `conductor`, `performer`, `engineer`。 |
-| `position` | `integer` | 否 | 演出名單排序序號（1, 2, ...）。 |
+| `position` | `integer` | 否 | 演出名單排序序號（0-based 整數 `>= 0`，不可為 `null`）。 |
 
 **Response 範例 (`code: 201`)**
 ```json
@@ -1808,13 +1825,76 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
     "track_id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
     "artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
     "role": "main",
-    "position": 1
+    "position": 0
   },
   "message": "Add Track_Artist success."
 }
 ```
 
-**常見 Error Types**：`TrackNotFound`, `ArtistNotFound`, `InvalidValue`, `DatabaseError`
+**常見 Error Types**：`TrackNotFound`, `ArtistNotFound`, `InvalidValue`, `OutOfRange`, `DatabaseError`
+
+---
+
+#### `track.get_artists`
+查詢指定曲目的完整演出者名單，依角色權重（`main > featured > remixer > producer > conductor > performer > engineer`）、`position`（非空優先、升冪）、名稱與 `artist_id` 排序。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `track_id` | `string` | 是 | 曲目 UUID。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "track_id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
+    "artists": [
+      {
+        "artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
+        "name": "YOASOBI",
+        "role": "main",
+        "position": 0
+      }
+    ]
+  }
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `TrackNotFound`, `DatabaseError`
+
+---
+
+#### `track.set_artists`
+在單一交易內原子替換曲目的完整演出者名單；支援以 `artist_id` 參照既有藝人或以 `name` 自動解析／建立藝人，並對重複藝人依較高角色權重與較小 `position` 去重。
+
+**Request 參數**
+
+| 欄位 | 型別 | 必填 | 邊界與說明 |
+| :--- | :--- | :---: | :--- |
+| `track_id` | `string` | 是 | 曲目 UUID。 |
+| `artists` | `array<object>` | 是 | 新演出者名單（上限 128 筆，空陣列表示清空）；每筆必填 `role`，並互斥指定 `artist_id`（UUID）或 `name`（非空白單行字串 ≤ 512），選填 `position`（整數 `>= 0`，不可為 `null`）。 |
+
+**Response 範例 (`code: 200`)**
+```json
+{
+  "code": 200,
+  "data": {
+    "track_id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
+    "artists": [
+      {
+        "artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
+        "name": "YOASOBI",
+        "role": "main",
+        "position": 0
+      }
+    ]
+  }
+}
+```
+
+**常見 Error Types**：`MissingParameter`, `InvalidValue`, `OutOfRange`, `TrackNotFound`, `ArtistNotFound`, `Conflict`, `DatabaseError`
 
 ---
 
@@ -1827,8 +1907,8 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
 | :--- | :--- | :---: | :--- |
 | `track_id` | `string` | 是 | 曲目 UUID。 |
 | `artist_id` | `string` | 是 | 演出者 UUID。 |
-| `role` | `string` | 否 | 新角色列舉值（同 `AddTrackArtist`）。 |
-| `position` | `integer` | 否 | 新排序序號。 |
+| `role` | `string` | 否 | 新角色列舉值（同 `AddTrackArtist`，不可為 `null`）。 |
+| `position` | `integer` | 否 | 新排序序號（整數 `>= 0`，不可為 `null`）。 |
 
 **Response 範例 (`code: 200`)**
 ```json
@@ -1838,13 +1918,13 @@ Audio 代表解碼後的 Raw PCM 聲學特徵。多版本管理採用單層星�
     "track_id": "e8d4a1b0-4f92-4d2a-9e1b-3c4d5e6f7a8b",
     "artist_id": "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
     "role": "featured",
-    "position": 2
+    "position": 1
   },
   "message": "Update Track_Artist success."
 }
 ```
 
-**常見 Error Types**：`RelationNotFound`, `InvalidValue`, `DatabaseError`
+**常見 Error Types**：`RelationNotFound`, `InvalidValue`, `OutOfRange`, `DatabaseError`
 
 ---
 

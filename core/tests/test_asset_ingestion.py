@@ -169,9 +169,10 @@ class TestAssetIngestion(BaseLyraTestCase):
             # 3. Call IngestAsset - expect database failure
             res = self.dispatch("IngestAsset", {"source_path": wav_path})
             
-            # Expecting validation / api error (e.g. InvalidValue or DatabaseError)
-            self.assertResponseCode(res, 400)
+            # Expecting DatabaseError (HTTP 500)
+            self.assertResponseCode(res, 500)
             self.assertIn("error", res)
+            self.assertEqual(res["error"].get("type"), "DatabaseError")
             self.assertIn("Failed to insert asset and audio", res["error"].get("message", ""))
             
             # 4. Verify CAS file does NOT exist

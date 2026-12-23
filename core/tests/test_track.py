@@ -203,6 +203,40 @@ class TesttrackController(BaseLyraTestCase):
         })
         self.assertValidationError(res_update, expected_type="InvalidValue")
 
+    def test_update_track_artist_rejects_explicit_null_role_or_position(self):
+        """Test UpdateTrackArtist rejects explicit null role or position with 400 InvalidValue"""
+        res_track = self._create_track_fixture("Hash TA Null", "Track TA Null")
+        res_artist = self.dispatch("CreateArtist", {"name": "Artist Null Test"})
+        self.assertResponseCode(res_artist, 201)
+        track_id = res_track["data"]["id"]
+        artist_id = res_artist["data"]["id"]
+
+        res_add = self.dispatch("AddTrackArtist", {
+            "track_id": track_id,
+            "artist_id": artist_id,
+            "role": "main",
+            "position": 1
+        })
+        self.assertResponseCode(res_add, 201)
+
+        res_null_role = self.dispatch("UpdateTrackArtist", {
+            "track_id": track_id,
+            "artist_id": artist_id,
+            "role": None,
+            "position": 1
+        })
+        self.assertEqual(res_null_role["code"], 400)
+        self.assertEqual(res_null_role["error"]["type"], "InvalidValue")
+
+        res_null_pos = self.dispatch("UpdateTrackArtist", {
+            "track_id": track_id,
+            "artist_id": artist_id,
+            "role": "featured",
+            "position": None
+        })
+        self.assertEqual(res_null_pos["code"], 400)
+        self.assertEqual(res_null_pos["error"]["type"], "InvalidValue")
+
     def test_add_track_artist_track_not_found(self):
         """Test AddTrackArtist with non-existent track ID: Should return 404 (TrackNotFound)"""
         res_artist = self.dispatch("CreateArtist", {"name": "Artist For Track NF"})
@@ -512,3 +546,99 @@ class TesttrackController(BaseLyraTestCase):
         })
         self.assertResponseCode(res_missing_track_null_work, 404)
         self.assertEqual(res_missing_track_null_work["error"]["type"], "TrackNotFound")
+
+    def test_position_null_rejected_in_set_artists_and_import(self):
+        """Explicit position: null must be rejected with 400 InvalidValue in track.set_artists and ImportTrack."""
+        res_track = self._create_track_fixture("pcm-pos-null-sym", "Sym Position Null Track")
+        track_id = res_track["data"]["id"]
+
+        res_set = self.dispatch("track.set_artists", {
+            "track_id": track_id,
+            "artists": [{"name": "Null Pos Artist", "role": "main", "position": None}],
+        })
+        self.assertValidationError(res_set, expected_type="InvalidValue")
+
+        res_imp = self.dispatch("ImportTrack", {
+            "source_path": "/nonexistent/path.flac",
+            "artists_override": [{"name": "Null Pos Artist", "role": "main", "position": None}],
+        })
+        self.assertValidationError(res_imp, expected_type="InvalidValue")
+
+    def test_import_embedded_track_number_validation(self):
+        """ImportTrack must reject null or non-boolean import_embedded_track_number with 400 InvalidValue."""
+        for bad_val in (None, "true", 1):
+            res = self.dispatch("ImportTrack", {
+                "source_path": "/nonexistent/path.flac",
+                "import_embedded_track_number": bad_val,
+            })
+            self.assertValidationError(res, expected_type="InvalidValue")
+
+    def test_track_handler_max_length_limits(self):
+        """Single-line metadata fields enforce max_length=512; source_path enforces max_length=4096."""
+        too_long_513 = "a" * 513
+        too_long_4097 = "/" + ("a" * 4096)
+        pcm_hash = self.valid_pcm_hash("pcm-max-len-check")
+        self.ensure_audio(pcm_hash)
+
+        for field in ("title", "recording_location", "isrc", "musicbrainz_id", "ytm_id", "spotify_id"):
+            res_create = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, field: too_long_513})
+            self.assertValidationError(res_create, expected_type="InvalidValue")
+
+        res_ok = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "Short Title"})
+        self.assertResponseCode(res_ok, 201)
+        track_id = res_ok["data"]["id"]
+
+        for field in ("title", "recording_location", "isrc", "musicbrainz_id", "ytm_id", "spotify_id"):
+            res_upd = self.dispatch("UpdateTrack", {"id": track_id, field: too_long_513})
+            self.assertValidationError(res_upd, expected_type="InvalidValue")
+
+        self.assertValidationError(
+            self.dispatch("GetTracksByTitle", {"title": too_long_513}),
+            expected_type="InvalidValue",
+        )
+        self.assertValidationError(
+            self.dispatch("ListTracks", {"search": too_long_513}),
+            expected_type="InvalidValue",
+        )
+        self.assertValidationError(
+            self.dispatch("ProbeTrackMetadata", {"source_path": too_long_4097}),
+            expected_type="InvalidValue",
+        )
+        self.assertValidationError(
+            self.dispatch("ImportTrack", {"source_path": too_long_4097}),
+            expected_type="InvalidValue",
+        )
+        self.assertValidationError(
+            self.dispatch("ImportTrack", {"source_path": "/valid/path.flac", "source_type": too_long_513}),
+            expected_type="InvalidValue",
+        )
+        # Exact 512-byte boundary is accepted on CreateTrack.title
+        res_exact_512 = self.dispatch("CreateTrack", {"pcm_hash": pcm_hash, "title": "a" * 512})
+        self.assertResponseCode(res_exact_512, 201)
+        # 513-byte rejection on ImportTrack override and alias fields
+        for override_field in ("title_override", "album_override", "work_override"):
+            self.assertValidationError(
+                self.dispatch("ImportTrack", {"source_path": "/valid/path.flac", override_field: too_long_513}),
+                expected_type="InvalidValue",
+            )
+        self.assertValidationError(
+            self.dispatch("ImportTrack", {
+                "source_path": "/valid/path.flac",
+                "artists_override": [{"name": too_long_513}],
+            }),
+            expected_type="InvalidValue",
+        )
+        self.assertValidationError(
+            self.dispatch("ImportTrack", {
+                "source_path": "/valid/path.flac",
+                "aliases_to_record": [{"alias_name": too_long_513, "canonical_artist_name": "Canon"}],
+            }),
+            expected_type="InvalidValue",
+        )
+        self.assertValidationError(
+            self.dispatch("ImportTrack", {
+                "source_path": "/valid/path.flac",
+                "aliases_to_record": [{"alias_name": "Alt", "canonical_artist_name": too_long_513}],
+            }),
+            expected_type="InvalidValue",
+        )

@@ -151,7 +151,7 @@ json handle_ingest_asset(IngestionService &ingestion_service, const json &params
         }
         return ApiResponse::success(data);
     }
-    return ApiResponse::error({ErrorType::InvalidValue, res.error()});
+    return ApiResponse::error(res.error());
 }
 
 /**

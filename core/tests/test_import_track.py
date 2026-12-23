@@ -109,7 +109,7 @@ class TestImportTrack(BaseLyraTestCase):
         self.assertEqual(len(ta_rows), 1)
         self.assertEqual(ta_rows[0][0], artist_id)
         self.assertEqual(ta_rows[0][1], "main")
-        self.assertEqual(ta_rows[0][2], 1)
+        self.assertEqual(ta_rows[0][2], 0)
 
         # Check Track-Album link
         cursor.execute("SELECT album_id, position FROM Track_Album WHERE track_id = ?", (track_id,))
@@ -714,3 +714,41 @@ class TestImportTrack(BaseLyraTestCase):
         )
         self.assertEqual(cursor.fetchone(), (None, None, None))
         conn.close()
+
+    def test_wave1b_import_null_and_bom_lyrics_regressions(self):
+        """Wave 1B: ImportTrack rejects explicit null source_type/note and normalizes BOM+CRLF lyrics before LRC detection."""
+        flac_path = os.path.join(self.test_db_dir, "bom_crlf_lrc.flac")
+        bom_crlf_lrc = "\ufeff[00:01.00]First line\r\n[00:02.50]Second line\r\n"
+        cmd = [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "sine=frequency=523.25:duration=0.4",
+            "-c:a", "flac",
+            "-metadata", "title=BOM Lyrics Track",
+            "-metadata", f"lyrics-eng={bom_crlf_lrc}",
+            flac_path,
+        ]
+        subprocess.run(cmd, check=True)
+
+        # 1. Explicit null source_type and note must be rejected with 400 InvalidValue
+        self.assertValidationError(
+            self.dispatch("ImportTrack", {"source_path": flac_path, "source_type": None}),
+            expected_type="InvalidValue",
+            expected_message_content="must not be null",
+        )
+        self.assertValidationError(
+            self.dispatch("ImportTrack", {"source_path": flac_path, "note": None}),
+            expected_type="InvalidValue",
+            expected_message_content="must not be null",
+        )
+
+        # 2. Import succeeds and detects format == "lrc" after stripping UTF-8 BOM & normalizing CRLF
+        res = self.dispatch("ImportTrack", {"source_path": flac_path})
+        self.assertResponseCode(res, 200)
+        imported_texts = res["data"].get("imported_texts", [])
+        self.assertEqual(len(imported_texts), 1)
+        self.assertEqual(imported_texts[0]["format"], "lrc")
+        text_res = self.dispatch("text.get", {"text_hash": imported_texts[0]["text_hash"]})
+        self.assertResponseCode(text_res, 200)
+        body = text_res["data"]["content"]
+        self.assertFalse(body.startswith("\ufeff"))
+        self.assertNotIn("\r", body)

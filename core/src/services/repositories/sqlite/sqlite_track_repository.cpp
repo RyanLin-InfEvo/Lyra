@@ -3,6 +3,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "sqlite_track_repository.h"
+#include "../../../models/artist_alias.h"
+#include "../../../utils/unicode_normalizer.h"
+#include "../../../utils/utf8_helper.h"
+#include "../../../utils/uuid_generator.h"
+#include "../../artist_governance_service.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -11,6 +16,7 @@
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace lyra {
@@ -153,21 +159,39 @@ const std::string &track_primary_asset_join() {
     return kAssetJoin;
 }
 
+std::string track_artist_role_priority_sql(std::string_view table_alias) {
+    std::string sql = "CASE COALESCE(";
+    sql += table_alias;
+    sql += ".role, 'main') "
+           "WHEN 'main' THEN 0 "
+           "WHEN 'featured' THEN 1 "
+           "WHEN 'remixer' THEN 2 "
+           "WHEN 'producer' THEN 3 "
+           "WHEN 'conductor' THEN 4 "
+           "WHEN 'performer' THEN 5 "
+           "WHEN 'engineer' THEN 6 "
+           "ELSE 7 END";
+    return sql;
+}
+
 // Shared 1-to-1 LEFT JOIN clauses for Work, Audio, primary Artist, and primary Asset.
 const std::string &track_hydrated_common_joins() {
     static const std::string kJoins = []() {
         std::string sql = "LEFT JOIN Work w ON w.id = t.work_id "
                           "LEFT JOIN Audio au ON au.pcm_hash = t.pcm_hash "
-                          "LEFT JOIN Track_Artist ta_primary " // Track_Artist, select a main artist
+                          "LEFT JOIN Track_Artist ta_primary " // Track_Artist, select primary artist by role priority
                           "  ON ta_primary.track_id = t.id "
                           " AND ta_primary.artist_id = ( "
                           "     SELECT ta2.artist_id FROM Track_Artist ta2 "
+                          "     INNER JOIN Artist ar2 ON ar2.id = ta2.artist_id "
                           "     WHERE ta2.track_id = t.id "
-                          "     ORDER BY CASE WHEN ta2.role = 'main' THEN 0 ELSE 1 END ASC, "
+                          "     ORDER BY " +
+                          track_artist_role_priority_sql("ta2") +
+                          " ASC, "
                           "              (ta2.position IS NULL) ASC, ta2.position ASC, "
-                          "              ta2.artist_id ASC "
+                          "              ar2.name ASC, ta2.artist_id ASC "
                           "     LIMIT 1 "
-                          " ) " //
+                          " ) "
                           "LEFT JOIN Artist ar ON ar.id = ta_primary.artist_id ";
         sql += track_primary_asset_join();
         return sql;
@@ -224,6 +248,7 @@ tl::expected<void, std::string> SqliteTrackRepository::update(const TrackUpdate 
                 SQLite::Statement track_stmt(db, "SELECT pcm_hash FROM Track WHERE id = ?");
                 track_stmt.bind(1, update_data.id);
                 if (!track_stmt.executeStep()) {
+                    track_stmt.reset();
                     return tl::unexpected("Track ID not found.");
                 }
                 if (!track_stmt.getColumn(0).isNull()) {
@@ -495,9 +520,11 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
                     "(SELECT ar_sort.name FROM Track_Artist ta_sort "
                     " INNER JOIN Artist ar_sort ON ar_sort.id = ta_sort.artist_id "
                     " WHERE ta_sort.track_id = t.id "
-                    " ORDER BY CASE WHEN ta_sort.role = 'main' THEN 0 ELSE 1 END ASC, "
+                    " ORDER BY " +
+                    track_artist_role_priority_sql("ta_sort") +
+                    " ASC, "
                     "          (ta_sort.position IS NULL) ASC, ta_sort.position ASC, "
-                    "          ta_sort.artist_id ASC "
+                    "          ar_sort.name ASC, ta_sort.artist_id ASC "
                     " LIMIT 1)";
                 is_text_sort = true;
                 break;
@@ -619,16 +646,13 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
                "      'role', ta_all.role,"
                "      'position', ta_all.position"
                "    )"
-               "    ORDER BY CASE WHEN ta_all.role = 'main' THEN 0 ELSE 1 END ASC,"
-               "             (ta_all.position IS NULL) ASC, ta_all.position ASC,"
-               "             ta_all.artist_id ASC"
                "  ) "
                "  FROM Track_Artist ta_all "
                "  INNER JOIN Artist ar_all ON ar_all.id = ta_all.artist_id "
                "  WHERE ta_all.track_id = t.id"
                "), '[]') AS artists_json, "
                "COALESCE(("
-               "  SELECT json_group_array(et_all.tag_id ORDER BY et_all.tag_id ASC) "
+               "  SELECT json_group_array(et_all.tag_id) "
                "  FROM Entity_Tag et_all "
                "  WHERE et_all.entity_id = t.id"
                "), '[]') AS tag_ids_json "
@@ -703,6 +727,26 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
                 }
             }
             if (!proj.artists.empty()) {
+                auto role_priority = [](const std::optional<std::string> &role) -> int {
+                    if (!role.has_value()) {
+                        return ArtistRoleMapper::priority(ArtistRole::Main);
+                    }
+                    return ArtistRoleMapper::priority(*role);
+                };
+                std::sort(proj.artists.begin(), proj.artists.end(),
+                          [&](const LibraryTrackArtist &lhs, const LibraryTrackArtist &rhs) {
+                              const int lhs_prio = role_priority(lhs.role);
+                              const int rhs_prio = role_priority(rhs.role);
+                              if (lhs_prio != rhs_prio) return lhs_prio < rhs_prio;
+                              const bool lhs_has_pos = lhs.position.has_value();
+                              const bool rhs_has_pos = rhs.position.has_value();
+                              if (lhs_has_pos != rhs_has_pos) return lhs_has_pos;
+                              if (lhs_has_pos && *lhs.position != *rhs.position) {
+                                  return *lhs.position < *rhs.position;
+                              }
+                              if (lhs.name != rhs.name) return lhs.name < rhs.name;
+                              return lhs.artist_id < rhs.artist_id;
+                          });
                 proj.track.artist_name = proj.artists.front().name;
             }
 
@@ -717,6 +761,7 @@ tl::expected<LibraryTrackQueryResult, std::string> SqliteTrackRepository::query_
                             proj.tag_ids.push_back(tid.get<std::string>());
                         }
                     }
+                    std::sort(proj.tag_ids.begin(), proj.tag_ids.end());
                 }
             }
 
@@ -808,6 +853,14 @@ tl::expected<void, std::string> SqliteTrackRepository::do_insert(SQLite::Databas
     if (track.work_id.has_value() && !record_exists(db, "SELECT 1 FROM Work WHERE id = ?", *track.work_id)) {
         return tl::unexpected("Work not found.");
     }
+    if (!record_exists(db, "SELECT 1 FROM Audio WHERE pcm_hash = ?", track.pcm_hash)) {
+        SQLite::Statement fk_stmt(db, "PRAGMA foreign_keys");
+        const bool fk_enabled = fk_stmt.executeStep() && fk_stmt.getColumn(0).getInt() != 0;
+        fk_stmt.reset();
+        if (fk_enabled) {
+            return tl::unexpected("Audio not found.");
+        }
+    }
     SQLite::Statement query(db,
                             "INSERT INTO Track (id, work_id, pcm_hash, title, recording_year, "
                             "recording_month, recording_day, recording_location, duration, "
@@ -826,7 +879,11 @@ tl::expected<void, std::string> SqliteTrackRepository::do_insert(SQLite::Databas
     bind_optional(query, 11, track.musicbrainz_id);
     bind_optional(query, 12, track.ytm_id);
     bind_optional(query, 13, track.spotify_id);
-    query.exec();
+    const int inserted = query.exec();
+    query.reset();
+    if (inserted == 0) {
+        return tl::unexpected("Failed to insert track.");
+    }
     return {};
 }
 
@@ -854,6 +911,9 @@ void SqliteTrackRepository::build_update(SqliteUpdateBuilder &builder, const Tra
 }
 
 tl::expected<void, std::string> SqliteTrackRepository::add_artist(const TrackArtistParams &params) {
+    if (params.position.has_value() && *params.position < 0) {
+        return tl::unexpected("position must be >= 0.");
+    }
     try {
         return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
             auto &db = m_context.get_db();
@@ -861,7 +921,9 @@ tl::expected<void, std::string> SqliteTrackRepository::add_artist(const TrackArt
             {
                 SQLite::Statement check_track(db, "SELECT 1 FROM Track WHERE id = ?");
                 check_track.bind(1, params.track_id);
-                if (!check_track.executeStep()) {
+                const bool exists = check_track.executeStep();
+                check_track.reset();
+                if (!exists) {
                     return tl::unexpected("Target Track not found.");
                 }
             }
@@ -869,26 +931,34 @@ tl::expected<void, std::string> SqliteTrackRepository::add_artist(const TrackArt
             {
                 SQLite::Statement check_artist(db, "SELECT 1 FROM Artist WHERE id = ?");
                 check_artist.bind(1, params.artist_id);
-                if (!check_artist.executeStep()) {
+                const bool exists = check_artist.executeStep();
+                check_artist.reset();
+                if (!exists) {
                     return tl::unexpected("Target Artist not found.");
                 }
             }
 
-            SQLite::Statement query(
-                db, "INSERT OR REPLACE INTO Track_Artist (track_id, artist_id, role, position) VALUES (?, ?, ?, ?)");
-            query.bind(1, params.track_id);
-            query.bind(2, params.artist_id);
-            if (params.role) {
-                query.bind(3, ArtistRoleMapper::to_string(*params.role));
-            } else {
-                query.bind(3);
+            {
+                SQLite::Statement query(
+                    db, "INSERT OR REPLACE INTO Track_Artist (track_id, artist_id, role, position) VALUES (?, ?, ?, ?)");
+                query.bind(1, params.track_id);
+                query.bind(2, params.artist_id);
+                if (params.role) {
+                    query.bind(3, ArtistRoleMapper::to_string(*params.role));
+                } else {
+                    query.bind(3);
+                }
+                if (params.position) {
+                    query.bind(4, *params.position);
+                } else {
+                    query.bind(4);
+                }
+                const int affected = query.exec();
+                query.reset();
+                if (affected == 0) {
+                    return tl::unexpected("Failed to add artist relation to Track.");
+                }
             }
-            if (params.position) {
-                query.bind(4, *params.position);
-            } else {
-                query.bind(4);
-            }
-            query.exec();
 
             return touch_entity(params.track_id);
         });
@@ -903,12 +973,15 @@ tl::expected<void, std::string> SqliteTrackRepository::remove_artist(
         return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
             auto &db = m_context.get_db();
 
-            SQLite::Statement query(db, "DELETE FROM Track_Artist WHERE track_id = ? AND artist_id = ?");
-            query.bind(1, track_id);
-            query.bind(2, artist_id);
-
-            if (query.exec() == 0) {
-                return tl::unexpected("Relation not found or already removed.");
+            {
+                SQLite::Statement query(db, "DELETE FROM Track_Artist WHERE track_id = ? AND artist_id = ?");
+                query.bind(1, track_id);
+                query.bind(2, artist_id);
+                const int affected = query.exec();
+                query.reset();
+                if (affected == 0) {
+                    return tl::unexpected("Relation not found or already removed.");
+                }
             }
 
             return touch_entity(track_id);
@@ -919,36 +992,283 @@ tl::expected<void, std::string> SqliteTrackRepository::remove_artist(
 }
 
 tl::expected<void, std::string> SqliteTrackRepository::update_artist(const TrackArtistParams &params) {
+    if (params.position.has_value() && *params.position < 0) {
+        return tl::unexpected("position must be >= 0.");
+    }
     try {
         return m_context.with_transaction([&]() -> tl::expected<void, std::string> {
             auto &db = m_context.get_db();
 
-            SQLite::Statement query(
-                db,
-                "UPDATE Track_Artist SET role = COALESCE(?, role), "
-                "position = COALESCE(?, position) WHERE track_id = ? AND "
-                "artist_id = ?");
-            if (params.role) {
-                query.bind(1, ArtistRoleMapper::to_string(*params.role));
-            } else {
-                query.bind(1);
-            }
-            if (params.position) {
-                query.bind(2, *params.position);
-            } else {
-                query.bind(2);
-            }
-            query.bind(3, params.track_id);
-            query.bind(4, params.artist_id);
-
-            if (query.exec() == 0) {
-                return tl::unexpected("Relation not found. Cannot update.");
+            {
+                SQLite::Statement query(
+                    db,
+                    "UPDATE Track_Artist SET role = COALESCE(?, role), "
+                    "position = COALESCE(?, position) WHERE track_id = ? AND "
+                    "artist_id = ?");
+                if (params.role) {
+                    query.bind(1, ArtistRoleMapper::to_string(*params.role));
+                } else {
+                    query.bind(1);
+                }
+                if (params.position) {
+                    query.bind(2, *params.position);
+                } else {
+                    query.bind(2);
+                }
+                query.bind(3, params.track_id);
+                query.bind(4, params.artist_id);
+                const int affected = query.exec();
+                query.reset();
+                if (affected == 0) {
+                    return tl::unexpected("Relation not found. Cannot update.");
+                }
             }
 
             return touch_entity(params.track_id);
         });
     } catch (const std::exception &e) {
         return tl::unexpected(e.what());
+    }
+}
+
+namespace {
+
+std::vector<TrackArtistCredit> fetch_track_artists_ordered(SQLite::Database &db,
+                                                           const std::string &track_id) {
+    const std::string sql =
+        "SELECT ta.artist_id, a.name, COALESCE(ta.role, 'main') AS role, ta.position "
+        "FROM Track_Artist ta "
+        "JOIN Artist a ON a.id = ta.artist_id "
+        "WHERE ta.track_id = ? "
+        "ORDER BY " +
+        track_artist_role_priority_sql("ta") +
+        " ASC, "
+        "  (ta.position IS NULL) ASC, "
+        "  ta.position ASC, "
+        "  a.name ASC, "
+        "  ta.artist_id ASC";
+    SQLite::Statement query(db, sql);
+    query.bind(1, track_id);
+    std::vector<TrackArtistCredit> result;
+    while (query.executeStep()) {
+        TrackArtistCredit credit;
+        credit.artist_id = query.getColumn(0).getString();
+        credit.name = query.getColumn(1).getString();
+        credit.role = query.getColumn(2).getString();
+        if (!query.getColumn(3).isNull()) {
+            credit.position = query.getColumn(3).getInt();
+        }
+        result.push_back(std::move(credit));
+    }
+    query.reset();
+    return result;
+}
+
+bool is_better_track_artist_credit(ArtistRole candidate_role,
+                                   const std::optional<int> &candidate_pos,
+                                   ArtistRole existing_role,
+                                   const std::optional<int> &existing_pos) {
+    const int cand_prio = ArtistRoleMapper::priority(candidate_role);
+    const int exist_prio = ArtistRoleMapper::priority(existing_role);
+    if (cand_prio != exist_prio) {
+        return cand_prio < exist_prio;
+    }
+    if (candidate_pos.has_value() && !existing_pos.has_value()) {
+        return true;
+    }
+    if (!candidate_pos.has_value() && existing_pos.has_value()) {
+        return false;
+    }
+    if (candidate_pos.has_value() && existing_pos.has_value()) {
+        return *candidate_pos < *existing_pos;
+    }
+    return false;
+}
+
+class ReadOnlyTransactionGuard {
+  public:
+    ReadOnlyTransactionGuard(SQLite::Database &db, bool already_in_tx)
+        : m_db(db) {
+        if (!already_in_tx) {
+            m_db.exec("BEGIN DEFERRED;");
+            m_active = true;
+        }
+    }
+
+    ~ReadOnlyTransactionGuard() noexcept {
+        if (m_active) {
+            try {
+                m_db.exec("ROLLBACK;");
+            } catch (...) {
+            }
+        }
+    }
+
+    void end() {
+        if (m_active) {
+            m_db.exec("COMMIT;");
+            m_active = false;
+        }
+    }
+
+    ReadOnlyTransactionGuard(const ReadOnlyTransactionGuard &) = delete;
+    ReadOnlyTransactionGuard &operator=(const ReadOnlyTransactionGuard &) = delete;
+
+  private:
+    SQLite::Database &m_db;
+    bool m_active = false;
+};
+
+} // namespace
+
+tl::expected<std::vector<TrackArtistCredit>, Error> SqliteTrackRepository::get_artists(
+    const std::string &track_id) {
+    if (track_id.find('\0') != std::string::npos ||
+        !utils::is_valid_utf8(track_id) ||
+        utils::trim_unicode_whitespace(track_id).empty()) {
+        return tl::unexpected(Error{ErrorType::InvalidValue, "track_id must be valid non-empty UTF-8."});
+    }
+    try {
+        auto &db = m_context.get_db();
+        ReadOnlyTransactionGuard read_tx(db, m_context.is_in_transaction());
+        {
+            SQLite::Statement check_track(db, "SELECT 1 FROM Track WHERE id = ?");
+            check_track.bind(1, track_id);
+            const bool exists = check_track.executeStep();
+            check_track.reset();
+            if (!exists) {
+                return tl::unexpected(Error{ErrorType::TrackNotFound, "Track not found: " + track_id});
+            }
+        }
+        auto artists = fetch_track_artists_ordered(db, track_id);
+        read_tx.end();
+        return artists;
+    } catch (const std::exception &e) {
+        return tl::unexpected(Error{ErrorType::DatabaseError, e.what()});
+    }
+}
+
+tl::expected<std::vector<TrackArtistCredit>, Error> SqliteTrackRepository::set_artists(
+    const std::string &track_id,
+    const std::vector<SetTrackArtistInput> &artists) {
+    if (track_id.find('\0') != std::string::npos ||
+        !utils::is_valid_utf8(track_id) ||
+        utils::trim_unicode_whitespace(track_id).empty()) {
+        return tl::unexpected(Error{ErrorType::InvalidValue, "track_id must be valid non-empty UTF-8."});
+    }
+    for (const auto &entry : artists) {
+        if (entry.position.has_value() && *entry.position < 0) {
+            return tl::unexpected(Error{ErrorType::OutOfRange, "Track artist position must be >= 0."});
+        }
+        if (entry.artist_id.has_value() && entry.name.has_value()) {
+            return tl::unexpected(Error{
+                ErrorType::InvalidValue,
+                "Artist reference must not specify both artist_id and name."});
+        }
+        if (!entry.artist_id.has_value() && !entry.name.has_value()) {
+            return tl::unexpected(Error{
+                ErrorType::MissingParameter,
+                "Artist reference must specify either artist_id or name."});
+        }
+        if (entry.artist_id.has_value()) {
+            if (entry.artist_id->find('\0') != std::string::npos ||
+                !utils::is_valid_utf8(*entry.artist_id) ||
+                utils::trim_unicode_whitespace(*entry.artist_id).empty()) {
+                return tl::unexpected(Error{ErrorType::InvalidValue, "artist_id must be valid non-empty UTF-8."});
+            }
+        }
+        if (entry.name.has_value()) {
+            if (entry.name->find('\0') != std::string::npos || !utils::is_valid_utf8(*entry.name)) {
+                return tl::unexpected(Error{ErrorType::InvalidValue, "Artist name must be valid UTF-8 and must not contain NUL bytes."});
+            }
+            const std::string trimmed = utils::trim_unicode_whitespace(*entry.name);
+            if (trimmed.empty() || normalize_artist_name(trimmed).empty()) {
+                return tl::unexpected(Error{ErrorType::InvalidValue, "Artist name must not be empty."});
+            }
+        }
+    }
+    try {
+        return m_context.with_transaction([&]() -> tl::expected<std::vector<TrackArtistCredit>, Error> {
+            auto &db = m_context.get_db();
+
+            {
+                SQLite::Statement check_track(db, "SELECT 1 FROM Track WHERE id = ?");
+                check_track.bind(1, track_id);
+                const bool exists = check_track.executeStep();
+                check_track.reset();
+                if (!exists) {
+                    return tl::unexpected(Error{ErrorType::TrackNotFound, "Track not found: " + track_id});
+                }
+            }
+
+            struct ResolvedCredit {
+                std::string artist_id;
+                ArtistRole role;
+                std::optional<int> position;
+            };
+
+            std::vector<ResolvedCredit> deduped;
+            std::unordered_map<std::string, size_t> index_by_artist;
+
+            for (const auto &entry : artists) {
+                auto resolved = ArtistGovernanceService::resolve_or_create_artist(db, entry.artist_id, entry.name);
+                if (!resolved) {
+                    return tl::unexpected(resolved.error());
+                }
+                const std::string &aid = *resolved;
+                auto it = index_by_artist.find(aid);
+                if (it == index_by_artist.end()) {
+                    index_by_artist.emplace(aid, deduped.size());
+                    deduped.push_back(ResolvedCredit{aid, entry.role, entry.position});
+                } else {
+                    auto &existing = deduped[it->second];
+                    if (is_better_track_artist_credit(entry.role, entry.position,
+                                                      existing.role, existing.position)) {
+                        existing.role = entry.role;
+                        existing.position = entry.position;
+                    }
+                }
+            }
+
+            {
+                SQLite::Statement del(db, "DELETE FROM Track_Artist WHERE track_id = ?");
+                del.bind(1, track_id);
+                del.exec();
+                del.reset();
+            }
+
+            {
+                SQLite::Statement ins(
+                    db,
+                    "INSERT INTO Track_Artist (track_id, artist_id, role, position) "
+                    "VALUES (?, ?, ?, ?)");
+                for (const auto &credit : deduped) {
+                    ins.bind(1, track_id);
+                    ins.bind(2, credit.artist_id);
+                    ins.bind(3, ArtistRoleMapper::to_string(credit.role));
+                    if (credit.position.has_value()) {
+                        ins.bind(4, *credit.position);
+                    } else {
+                        ins.bind(4);
+                    }
+                    const int affected = ins.exec();
+                    ins.reset();
+                    if (affected == 0) {
+                        return tl::unexpected(Error{
+                            ErrorType::DatabaseError,
+                            "Failed to insert Track_Artist row for track: " + track_id});
+                    }
+                }
+            }
+
+            if (auto touch_res = touch_entity(track_id); !touch_res) {
+                return tl::unexpected(Error{ErrorType::DatabaseError, touch_res.error()});
+            }
+
+            return fetch_track_artists_ordered(db, track_id);
+        });
+    } catch (const std::exception &e) {
+        return tl::unexpected(Error{ErrorType::DatabaseError, e.what()});
     }
 }
 
@@ -961,8 +1281,10 @@ tl::expected<void, std::string> SqliteTrackRepository::add_album(const TrackAlbu
                 SQLite::Statement check_track(db, "SELECT 1 FROM Track WHERE id = ?");
                 check_track.bind(1, params.track_id);
                 if (!check_track.executeStep()) {
+                    check_track.reset();
                     return tl::unexpected("Target Track not found.");
                 }
+                check_track.reset();
             }
 
             {
@@ -989,8 +1311,11 @@ tl::expected<void, std::string> SqliteTrackRepository::add_album(const TrackAlbu
             } else {
                 query.bind(4);
             }
-            query.exec();
+            const int affected = query.exec();
             query.reset();
+            if (affected == 0) {
+                return tl::unexpected("Failed to add album to track.");
+            }
 
             return touch_entity(params.track_id);
         });
@@ -1009,7 +1334,9 @@ tl::expected<void, std::string> SqliteTrackRepository::remove_album(
             query.bind(1, track_id);
             query.bind(2, album_id);
 
-            if (query.exec() == 0) {
+            const int deleted = query.exec();
+            query.reset();
+            if (deleted == 0) {
                 return tl::unexpected("Relation not found or already removed.");
             }
 
@@ -1029,13 +1356,16 @@ tl::expected<void, std::string> SqliteTrackRepository::remove_all_albums(const s
                 SQLite::Statement check_track(db, "SELECT 1 FROM Track WHERE id = ?");
                 check_track.bind(1, track_id);
                 if (!check_track.executeStep()) {
+                    check_track.reset();
                     return tl::unexpected("Target Track not found.");
                 }
+                check_track.reset();
             }
 
             SQLite::Statement query(db, "DELETE FROM Track_Album WHERE track_id = ?");
             query.bind(1, track_id);
             const int deleted = query.exec();
+            query.reset();
             if (deleted > 0) {
                 return touch_entity(track_id);
             }
