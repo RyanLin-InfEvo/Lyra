@@ -1,0 +1,295 @@
+{
+  "description": "Shared cross-language golden contract vectors verified by both C++ Core and Flutter Dart tests.",
+  "normalize_artist_name": [
+    {
+      "label": "ascii_case_and_whitespace",
+      "input": "  YOASOBI   Feat.  Ayase  ",
+      "expected": "yoasobi feat. ayase"
+    },
+    {
+      "label": "unicode_whitespace_only",
+      "input": "\u3000\u00a0\u0085\ufeff\t\n ",
+      "expected": ""
+    },
+    {
+      "label": "cjk_ideographic_and_nbsp",
+      "input": "\ufeff\u7c73\u6d25\u3000\u00a0\u7384\u5e2b\u2009",
+      "expected": "\u7c73\u6d25 \u7384\u5e2b"
+    },
+    {
+      "label": "latin_nfd_acute",
+      "input": "Cafe\u0301",
+      "expected": "caf\u00e9"
+    },
+    {
+      "label": "latin_nfc_diaeresis_upper",
+      "input": "BJ\u00d6RK",
+      "expected": "bj\u00f6rk"
+    },
+    {
+      "label": "latin_nfd_diaeresis",
+      "input": "Bjo\u0308rk",
+      "expected": "bj\u00f6rk"
+    },
+    {
+      "label": "latin_ext_a_breve_ogonek_double_acute",
+      "input": "G\u0306 A\u0328 O\u030b Z\u0307",
+      "expected": "\u011f \u0105 \u0151 \u017c"
+    },
+    {
+      "label": "turkish_dotted_I_nfc",
+      "input": "\u0130stanbul",
+      "expected": "istanbul"
+    },
+    {
+      "label": "turkish_dotted_I_nfd_upper",
+      "input": "I\u0307stanbul",
+      "expected": "istanbul"
+    },
+    {
+      "label": "turkish_dotted_i_nfd_lower",
+      "input": "i\u0307stanbul",
+      "expected": "istanbul"
+    },
+    {
+      "label": "fullwidth_latin_folding",
+      "input": "\uff21\uff22\uff23\u3000\uff24\uff25\uff26",
+      "expected": "\uff41\uff42\uff43 \uff44\uff45\uff46"
+    },
+    {
+      "label": "kana_hiragana_dakuten_nfd",
+      "input": "\u304b\u3099\u306f\u309a",
+      "expected": "\u304c\u3071"
+    },
+    {
+      "label": "kana_katakana_dakuten_nfd",
+      "input": "\u30a6\u3099\u30ab\u3099\u30cf\u309a",
+      "expected": "\u30f4\u30ac\u30d1"
+    },
+    {
+      "label": "hangul_jamo_nfd_macos",
+      "input": "\u110b\u1161\u110b\u1175\u110b\u1172",
+      "expected": "\uc544\uc774\uc720"
+    },
+    {
+      "label": "hangul_jamo_with_jongseong",
+      "input": "\u1107\u1161\u11bc\u1110\u1161\u11ab",
+      "expected": "\ubc29\ud0c4"
+    },
+    {
+      "label": "cyrillic_nfd_tchaikovsky",
+      "input": "\u0427\u0430\u0438\u0306\u043a\u043e\u0432\u0441\u043a\u0438\u0438\u0306",
+      "expected": "\u0447\u0430\u0439\u043a\u043e\u0432\u0441\u043a\u0438\u0439"
+    },
+    {
+      "label": "cyrillic_nfd_yo_yi",
+      "input": "\u0415\u0308\u043b\u043a\u0430 \u0406\u0308",
+      "expected": "\u0451\u043b\u043a\u0430 \u0457"
+    },
+    {
+      "label": "greek_nfd_tonos_and_final_sigma",
+      "input": "\u0391\u0301\u03c1\u03b7\u03c2 \u039c\u03b1\u0301\u03c1\u03ba\u03bf\u03c2",
+      "expected": "\u03ac\u03c1\u03b7\u03c3 \u03bc\u03ac\u03c1\u03ba\u03bf\u03c3"
+    },
+    {
+      "label": "greek_dialytika_tonos_nfd",
+      "input": "\u039c\u03b1\u03b9\u0308\u0301\u03bf\u03c2",
+      "expected": "\u03bc\u03b1\u0390\u03bf\u03c3"
+    },
+    {
+      "label": "greek_upper_dialytika_tonos_nfd",
+      "input": "\u039c\u0391\u0399\u0308\u0301\u039f\u03a3",
+      "expected": "\u03bc\u03b1\u0390\u03bf\u03c3"
+    },
+    {
+      "label": "ccc_reordering_acute_dot_below_order_1",
+      "input": "a\u0301\u0323",
+      "expected": "\u1ea1\u0301"
+    },
+    {
+      "label": "ccc_reordering_dot_below_acute_order_2",
+      "input": "a\u0323\u0301",
+      "expected": "\u1ea1\u0301"
+    },
+    {
+      "label": "vietnamese_nfd_a_circumflex_acute",
+      "input": "a\u0302\u0301",
+      "expected": "\u1ea5"
+    },
+    {
+      "label": "vietnamese_nfc_upper_a_circumflex_acute",
+      "input": "\u1ea4",
+      "expected": "\u1ea5"
+    },
+    {
+      "label": "vietnamese_nfd_upper_a_circumflex_acute",
+      "input": "A\u0302\u0301",
+      "expected": "\u1ea5"
+    },
+    {
+      "label": "vietnamese_ccc_reordering_a_circumflex_dot_below",
+      "input": "a\u0302\u0323",
+      "expected": "\u1ead"
+    },
+    {
+      "label": "vietnamese_ccc_reordering_a_dot_below_circumflex",
+      "input": "a\u0323\u0302",
+      "expected": "\u1ead"
+    },
+    {
+      "label": "vietnamese_o_horn_acute_reordered",
+      "input": "O\u0301\u031b",
+      "expected": "\u1edb"
+    },
+    {
+      "label": "latin_ext_additional_capital_sharp_s",
+      "input": "STRASSE \u1e9e",
+      "expected": "strasse \u00df"
+    },
+    {
+      "label": "latin_ext_additional_upper_folding",
+      "input": "\u1e00\u1e36\u1ec6",
+      "expected": "\u1e01\u1e37\u1ec7"
+    },
+    {
+      "label": "canonical_equiv_u_dot_below_horn_precomposed",
+      "input": "\u1ee5\u031b",
+      "expected": "\u1ef1"
+    },
+    {
+      "label": "canonical_equiv_u_dot_below_horn_nfd",
+      "input": "u\u0323\u031b",
+      "expected": "\u1ef1"
+    },
+    {
+      "label": "canonical_equiv_s_dot_above_dot_below_precomposed",
+      "input": "\u1e61\u0323",
+      "expected": "\u1e69"
+    },
+    {
+      "label": "canonical_equiv_s_dot_above_dot_below_nfd",
+      "input": "s\u0307\u0323",
+      "expected": "\u1e69"
+    },
+    {
+      "label": "canonical_equiv_e_acute_dot_below_precomposed",
+      "input": "\u00e9\u0323",
+      "expected": "\u1eb9\u0301"
+    },
+    {
+      "label": "canonical_equiv_e_acute_dot_below_nfd",
+      "input": "e\u0301\u0323",
+      "expected": "\u1eb9\u0301"
+    },
+    {
+      "label": "canonical_equiv_upper_e_acute_dot_below_precomposed",
+      "input": "\u00c9\u0323",
+      "expected": "\u1eb9\u0301"
+    },
+    {
+      "label": "canonical_equiv_hangul_lv_plus_combining_mark",
+      "input": "\uac00\u0301",
+      "expected": "\uac00\u0301"
+    },
+    {
+      "label": "canonical_equiv_hangul_lv_nfd_plus_combining_mark",
+      "input": "\u1100\u1161\u0301",
+      "expected": "\uac00\u0301"
+    },
+    {
+      "label": "canonical_equiv_hangul_lvt_plus_combining_mark",
+      "input": "\uac01\u0301",
+      "expected": "\uac01\u0301"
+    },
+    {
+      "label": "canonical_equiv_hangul_lvt_nfd_plus_combining_mark",
+      "input": "\u1100\u1161\u11a8\u0301",
+      "expected": "\uac01\u0301"
+    },
+    {
+      "label": "canonical_equiv_hangul_lv_plus_t",
+      "input": "\uac00\u11a8",
+      "expected": "\uac01"
+    },
+    {
+      "label": "canonical_equiv_kana_dakuten_plus_combining_mark",
+      "input": "\u304c\u0301",
+      "expected": "\u304c\u0301"
+    },
+    {
+      "label": "canonical_equiv_kana_reordered_dakuten_combining_mark",
+      "input": "\u304b\u0301\u3099",
+      "expected": "\u304c\u0301"
+    },
+    {
+      "label": "canonical_equiv_e_cedilla_upper_precomposed",
+      "input": "\u0228",
+      "expected": "\u0229"
+    },
+    {
+      "label": "canonical_equiv_e_cedilla_upper_nfd",
+      "input": "E\u0327",
+      "expected": "\u0229"
+    },
+    {
+      "label": "lowercase_only_precomposed_h_line_below_upper_nfd",
+      "input": "H\u0331",
+      "expected": "\u1e96"
+    },
+    {
+      "label": "lowercase_only_precomposed_h_line_below_lower_nfd",
+      "input": "h\u0331",
+      "expected": "\u1e96"
+    },
+    {
+      "label": "lowercase_only_precomposed_h_line_below_nfc",
+      "input": "\u1e96",
+      "expected": "\u1e96"
+    },
+    {
+      "label": "lowercase_only_precomposed_t_diaeresis_upper_nfd",
+      "input": "T\u0308",
+      "expected": "\u1e97"
+    },
+    {
+      "label": "lowercase_only_precomposed_t_diaeresis_lower_nfd",
+      "input": "t\u0308",
+      "expected": "\u1e97"
+    },
+    {
+      "label": "lowercase_only_precomposed_t_diaeresis_nfc",
+      "input": "\u1e97",
+      "expected": "\u1e97"
+    },
+    {
+      "label": "lowercase_only_precomposed_w_ring_above_upper_nfd",
+      "input": "W\u030a",
+      "expected": "\u1e98"
+    },
+    {
+      "label": "lowercase_only_precomposed_w_ring_above_lower_nfd",
+      "input": "w\u030a",
+      "expected": "\u1e98"
+    },
+    {
+      "label": "lowercase_only_precomposed_w_ring_above_nfc",
+      "input": "\u1e98",
+      "expected": "\u1e98"
+    },
+    {
+      "label": "lowercase_only_precomposed_y_ring_above_upper_nfd",
+      "input": "Y\u030a",
+      "expected": "\u1e99"
+    },
+    {
+      "label": "lowercase_only_precomposed_y_ring_above_lower_nfd",
+      "input": "y\u030a",
+      "expected": "\u1e99"
+    },
+    {
+      "label": "lowercase_only_precomposed_y_ring_above_nfc",
+      "input": "\u1e99",
+      "expected": "\u1e99"
+    }
+  ]
+}

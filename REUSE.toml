@@ -15,3 +15,9 @@ path = ["core/shell.nix",
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Tzu-Ting Lin"
 SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = ["core/tests/fixtures/*.json"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Tzu-Ting Lin"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
