@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:convert';
+
 import '../mock_lyra_seed.dart';
 import 'mock_lyra_state_base.dart';
 
@@ -279,6 +281,8 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
   Map<String, dynamic> getTrack(Map<String, dynamic> params) {
     final idRes = reqString(params, 'id');
     if (idRes.error != null) return idRes.error!;
+    final idUuidErr = validateStrictUuid(idRes.value!, 'id');
+    if (idUuidErr != null) return idUuidErr;
     final track = findById(tracks, idRes.value!);
     if (track == null) {
       return MockLyraStateBase.err(
@@ -293,6 +297,8 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
   Map<String, dynamic> getTracksByTitle(Map<String, dynamic> params) {
     final titleRes = reqString(params, 'title');
     if (titleRes.error != null) return titleRes.error!;
+    final titleErr = validateSingleLineString(titleRes.value!, 'title');
+    if (titleErr != null) return titleErr;
     final q = titleRes.value!.toLowerCase();
     final matches = tracks
         .where((t) => ((t['title'] as String?) ?? '').toLowerCase().contains(q))
@@ -304,6 +310,13 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
   Map<String, dynamic> getTracksByPcmHash(Map<String, dynamic> params) {
     final hashRes = reqString(params, 'pcm_hash');
     if (hashRes.error != null) return hashRes.error!;
+    if (hasControlChars(hashRes.value!)) {
+      return MockLyraStateBase.err(
+        400,
+        'InvalidValue',
+        "Value of key 'pcm_hash' must not contain control characters.",
+      );
+    }
     final target = hashRes.value!.trim();
     if (target.isEmpty) {
       return MockLyraStateBase.err(
@@ -312,6 +325,8 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
         "Value of key 'pcm_hash' should not be blank.",
       );
     }
+    final shaErr = validateSha256Hex(target, 'pcm_hash');
+    if (shaErr != null) return shaErr;
     final matches =
         tracks
             .where((t) => ((t['pcm_hash'] as String?) ?? '').trim() == target)
@@ -325,7 +340,18 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
     return MockLyraStateBase.ok({'tracks': matches});
   }
 
-  Map<String, dynamic>? _validateTrackFields(Map<String, dynamic> params) {
+  Map<String, dynamic>? _validateTrackFields(
+    Map<String, dynamic> params, {
+    bool allowNullWorkId = false,
+  }) {
+    const strictTrackMetaStringKeys = <String>{
+      'title',
+      'recording_location',
+      'isrc',
+      'musicbrainz_id',
+      'ytm_id',
+      'spotify_id',
+    };
     for (final key in [
       'id',
       'work_id',
@@ -341,9 +367,34 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
       'format',
       'genre',
     ]) {
-      final r = optString(params, key);
+      final isStrictMeta = strictTrackMetaStringKeys.contains(key);
+      final rejectNull =
+          isStrictMeta || (key == 'work_id' && !allowNullWorkId);
+      final r = optString(
+        params,
+        key,
+        allowEmpty: true,
+        rejectNull: rejectNull,
+      );
       if (r.error != null) return r.error;
+      if (isStrictMeta && r.value != null) {
+        if (r.value!.isEmpty) {
+          return MockLyraStateBase.err(
+            400,
+            'InvalidValue',
+            "Value of key '$key' should not be empty.",
+          );
+        }
+        final fieldErr = validateSingleLineString(r.value!, key);
+        if (fieldErr != null) return fieldErr;
+      }
     }
+    const nonNullableIntKeys = <String>{
+      'recording_year',
+      'recording_month',
+      'recording_day',
+      'duration',
+    };
     for (final key in [
       'recording_year',
       'recording_month',
@@ -355,7 +406,11 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
       'track_number',
       'disc_number',
     ]) {
-      final r = optInt(params, key);
+      final r = optInt(
+        params,
+        key,
+        rejectNull: nonNullableIntKeys.contains(key),
+      );
       if (r.error != null) return r.error;
     }
     final ver = optBool(params, 'verified');
@@ -385,18 +440,50 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
         'recording_day must be 1..31',
       );
     }
+    final duration = params['duration'] as int?;
+    if (duration != null && (duration < 0 || duration > 0xFFFFFFFF)) {
+      return MockLyraStateBase.err(
+        400,
+        'OutOfRange',
+        'duration must be 0..4294967295',
+      );
+    }
+    final durationMs = params['duration_ms'] as int?;
+    if (durationMs != null && (durationMs < 0 || durationMs > 0xFFFFFFFF)) {
+      return MockLyraStateBase.err(
+        400,
+        'OutOfRange',
+        'duration_ms must be 0..4294967295',
+      );
+    }
     return null;
   }
 
   Map<String, dynamic> createTrack(Map<String, dynamic> params) {
     final pcmRes = reqString(params, 'pcm_hash');
     if (pcmRes.error != null) return pcmRes.error!;
+    if (hasControlChars(pcmRes.value!)) {
+      return MockLyraStateBase.err(
+        400,
+        'InvalidValue',
+        "Value of key 'pcm_hash' must not contain control characters.",
+      );
+    }
+    final pcmShaErr = validateSha256Hex(
+      pcmRes.value!,
+      'pcm_hash',
+      strictOnly: true,
+    );
+    if (pcmShaErr != null) return pcmShaErr;
     final fieldErr = _validateTrackFields(params);
     if (fieldErr != null) return fieldErr;
 
     final rawWorkId = params['work_id'];
     if (rawWorkId != null) {
-      final workId = (rawWorkId as String).trim();
+      final rawWorkIdStr = rawWorkId as String;
+      final workUuidErr = validateStrictUuid(rawWorkIdStr, 'work_id');
+      if (workUuidErr != null) return workUuidErr;
+      final workId = rawWorkIdStr.trim();
       if (workId.isEmpty) {
         return MockLyraStateBase.err(
           400,
@@ -412,8 +499,28 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
         );
       }
     }
+    if (strictUuidValidation && findAudio(pcmRes.value!) == null) {
+      return MockLyraStateBase.err(
+        404,
+        'AudioNotFound',
+        'Audio not found: ${pcmRes.value!}',
+      );
+    }
 
     final idOpt = params['id'] as String?;
+    if (idOpt != null && idOpt.isNotEmpty) {
+      final idLineErr = validateSingleLineString(idOpt, 'id');
+      if (idLineErr != null) return idLineErr;
+      final idUuidErr = validateStrictUuid(idOpt, 'id');
+      if (idUuidErr != null) return idUuidErr;
+      if (findById(tracks, idOpt) != null) {
+        return MockLyraStateBase.err(
+          409,
+          'Conflict',
+          'Track already exists: $idOpt',
+        );
+      }
+    }
     final id = (idOpt != null && idOpt.isNotEmpty) ? idOpt : nextId('trk');
     final record = <String, dynamic>{
       'id': id,
@@ -442,7 +549,7 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
     };
     tracks.add(record);
     return MockLyraStateBase.ok(
-      hydrateTrack(record),
+      {'id': id, 'pcm_hash': pcmRes.value!, 'title': record['title']},
       code: 201,
       message: 'Create Track success.',
     );
@@ -451,15 +558,39 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
   Map<String, dynamic> updateTrack(Map<String, dynamic> params) {
     final idRes = reqString(params, 'id');
     if (idRes.error != null) return idRes.error!;
+    final idUuidErr = validateStrictUuid(idRes.value!, 'id');
+    if (idUuidErr != null) return idUuidErr;
     if (params.containsKey('pcm_hash')) {
-      final pcmOpt = optString(params, 'pcm_hash', allowEmpty: false);
+      final pcmOpt = optString(
+        params,
+        'pcm_hash',
+        allowEmpty: false,
+        rejectNull: true,
+      );
       if (pcmOpt.error != null) return pcmOpt.error!;
+      if (hasControlChars(pcmOpt.value!)) {
+        return MockLyraStateBase.err(
+          400,
+          'InvalidValue',
+          "Value of key 'pcm_hash' must not contain control characters.",
+        );
+      }
+      final pcmShaErr = validateSha256Hex(
+        pcmOpt.value!,
+        'pcm_hash',
+        strictOnly: true,
+      );
+      if (pcmShaErr != null) return pcmShaErr;
     }
-    final fieldErr = _validateTrackFields(params);
+    final fieldErr = _validateTrackFields(params, allowNullWorkId: true);
     if (fieldErr != null) return fieldErr;
 
+    String? validatedWorkId;
     if (params.containsKey('work_id') && params['work_id'] != null) {
-      final workId = (params['work_id'] as String).trim();
+      final rawWorkIdStr = params['work_id'] as String;
+      final workUuidErr = validateStrictUuid(rawWorkIdStr, 'work_id');
+      if (workUuidErr != null) return workUuidErr;
+      final workId = rawWorkIdStr.trim();
       if (workId.isEmpty) {
         return MockLyraStateBase.err(
           400,
@@ -467,13 +598,38 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
           "Parameter 'work_id' must be a non-empty string or null",
         );
       }
-      if (findById(works, workId) == null) {
-        return MockLyraStateBase.err(
-          404,
-          'WorkNotFound',
-          'Work not found: $workId',
-        );
+      validatedWorkId = workId;
+    }
+
+    const coreUpdateKeys = [
+      'pcm_hash',
+      'work_id',
+      'title',
+      'recording_year',
+      'recording_month',
+      'recording_day',
+      'recording_location',
+      'duration',
+      'isrc',
+      'musicbrainz_id',
+      'ytm_id',
+      'spotify_id',
+    ];
+    bool hasAnyUpdateField = false;
+    for (final k in coreUpdateKeys) {
+      if (params.containsKey(k)) {
+        if (params[k] != null || k == 'work_id') {
+          hasAnyUpdateField = true;
+          break;
+        }
       }
+    }
+    if (!hasAnyUpdateField) {
+      return MockLyraStateBase.err(
+        400,
+        'InvalidValue',
+        'No update fields provided',
+      );
     }
 
     final track = findById(tracks, idRes.value!);
@@ -484,64 +640,33 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
         'Track not found: ${idRes.value}',
       );
     }
+    if (validatedWorkId != null && findById(works, validatedWorkId) == null) {
+      return MockLyraStateBase.err(
+        404,
+        'WorkNotFound',
+        'Work not found: $validatedWorkId',
+      );
+    }
+    if (strictUuidValidation &&
+        params.containsKey('pcm_hash') &&
+        findAudio(params['pcm_hash'] as String) == null) {
+      return MockLyraStateBase.err(
+        404,
+        'AudioNotFound',
+        'Audio not found: ${params['pcm_hash']}',
+      );
+    }
     final previousPcmHash = (track['pcm_hash'] as String?) ?? '';
     final hasExplicitDuration =
-        (params.containsKey('duration') && params['duration'] != null) ||
-        (params.containsKey('duration_ms') && params['duration_ms'] != null);
-    const editableKeys = [
-      'pcm_hash',
-      'work_id',
-      'title',
-      'recording_year',
-      'recording_month',
-      'recording_day',
-      'recording_location',
-      'duration',
-      'isrc',
-      'iswc',
-      'musicbrainz_id',
-      'ytm_id',
-      'spotify_id',
-      'artist_name',
-      'album_title',
-      'format',
-      'sample_rate',
-      'bit_depth',
-      'track_number',
-      'disc_number',
-      'genre',
-      'verified',
-    ];
-    bool updated = false;
-    for (final k in editableKeys) {
+        params.containsKey('duration') && params['duration'] != null;
+    for (final k in coreUpdateKeys) {
       if (params.containsKey(k)) {
         if (params[k] != null) {
           track[k] = k == 'work_id' ? (params[k] as String).trim() : params[k];
-          updated = true;
-          if (k == 'artist_name') track['_artist_overridden'] = true;
-          if (k == 'album_title' || k == 'track_number') {
-            track['_album_overridden'] = true;
-          }
-        } else if (k == 'artist_name' || k == 'album_title' || k == 'work_id') {
+        } else if (k == 'work_id') {
           track[k] = null;
-          updated = true;
-          if (k == 'artist_name') track['_artist_overridden'] = true;
-          if (k == 'album_title') track['_album_overridden'] = true;
         }
       }
-    }
-    if (params.containsKey('duration_ms') &&
-        params['duration_ms'] != null &&
-        (!params.containsKey('duration') || params['duration'] == null)) {
-      track['duration'] = params['duration_ms'];
-      updated = true;
-    }
-    if (!updated) {
-      return MockLyraStateBase.err(
-        400,
-        'InvalidValue',
-        'No update fields provided',
-      );
     }
     if (params.containsKey('pcm_hash') && params['pcm_hash'] != null) {
       final newPcmHash = (track['pcm_hash'] as String?) ?? '';
@@ -564,9 +689,19 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
       }
     }
     return MockLyraStateBase.ok(
-      hydrateTrack(track),
+      {'id': idRes.value!},
       message: 'Update Track success.',
     );
+  }
+
+  static String _truncateUtf8Bytes(String input, int maxBytes) {
+    final bytes = utf8.encode(input);
+    if (bytes.length <= maxBytes) return input;
+    var end = maxBytes;
+    while (end > 0 && (bytes[end] & 0xC0) == 0x80) {
+      end--;
+    }
+    return utf8.decode(bytes.sublist(0, end), allowMalformed: false);
   }
 
   static const String _mockThumbnailBase64 =
@@ -576,12 +711,13 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
 
   Map<String, dynamic> probeTrackMetadata(Map<String, dynamic> params) {
     final rawPath = params['source_path'];
-    if (rawPath is String && hasControlChars(rawPath)) {
-      return MockLyraStateBase.err(
-        400,
-        'InvalidValue',
-        "Value of key 'source_path' must not contain control characters.",
+    if (rawPath is String) {
+      final pathErr = validateSingleLineString(
+        rawPath,
+        'source_path',
+        maxLength: 4096,
       );
+      if (pathErr != null) return pathErr;
     }
     final pathRes = reqString(params, 'source_path');
     if (pathRes.error != null) return pathRes.error!;
@@ -628,6 +764,15 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
         sourceData.any((s) => s['original_path'] == trimmedPath);
     final year = DateTime.now().year;
 
+    final mockedRawArtists = mockedProbedRawArtists[trimmedPath];
+    final probedRawArtists =
+        (mockedRawArtists != null && mockedRawArtists.isNotEmpty)
+        ? List<String>.from(mockedRawArtists)
+        : const <String>['Imported Artist'];
+    final probedPrimaryArtist = probedRawArtists.isNotEmpty
+        ? probedRawArtists.first
+        : null;
+
     return MockLyraStateBase.ok({
       'source_path': trimmedPath,
       'file_name': fileName,
@@ -641,7 +786,12 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
       'bit_depth': 16,
       'format': ext.toUpperCase(),
       'title': stem.isEmpty ? 'Untitled Track' : stem,
-      'artist': 'Imported Artist',
+      'artist': probedPrimaryArtist,
+      'raw_artists': probedRawArtists,
+      'composer': null,
+      'raw_artist': probedPrimaryArtist,
+      'raw_title': stem.isEmpty ? 'Untitled Track' : stem,
+      'raw_album': 'Imported Releases',
       'album_artist': 'Imported Artist',
       'album': 'Imported Releases',
       'date': '$year-01-01',
@@ -669,12 +819,13 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
 
   Map<String, dynamic> importTrack(Map<String, dynamic> params) {
     final rawPath = params['source_path'];
-    if (rawPath is String && hasControlChars(rawPath)) {
-      return MockLyraStateBase.err(
-        400,
-        'InvalidValue',
-        "Value of key 'source_path' must not contain control characters.",
+    if (rawPath is String) {
+      final pathErr = validateSingleLineString(
+        rawPath,
+        'source_path',
+        maxLength: 4096,
       );
+      if (pathErr != null) return pathErr;
     }
     final pathRes = reqString(params, 'source_path');
     if (pathRes.error != null) return pathRes.error!;
@@ -686,6 +837,7 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
       'import_embedded_date',
       'import_embedded_cover',
       'import_embedded_lyrics',
+      'import_embedded_track_number',
     ];
     final flagValues = <String, bool>{};
     for (final key in boolFlagKeys) {
@@ -711,57 +863,386 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
     if (formatOpt.error != null) return formatOpt.error!;
     final pcmOpt = optString(params, 'pcm_hash');
     if (pcmOpt.error != null) return pcmOpt.error!;
-    final sourceTypeOpt = optString(params, 'source_type');
+    final sourceTypeOpt = optString(params, 'source_type', rejectNull: true);
     if (sourceTypeOpt.error != null) return sourceTypeOpt.error!;
-    final noteOpt = optString(params, 'note');
+    if (sourceTypeOpt.value != null) {
+      final sourceTypeErr = validateSingleLineString(
+        sourceTypeOpt.value!,
+        'source_type',
+      );
+      if (sourceTypeErr != null) return sourceTypeErr;
+    }
+    final noteOpt = optString(params, 'note', rejectNull: true);
     if (noteOpt.error != null) return noteOpt.error!;
+    if (noteOpt.value != null &&
+        hasDisallowedMultilineControlChars(noteOpt.value!)) {
+      return MockLyraStateBase.err(
+        400,
+        'InvalidValue',
+        "Value of key 'note' must not contain control characters other than tab, LF, or CR.",
+      );
+    }
     final sampleRateOpt = optInt(params, 'sample_rate');
     if (sampleRateOpt.error != null) return sampleRateOpt.error!;
     final bitDepthOpt = optInt(params, 'bit_depth');
     if (bitDepthOpt.error != null) return bitDepthOpt.error!;
+    final titleOverrideOpt = optString(
+      params,
+      'title_override',
+      allowEmpty: false,
+      rejectNull: true,
+    );
+    if (titleOverrideOpt.error != null) return titleOverrideOpt.error!;
+    if (titleOverrideOpt.value != null) {
+      final err = validateSingleLineString(
+        titleOverrideOpt.value!,
+        'title_override',
+      );
+      if (err != null) return err;
+    }
+    final albumOverrideOpt = optString(
+      params,
+      'album_override',
+      allowEmpty: false,
+      rejectNull: true,
+    );
+    if (albumOverrideOpt.error != null) return albumOverrideOpt.error!;
+    if (albumOverrideOpt.value != null) {
+      final err = validateSingleLineString(
+        albumOverrideOpt.value!,
+        'album_override',
+      );
+      if (err != null) return err;
+    }
+    final workOverrideOpt = optString(
+      params,
+      'work_override',
+      allowEmpty: false,
+      rejectNull: true,
+    );
+    if (workOverrideOpt.error != null) return workOverrideOpt.error!;
+    if (workOverrideOpt.value != null) {
+      final err = validateSingleLineString(
+        workOverrideOpt.value!,
+        'work_override',
+      );
+      if (err != null) return err;
+    }
+    final trackNumberOverrideOpt = optInt(
+      params,
+      'track_number_override',
+      rejectNull: true,
+    );
+    if (trackNumberOverrideOpt.error != null) {
+      return trackNumberOverrideOpt.error!;
+    }
+    if (trackNumberOverrideOpt.value != null &&
+        (trackNumberOverrideOpt.value! < 1 ||
+            trackNumberOverrideOpt.value! > MockLyraStateBase.maxInt32)) {
+      return MockLyraStateBase.err(
+        400,
+        'OutOfRange',
+        trackNumberOverrideOpt.value! > MockLyraStateBase.maxInt32
+            ? "Value of key 'track_number_override' must be <= ${MockLyraStateBase.maxInt32}."
+            : "Value of key 'track_number_override' must be >= 1.",
+      );
+    }
 
     final importTitle = flagValues['import_embedded_title']!;
     final importArtist = flagValues['import_embedded_artist']!;
     final importAlbum = flagValues['import_embedded_album']!;
     final importDate = flagValues['import_embedded_date']!;
     final importLyrics = flagValues['import_embedded_lyrics']!;
+    final importTrackNumber = flagValues['import_embedded_track_number']!;
 
     final trimmedPath = pathRes.value!;
-    if (sourceTypeOpt.value != null && hasControlChars(sourceTypeOpt.value!)) {
-      return MockLyraStateBase.err(
-        400,
-        'InvalidValue',
-        "Value of key 'source_type' must not contain control characters.",
-      );
-    }
-    if (noteOpt.value != null &&
-        hasDisallowedMultilineControlChars(noteOpt.value!)) {
-      return MockLyraStateBase.err(
-        400,
-        'InvalidValue',
-        "Value of key 'note' must not contain disallowed control characters.",
-      );
-    }
     final fileName = trimmedPath.split(RegExp(r'[/\\]')).last;
     final extMatch = RegExp(r'\.([a-zA-Z0-9]+)$').firstMatch(fileName);
     final ext = (extMatch?.group(1) ?? 'flac').toLowerCase();
     final stem = fileName.replaceAll(RegExp(r'\.[a-zA-Z0-9]+$'), '');
     final title =
-        (importTitle &&
-            titleOpt.value != null &&
-            titleOpt.value!.trim().isNotEmpty)
-        ? titleOpt.value!.trim()
-        : stem;
-    final artistName = importArtist
-        ? ((artistOpt.value != null && artistOpt.value!.trim().isNotEmpty)
-              ? artistOpt.value!.trim()
-              : 'Imported Artist')
-        : null;
-    final albumTitle = importAlbum
-        ? ((albumOpt.value != null && albumOpt.value!.trim().isNotEmpty)
-              ? albumOpt.value!.trim()
-              : 'Imported Releases')
-        : null;
+        (titleOverrideOpt.value != null &&
+            titleOverrideOpt.value!.trim().isNotEmpty)
+        ? titleOverrideOpt.value!.trim()
+        : ((importTitle &&
+                  titleOpt.value != null &&
+                  titleOpt.value!.trim().isNotEmpty)
+              ? titleOpt.value!.trim()
+              : stem);
+    // Fail-fast validation for artists_override before mutating any state
+    final parsedArtistsOverride =
+        <({String? artistId, String? name, String role, int? position})>[];
+    var hasArtistsOverride = false;
+    if (params.containsKey('artists_override')) {
+      final rawArtistsOverride = params['artists_override'];
+      if (rawArtistsOverride is! List) {
+        return MockLyraStateBase.err(
+          400,
+          'InvalidValue',
+          "Value of key 'artists_override' must be an array.",
+        );
+      }
+      if (rawArtistsOverride.length > MockLyraStateBase.maxTrackArtists) {
+        return MockLyraStateBase.err(
+          400,
+          'OutOfRange',
+          "Value of key 'artists_override' exceeds maximum allowed count of ${MockLyraStateBase.maxTrackArtists}.",
+        );
+      }
+      hasArtistsOverride = true;
+      for (var i = 0; i < rawArtistsOverride.length; i++) {
+        final item = rawArtistsOverride[i];
+        if (item is! Map) {
+          return MockLyraStateBase.err(
+            400,
+            'InvalidValue',
+            "'artists_override[$i]' must be an object.",
+          );
+        }
+        final map = item.map((k, v) => MapEntry(k.toString(), v));
+        final aidOpt = optString(
+          map,
+          'artist_id',
+          allowEmpty: false,
+          rejectNull: true,
+        );
+        if (aidOpt.error != null) return aidOpt.error!;
+        if (aidOpt.value != null) {
+          final uuidErr = validateStrictUuid(
+            aidOpt.value!,
+            'artists_override[$i].artist_id',
+          );
+          if (uuidErr != null) return uuidErr;
+        }
+        final nameOpt = optString(
+          map,
+          'name',
+          allowEmpty: false,
+          rejectNull: true,
+        );
+        if (nameOpt.error != null) return nameOpt.error!;
+        if (nameOpt.value != null) {
+          final nameLineErr = validateSingleLineString(
+            nameOpt.value!,
+            'artists_override[$i].name',
+          );
+          if (nameLineErr != null) return nameLineErr;
+          if (normalizeArtistName(nameOpt.value!).isEmpty) {
+            return MockLyraStateBase.err(
+              400,
+              'InvalidValue',
+              "'artists_override[$i].name' must not be whitespace-only.",
+            );
+          }
+        }
+        if (aidOpt.value == null && nameOpt.value == null) {
+          return MockLyraStateBase.err(
+            400,
+            'MissingParameter',
+            "'artists_override[$i]' must provide 'artist_id' or 'name'.",
+          );
+        }
+        if (aidOpt.value != null && nameOpt.value != null) {
+          return MockLyraStateBase.err(
+            400,
+            'InvalidValue',
+            "'artists_override[$i]' must not specify both 'artist_id' and 'name'.",
+          );
+        }
+        final roleOpt = optString(
+          map,
+          'role',
+          allowEmpty: false,
+          rejectNull: true,
+        );
+        if (roleOpt.error != null) return roleOpt.error!;
+        final role = roleOpt.value ?? 'main';
+        if (!MockLyraSeed.allowedArtistRoles.contains(role)) {
+          return MockLyraStateBase.err(
+            400,
+            'InvalidValue',
+            "Invalid artist role at 'artists_override[$i].role': $role",
+          );
+        }
+        final posOpt = optInt(map, 'position', rejectNull: true);
+        if (posOpt.error != null) return posOpt.error!;
+        if (posOpt.value != null &&
+            (posOpt.value! < 0 || posOpt.value! > MockLyraStateBase.maxInt32)) {
+          return MockLyraStateBase.err(
+            400,
+            'OutOfRange',
+            posOpt.value! > MockLyraStateBase.maxInt32
+                ? "'artists_override[$i].position' must be <= ${MockLyraStateBase.maxInt32}."
+                : "'artists_override[$i].position' must be >= 0.",
+          );
+        }
+        parsedArtistsOverride.add((
+          artistId: aidOpt.value,
+          name: nameOpt.value?.trim(),
+          role: role,
+          position: posOpt.value,
+        ));
+      }
+    }
+
+    // Fail-fast validation for aliases_to_record before mutating any state
+    final parsedAliasesToRecord =
+        <
+          ({
+            String? artistId,
+            String? canonicalName,
+            String aliasName,
+            String source,
+          })
+        >[];
+    if (params.containsKey('aliases_to_record')) {
+      final rawAliasesToRecord = params['aliases_to_record'];
+      if (rawAliasesToRecord is! List) {
+        return MockLyraStateBase.err(
+          400,
+          'InvalidValue',
+          "Value of key 'aliases_to_record' must be an array.",
+        );
+      }
+      if (rawAliasesToRecord.length > MockLyraStateBase.maxAliasesPerRequest) {
+        return MockLyraStateBase.err(
+          400,
+          'OutOfRange',
+          "Value of key 'aliases_to_record' exceeds maximum allowed count of ${MockLyraStateBase.maxAliasesPerRequest}.",
+        );
+      }
+      for (var i = 0; i < rawAliasesToRecord.length; i++) {
+        final item = rawAliasesToRecord[i];
+        if (item is! Map) {
+          return MockLyraStateBase.err(
+            400,
+            'InvalidValue',
+            "'aliases_to_record[$i]' must be an object.",
+          );
+        }
+        final map = item.map((k, v) => MapEntry(k.toString(), v));
+        final aliasNameRes = reqString(map, 'alias_name');
+        if (aliasNameRes.error != null) return aliasNameRes.error!;
+        final aliasLineErr = validateSingleLineString(
+          map['alias_name'] as String,
+          'aliases_to_record[$i].alias_name',
+        );
+        if (aliasLineErr != null) return aliasLineErr;
+        final aliasName = aliasNameRes.value!.trim();
+        if (aliasName.isEmpty || normalizeArtistName(aliasName).isEmpty) {
+          return MockLyraStateBase.err(
+            400,
+            'InvalidValue',
+            "'aliases_to_record[$i].alias_name' must not be empty.",
+          );
+        }
+        final aidOpt = optString(
+          map,
+          'artist_id',
+          allowEmpty: false,
+          rejectNull: true,
+        );
+        if (aidOpt.error != null) return aidOpt.error!;
+        if (aidOpt.value != null) {
+          final uuidErr = validateStrictUuid(
+            aidOpt.value!,
+            'aliases_to_record[$i].artist_id',
+          );
+          if (uuidErr != null) return uuidErr;
+        }
+        final canonOpt = optString(
+          map,
+          'canonical_artist_name',
+          allowEmpty: false,
+          rejectNull: true,
+        );
+        if (canonOpt.error != null) return canonOpt.error!;
+        if (canonOpt.value != null) {
+          final canonLineErr = validateSingleLineString(
+            canonOpt.value!,
+            'aliases_to_record[$i].canonical_artist_name',
+          );
+          if (canonLineErr != null) return canonLineErr;
+          if (normalizeArtistName(canonOpt.value!).isEmpty) {
+            return MockLyraStateBase.err(
+              400,
+              'InvalidValue',
+              "'aliases_to_record[$i].canonical_artist_name' must not be whitespace-only.",
+            );
+          }
+        }
+        if (aidOpt.value == null && canonOpt.value == null) {
+          return MockLyraStateBase.err(
+            400,
+            'MissingParameter',
+            "'aliases_to_record[$i]' must provide 'artist_id' or 'canonical_artist_name'.",
+          );
+        }
+        if (aidOpt.value != null && canonOpt.value != null) {
+          return MockLyraStateBase.err(
+            400,
+            'InvalidValue',
+            "'aliases_to_record[$i]' must not specify both 'artist_id' and 'canonical_artist_name'.",
+          );
+        }
+        final srcOpt = optString(
+          map,
+          'source',
+          allowEmpty: false,
+          rejectNull: true,
+        );
+        if (srcOpt.error != null) return srcOpt.error!;
+        final src = srcOpt.value ?? 'import';
+        if (!MockLyraSeed.allowedAliasSources.contains(src)) {
+          return MockLyraStateBase.err(
+            400,
+            'InvalidValue',
+            "Invalid alias source at 'aliases_to_record[$i].source': '$src'.",
+          );
+        }
+        parsedAliasesToRecord.add((
+          artistId: aidOpt.value,
+          canonicalName: canonOpt.value?.trim(),
+          aliasName: aliasName,
+          source: src,
+        ));
+      }
+    }
+    // Deferred 404 existence checks after all 400 validation loops complete.
+    for (final item in parsedArtistsOverride) {
+      if (item.artistId != null && findById(artists, item.artistId!) == null) {
+        return MockLyraStateBase.err(
+          404,
+          'ArtistNotFound',
+          'Override artist not found: ${item.artistId}',
+        );
+      }
+    }
+    for (final item in parsedAliasesToRecord) {
+      if (item.artistId != null && findById(artists, item.artistId!) == null) {
+        return MockLyraStateBase.err(
+          404,
+          'ArtistNotFound',
+          'Alias target artist not found: ${item.artistId}',
+        );
+      }
+    }
+    final artistName = hasArtistsOverride
+        ? null
+        : (importArtist
+              ? ((artistOpt.value != null && artistOpt.value!.trim().isNotEmpty)
+                    ? artistOpt.value!.trim()
+                    : 'Imported Artist')
+              : null);
+    final albumTitle =
+        (albumOverrideOpt.value != null &&
+            albumOverrideOpt.value!.trim().isNotEmpty)
+        ? albumOverrideOpt.value!.trim()
+        : (importAlbum
+              ? ((albumOpt.value != null && albumOpt.value!.trim().isNotEmpty)
+                    ? albumOpt.value!.trim()
+                    : 'Imported Releases')
+              : null);
     final sampleRate = sampleRateOpt.value ?? 44100;
     final bitDepth = bitDepthOpt.value ?? 16;
     final format =
@@ -770,6 +1251,37 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
         : ext.toUpperCase();
     final mimeType = mimeForExtension(ext);
 
+    // Snapshot mutable state for atomic rollback if aliases_to_record fails.
+    final snapIdCounter = idCounter;
+    final snapArtists = cloneListOfMaps(artists);
+    final snapWorks = cloneListOfMaps(works);
+    final snapAlbums = cloneListOfMaps(albums);
+    final snapAssets = cloneListOfMaps(assets);
+    final snapAudios = cloneListOfMaps(audios);
+    final snapAudioAssets = audioAssets
+        .map((e) => Map<String, String>.from(e))
+        .toList();
+    final snapSourceData = cloneListOfMaps(sourceData);
+    final snapTracks = cloneListOfMaps(tracks);
+    final snapTrackArtists = cloneListOfMaps(trackArtists);
+    final snapTrackAlbums = cloneListOfMaps(trackAlbums);
+    final snapArtistAliases = cloneListOfMaps(artistAliases);
+
+    void rollbackImport() {
+      restoreIdCounter(snapIdCounter);
+      artists = snapArtists;
+      works = snapWorks;
+      albums = snapAlbums;
+      assets = snapAssets;
+      audios = snapAudios;
+      audioAssets = snapAudioAssets;
+      sourceData = snapSourceData;
+      tracks = snapTracks;
+      trackArtists = snapTrackArtists;
+      trackAlbums = snapTrackAlbums;
+      artistAliases = snapArtistAliases;
+    }
+
     final trackId = nextId('trk-imported');
     final pcmHash = (pcmOpt.value != null && pcmOpt.value!.trim().isNotEmpty)
         ? pcmOpt.value!.trim()
@@ -777,38 +1289,62 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
     final fileHash = MockLyraSeed.deterministicHex64('file:$trimmedPath');
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
+    final rawArtistsCandidates = <String>[];
+    if (!hasArtistsOverride && importArtist) {
+      final rawParam = params['raw_artists'];
+      final sourceList = rawParam is List
+          ? rawParam
+          : mockedProbedRawArtists[trimmedPath];
+      if (sourceList != null) {
+        for (final entry in sourceList) {
+          if (entry is String) {
+            final trimmed = _truncateUtf8Bytes(entry.trim(), 512).trim();
+            if (trimmed.isNotEmpty && normalizeArtistName(trimmed).isNotEmpty) {
+              rawArtistsCandidates.add(trimmed);
+            }
+          }
+        }
+      }
+    }
+    final useMultiValueRawArtists =
+        !hasArtistsOverride && importArtist && rawArtistsCandidates.isNotEmpty;
+
     Map<String, dynamic>? artist;
-    if (artistName != null) {
-      artist = artists
-          .where(
-            (a) =>
-                (a['name'] as String).toLowerCase() == artistName.toLowerCase(),
-          )
+    if (!useMultiValueRawArtists && artistName != null) {
+      final resolved = resolveOrCreateArtistByName(artistName);
+      if (resolved.error != null) {
+        rollbackImport();
+        return resolved.error!;
+      }
+      artist = resolved.artist;
+    }
+
+    String? workId;
+    if (workOverrideOpt.value != null &&
+        workOverrideOpt.value!.trim().isNotEmpty) {
+      final workTitle = workOverrideOpt.value!.trim();
+      var existingWork = works
+          .where((w) => ((w['title'] as String?) ?? '') == workTitle)
           .firstOrNull;
-      if (artist == null) {
-        artist = {
-          'id': nextId('art'),
-          'name': artistName,
-          'role': 'main',
-          'musicbrainz_id': null,
-          'spotify_id': null,
-          'ytm_id': null,
+      if (existingWork == null) {
+        existingWork = {
+          'id': nextId('wrk'),
+          'title': workTitle,
           'created_at': nowIso,
         };
-        artists.add(artist);
+        works.add(existingWork);
       }
+      workId = existingWork['id'] as String;
     }
 
     Map<String, dynamic>? album;
+    var createdNewAlbum = false;
     if (albumTitle != null) {
       album = albums
-          .where(
-            (a) =>
-                (a['title'] as String).toLowerCase() ==
-                albumTitle.toLowerCase(),
-          )
+          .where((a) => (a['title'] as String) == albumTitle)
           .firstOrNull;
       if (album == null) {
+        createdNewAlbum = true;
         album = {
           'id': nextId('alb'),
           'title': albumTitle,
@@ -866,7 +1402,7 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
     final trackRecord = <String, dynamic>{
       'id': trackId,
       'pcm_hash': pcmHash,
-      'work_id': null,
+      'work_id': workId,
       'title': title,
       'recording_year': importDate ? DateTime.now().year : null,
       'recording_month': importDate ? 1 : null,
@@ -877,26 +1413,185 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
       'musicbrainz_id': null,
       'ytm_id': null,
       'spotify_id': null,
-      'artist_name': artistName,
+      'artist_name': artist?['name'] as String? ?? artistName,
       'album_title': albumTitle,
-      'track_number': album != null ? 1 : null,
-      'disc_number': 1,
+      'track_number': album != null
+          ? (trackNumberOverrideOpt.value ?? (importTrackNumber ? 1 : null))
+          : null,
+      'disc_number': null,
       'verified': true,
     };
     tracks.insert(0, trackRecord);
-    if (artist != null) {
+    String? primaryArtistId;
+    final linkedArtistIds = <String>[];
+    if (hasArtistsOverride) {
+      final deduped = <String, ({String role, int? position})>{};
+      for (final item in parsedArtistsOverride) {
+        final String resolvedId;
+        if (item.artistId != null) {
+          resolvedId = item.artistId!;
+        } else {
+          final resolved = resolveOrCreateArtistByName(item.name!);
+          if (resolved.error != null) {
+            rollbackImport();
+            return resolved.error!;
+          }
+          resolvedId = resolved.artist!['id'] as String;
+        }
+        final existing = deduped[resolvedId];
+        if (existing == null) {
+          deduped[resolvedId] = (role: item.role, position: item.position);
+        } else {
+          final newW = MockLyraSeed.artistRoleWeight(item.role);
+          final oldW = MockLyraSeed.artistRoleWeight(existing.role);
+          if (newW < oldW) {
+            deduped[resolvedId] = (role: item.role, position: item.position);
+          } else if (newW == oldW) {
+            final newPos = item.position;
+            final oldPos = existing.position;
+            if (newPos != null && (oldPos == null || newPos < oldPos)) {
+              deduped[resolvedId] = (role: item.role, position: newPos);
+            }
+          }
+        }
+      }
+      for (final kv in deduped.entries) {
+        trackArtists.add({
+          'track_id': trackId,
+          'artist_id': kv.key,
+          'role': kv.value.role,
+          if (kv.value.position != null) 'position': kv.value.position,
+        });
+      }
+      syncTrackArtistSummary(trackId);
+      final resolvedArtistSummary = (trackRecord['artist_name'] as String?)
+          ?.trim();
+      if (createdNewAlbum &&
+          album != null &&
+          resolvedArtistSummary != null &&
+          resolvedArtistSummary.isNotEmpty) {
+        album['artist_name'] = resolvedArtistSummary;
+      }
+      for (final credit in orderedTrackArtistEntries(trackId)) {
+        linkedArtistIds.add(credit['artist_id'] as String);
+      }
+      if (linkedArtistIds.isNotEmpty) {
+        primaryArtistId = linkedArtistIds.first;
+      }
+    } else if (useMultiValueRawArtists) {
+      final seenIds = <String>{};
+      var pos = 0;
+      for (final rawName in rawArtistsCandidates) {
+        if (seenIds.length >= MockLyraStateBase.maxTrackArtists) break;
+        final boundedName = _truncateUtf8Bytes(rawName, 512).trim();
+        if (boundedName.isEmpty || normalizeArtistName(boundedName).isEmpty) {
+          continue;
+        }
+        final resolved = resolveOrCreateArtistByName(boundedName);
+        if (resolved.error != null) {
+          rollbackImport();
+          return resolved.error!;
+        }
+        final aid = resolved.artist!['id'] as String;
+        if (!seenIds.add(aid)) continue;
+        trackArtists.add({
+          'track_id': trackId,
+          'artist_id': aid,
+          'role': 'main',
+          'position': pos,
+        });
+        pos += 1;
+      }
+      syncTrackArtistSummary(trackId);
+      final resolvedArtistSummary = (trackRecord['artist_name'] as String?)
+          ?.trim();
+      if (createdNewAlbum &&
+          album != null &&
+          resolvedArtistSummary != null &&
+          resolvedArtistSummary.isNotEmpty) {
+        album['artist_name'] = resolvedArtistSummary;
+      }
+      for (final credit in orderedTrackArtistEntries(trackId)) {
+        linkedArtistIds.add(credit['artist_id'] as String);
+      }
+      if (linkedArtistIds.isNotEmpty) {
+        primaryArtistId = linkedArtistIds.first;
+      }
+    } else if (artist != null) {
+      final aid = artist['id'] as String;
       trackArtists.add({
         'track_id': trackId,
-        'artist_id': artist['id'],
+        'artist_id': aid,
         'role': 'main',
         'position': 0,
       });
+      syncTrackArtistSummary(trackId);
+      primaryArtistId = aid;
+      linkedArtistIds.add(aid);
+    }
+
+    if (parsedAliasesToRecord.isNotEmpty) {
+      for (final item in parsedAliasesToRecord) {
+        final Map<String, dynamic>? targetArtist;
+        if (item.artistId != null) {
+          targetArtist = findById(artists, item.artistId!);
+          if (targetArtist == null) {
+            rollbackImport();
+            return MockLyraStateBase.err(
+              404,
+              'ArtistNotFound',
+              'Alias target artist not found: ${item.artistId}',
+            );
+          }
+        } else {
+          final unique = findUniqueArtistByName(item.canonicalName!);
+          if (unique.isAmbiguous) {
+            rollbackImport();
+            return MockLyraStateBase.err(
+              409,
+              'Conflict',
+              'Ambiguous artist name (multiple canonical artists match): ${item.canonicalName}',
+            );
+          }
+          targetArtist = unique.artist;
+          if (targetArtist == null) {
+            rollbackImport();
+            return MockLyraStateBase.err(
+              404,
+              'ArtistNotFound',
+              'Artist not found for canonical name: ${item.canonicalName}',
+            );
+          }
+        }
+        final targetId = targetArtist['id'] as String;
+        final targetNorm = normalizeArtistName(
+          (targetArtist['name'] as String?) ?? '',
+        );
+        final norm = normalizeArtistName(item.aliasName);
+        if (norm == targetNorm) continue;
+        final exists = artistAliases.any(
+          (a) => a['artist_id'] == targetId && a['alias_normalized'] == norm,
+        );
+        if (!exists) {
+          artistAliases.add({
+            'id': nextId('alias'),
+            'artist_id': targetId,
+            'alias_name': item.aliasName,
+            'alias_normalized': norm,
+            'source': item.source,
+            'created_at': nowIso,
+          });
+          targetArtist['updated_at'] = nowIso;
+        }
+      }
     }
     if (album != null) {
+      final resolvedTrackNumber =
+          trackNumberOverrideOpt.value ?? (importTrackNumber ? 1 : null);
       trackAlbums.add({
         'track_id': trackId,
         'album_id': album['id'],
-        'position': 1,
+        'position': ?resolvedTrackNumber,
       });
     }
 
@@ -904,9 +1599,13 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
     // `import_embedded_cover` is validated above for RPC parity.
     final importedTexts = <Map<String, dynamic>>[];
     if (importLyrics) {
+      final resolvedLyricsArtist = (trackRecord['artist_name'] as String?)
+          ?.trim();
       final lyricsContent = MockLyraSeed.sampleLyricsForTrack(
         title,
-        artistName ?? 'Unknown Artist',
+        (resolvedLyricsArtist != null && resolvedLyricsArtist.isNotEmpty)
+            ? resolvedLyricsArtist
+            : (artistName ?? 'Unknown Artist'),
       );
       final saveRes = saveText({
         'entity_id': trackId,
@@ -922,12 +1621,16 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
       }
     }
 
-    final hydrated = hydrateTrack(trackRecord);
+    // Return Core-parity minimal ImportTrack payload so TrackRepository.importTrack
+    // exercises its GetTrack hydration path identically in Mock and Native modes.
     return MockLyraStateBase.ok({
-      ...hydrated,
       'track_id': trackId,
-      if (artist != null) 'artist_id': artist['id'],
+      'pcm_hash': pcmHash,
+      'title': title,
+      'artist_id': ?primaryArtistId,
+      if (linkedArtistIds.isNotEmpty) 'artist_ids': linkedArtistIds,
       if (album != null) 'album_id': album['id'],
+      'work_id': ?workId,
       'imported_texts': importedTexts,
     });
   }
@@ -935,7 +1638,18 @@ mixin MockWorksAndTracksMixin on MockLyraStateBase {
   Map<String, dynamic> deleteTrack(Map<String, dynamic> params) {
     final idRes = reqString(params, 'id');
     if (idRes.error != null) return idRes.error!;
-    final targetId = idRes.value!;
+    final lineErr = validateSingleLineString(idRes.value!, 'id');
+    if (lineErr != null) return lineErr;
+    final targetId = idRes.value!.trim();
+    if (targetId.isEmpty) {
+      return MockLyraStateBase.err(
+        400,
+        'InvalidValue',
+        "Value of key 'id' should not be blank.",
+      );
+    }
+    final idUuidErr = validateStrictUuid(targetId, 'id');
+    if (idUuidErr != null) return idUuidErr;
     final idx = tracks.indexWhere((t) => t['id'] == targetId);
     if (idx == -1) {
       return MockLyraStateBase.err(404, 'TrackNotFound', 'Track not found.');

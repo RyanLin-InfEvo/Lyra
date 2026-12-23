@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import '../../../features/cas_pool/models/engine_config.dart';
+import '../../utils/unicode_normalizer.dart' as unicode_norm;
 import '../mock_lyra_seed.dart';
 
 /// Shared in-memory database state, validation envelopes, hydration helpers,
@@ -14,9 +15,16 @@ abstract class MockLyraStateBase {
   static const int maxLanguageBytes = 64;
   static const int maxDomainListLimit = 100;
   static const int maxBrowseLimit = 1000;
+  static const int maxTrackArtists = 128;
+  static const int maxAliasesPerRequest = 128;
+  static const int maxSingleLineFieldLength = 512;
+  static const int maxMergeSources = 128;
+  static const int maxSplitTrackIds = 1000;
+  static const int maxInt32 = 2147483647;
 
   late List<Map<String, dynamic>> works;
   late List<Map<String, dynamic>> artists;
+  late List<Map<String, dynamic>> artistAliases;
   late List<Map<String, dynamic>> albums;
   late List<Map<String, dynamic>> tracks;
   late List<Map<String, dynamic>> trackArtists;
@@ -48,7 +56,7 @@ abstract class MockLyraStateBase {
   int reclaimableSizeBytes = 2097152; // 2 MB freelist
   String integrityStatus = 'Unknown';
   final int pageSizeBytes = 4096;
-  final int schemaVersion = 12;
+  final int schemaVersion = 3;
   final String sqliteVersion = '3.45.1';
   final String journalMode = 'WAL';
 
@@ -56,6 +64,8 @@ abstract class MockLyraStateBase {
   double audioVolume = 1.0;
   String configUpdatedAt = '2026-01-01T00:00:00.000Z';
   Map<String, Map<String, String>> orphanPruneFailures = {};
+  Map<String, List<String>> mockedProbedRawArtists = {};
+  bool strictUuidValidation = false;
   EngineConfig engineConfig = EngineConfig.defaults(
     storageRoot: MockLyraSeed.mockStorageRoot,
   );
@@ -86,6 +96,7 @@ abstract class MockLyraStateBase {
     _idCounter = 100;
     works = cloneListOfMaps(MockLyraSeed.createInitialWorks());
     artists = cloneListOfMaps(MockLyraSeed.createInitialArtists());
+    artistAliases = cloneListOfMaps(MockLyraSeed.createInitialArtistAliases());
     albums = cloneListOfMaps(MockLyraSeed.createInitialAlbums());
     tracks = cloneListOfMaps(MockLyraSeed.createInitialTracks());
     trackArtists = cloneListOfMaps(MockLyraSeed.createInitialTrackArtists());
@@ -113,6 +124,7 @@ abstract class MockLyraStateBase {
       MockLyraSeed.createInitialDiskUntrackedFiles(),
     );
     orphanPruneFailures = {};
+    mockedProbedRawArtists = {};
     audioDevices = cloneListOfMaps(MockLyraSeed.createInitialAudioDevices());
 
     texts = [];
@@ -187,18 +199,91 @@ abstract class MockLyraStateBase {
         'message': message,
       };
 
+  static final RegExp _canonicalUuidRegex = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static final RegExp _sha256HexRegex = RegExp(r'^[0-9a-f]{64}$');
+
+  /// Validates that [id] matches canonical hyphenated UUID format when
+  /// [strictUuidValidation] is enabled, returning `400 InvalidValue` on failure.
+  Map<String, dynamic>? validateStrictUuid(String id, String fieldPath) {
+    if (!strictUuidValidation) return null;
+    if (!_canonicalUuidRegex.hasMatch(id)) {
+      return err(
+        400,
+        'InvalidValue',
+        "Parameter '$fieldPath' must be a valid UUID.",
+      );
+    }
+    return null;
+  }
+
+  /// Validates that [hash] matches C++ `StringFormat::Sha256Hex` (64 lowercase
+  /// hex chars `[0-9a-f]{64}`). When [strictOnly] is true, enforcement is gated
+  /// on [strictUuidValidation] to preserve legacy fixture compatibility on
+  /// default `MockLyraBridge()`.
+  Map<String, dynamic>? validateSha256Hex(
+    String hash,
+    String fieldPath, {
+    bool strictOnly = false,
+  }) {
+    if (strictOnly && !strictUuidValidation) return null;
+    if (!_sha256HexRegex.hasMatch(hash)) {
+      return err(
+        400,
+        'InvalidValue',
+        "Value of key '$fieldPath' must be a valid 64-character lowercase hex SHA-256 hash.",
+      );
+    }
+    return null;
+  }
+
+  int get idCounter => _idCounter;
+
+  void restoreIdCounter(int value) {
+    _idCounter = value;
+  }
+
   String nextId(String prefix) {
     _idCounter += 1;
+    if (strictUuidValidation) {
+      return '00000000-0000-4000-8000-${_idCounter.toString().padLeft(12, '0')}';
+    }
     return '$prefix-${_idCounter.toString().padLeft(4, '0')}';
   }
 
   bool hasControlChars(String value) {
-    for (final unit in value.codeUnits) {
-      if (unit < 0x20 || unit == 0x7F) {
+    for (final rune in value.runes) {
+      if (rune < 0x20 || (rune >= 0x7F && rune <= 0x9F)) {
         return true;
       }
     }
     return false;
+  }
+
+  /// Validates that [raw] is a single-line string without C0/DEL/C1 control
+  /// characters and does not exceed [maxLength] UTF-8 bytes.
+  Map<String, dynamic>? validateSingleLineString(
+    String raw,
+    String fieldPath, {
+    int maxLength = maxSingleLineFieldLength,
+  }) {
+    if (hasControlChars(raw)) {
+      return err(
+        400,
+        'InvalidValue',
+        "'$fieldPath' must not contain control characters.",
+      );
+    }
+    if (utf8.encode(raw).length > maxLength) {
+      return err(
+        400,
+        'InvalidValue',
+        "'$fieldPath' exceeds maximum length of $maxLength bytes.",
+      );
+    }
+    return null;
   }
 
   /// Rejects C0 control chars (other than `\t`, `\n`, `\r`) and DEL / C1
@@ -217,8 +302,22 @@ abstract class MockLyraStateBase {
     Map<String, dynamic> params,
     String key, {
     bool allowEmpty = true,
+    bool rejectNull = false,
   }) {
-    if (!params.containsKey(key) || params[key] == null) {
+    if (!params.containsKey(key)) {
+      return (value: null, error: null);
+    }
+    if (params[key] == null) {
+      if (rejectNull) {
+        return (
+          value: null,
+          error: err(
+            400,
+            'InvalidValue',
+            "Parameter '$key' must be a string, not null",
+          ),
+        );
+      }
       return (value: null, error: null);
     }
     final raw = params[key];
@@ -243,9 +342,23 @@ abstract class MockLyraStateBase {
 
   ({int? value, Map<String, dynamic>? error}) optInt(
     Map<String, dynamic> params,
-    String key,
-  ) {
-    if (!params.containsKey(key) || params[key] == null) {
+    String key, {
+    bool rejectNull = false,
+  }) {
+    if (!params.containsKey(key)) {
+      return (value: null, error: null);
+    }
+    if (params[key] == null) {
+      if (rejectNull) {
+        return (
+          value: null,
+          error: err(
+            400,
+            'InvalidValue',
+            "Parameter '$key' must be an integer, not null",
+          ),
+        );
+      }
       return (value: null, error: null);
     }
     final raw = params[key];
@@ -281,9 +394,23 @@ abstract class MockLyraStateBase {
 
   ({bool? value, Map<String, dynamic>? error}) optBool(
     Map<String, dynamic> params,
-    String key,
-  ) {
-    if (!params.containsKey(key) || params[key] == null) {
+    String key, {
+    bool rejectNull = false,
+  }) {
+    if (!params.containsKey(key)) {
+      return (value: null, error: null);
+    }
+    if (params[key] == null) {
+      if (rejectNull) {
+        return (
+          value: null,
+          error: err(
+            400,
+            'InvalidValue',
+            "Parameter '$key' must be a boolean, not null",
+          ),
+        );
+      }
       return (value: null, error: null);
     }
     final raw = params[key];
@@ -298,8 +425,9 @@ abstract class MockLyraStateBase {
 
   ({String? value, Map<String, dynamic>? error}) reqString(
     Map<String, dynamic> params,
-    String key,
-  ) {
+    String key, {
+    bool trim = false,
+  }) {
     if (!params.containsKey(key) || params[key] == null) {
       return (
         value: null,
@@ -317,17 +445,27 @@ abstract class MockLyraStateBase {
         error: err(400, 'InvalidValue', "Parameter '$key' must be a string"),
       );
     }
+    if (raw.isEmpty) {
+      return (
+        value: null,
+        error: err(
+          400,
+          'InvalidValue',
+          "Value of key '$key' should not be empty.",
+        ),
+      );
+    }
     if (raw.trim().isEmpty) {
       return (
         value: null,
         error: err(
           400,
-          'MissingParameter',
-          "Missing required parameter '$key'",
+          'InvalidValue',
+          "Value of key '$key' must not be whitespace-only.",
         ),
       );
     }
-    return (value: raw.trim(), error: null);
+    return (value: trim ? raw.trim() : raw, error: null);
   }
 
   Map<String, dynamic>? validatePagination(
@@ -344,8 +482,12 @@ abstract class MockLyraStateBase {
           "Parameter 'offset' must be an integer",
         );
       }
-      if (raw < 0) {
-        return err(400, 'OutOfRange', "Parameter 'offset' must be >= 0");
+      if (raw < 0 || raw > maxInt32) {
+        return err(
+          400,
+          'OutOfRange',
+          "Parameter 'offset' must be between 0 and $maxInt32",
+        );
       }
     }
     if (params.containsKey('limit')) {
@@ -361,15 +503,24 @@ abstract class MockLyraStateBase {
         );
       }
     }
-    if (params.containsKey('search') && params['search'] != null) {
+    if (params.containsKey('search')) {
       final raw = params['search'];
-      if (raw is! String || hasControlChars(raw)) {
+      if (raw == null || raw is! String) {
         return err(
           400,
           'InvalidValue',
           "Parameter 'search' must be a single-line string",
         );
       }
+      if (raw.isEmpty) {
+        return err(
+          400,
+          'InvalidValue',
+          "Value of key 'search' should not be empty.",
+        );
+      }
+      final searchErr = validateSingleLineString(raw, 'search');
+      if (searchErr != null) return searchErr;
     }
     return null;
   }
@@ -448,23 +599,15 @@ abstract class MockLyraStateBase {
     String? artistName = track['artist_name'] as String?;
     final artistOverridden = track['_artist_overridden'] == true;
     if (!artistOverridden) {
-      final artistLinks =
-          trackArtists.where((l) => l['track_id'] == trackId).toList()..sort(
-            (a, b) => ((a['position'] as int?) ?? 0).compareTo(
-              (b['position'] as int?) ?? 0,
-            ),
-          );
-      if (artistLinks.isNotEmpty) {
-        final primaryArtist = findById(
-          artists,
-          artistLinks.first['artist_id'] as String,
-        );
-        if (primaryArtist != null) {
-          if (artistName == null ||
-              artistName.isEmpty ||
-              !artistName.contains('&')) {
-            artistName = primaryArtist['name'] as String?;
-          }
+      final ordered = orderedTrackArtistEntries(trackId);
+      if (ordered.isNotEmpty) {
+        final primaryName = ((ordered.first['name'] as String?) ?? '').trim();
+        if (primaryName.isNotEmpty &&
+            (ordered.length > 1 ||
+                artistName == null ||
+                artistName.isEmpty ||
+                !artistName.contains('&'))) {
+          artistName = primaryName;
         }
       }
     }
@@ -597,6 +740,192 @@ abstract class MockLyraStateBase {
     return null;
   }
 
+  /// Normalizes an artist name or alias for Unicode NFC, whitespace, and case-
+  /// insensitive matching via the shared cross-language normalizer.
+  String normalizeArtistName(String raw) =>
+      unicode_norm.normalizeArtistName(raw);
+
+  /// Finds a unique existing Artist by exact `Artist.name` or normalized
+  /// (Unicode NFC + case-insensitive + collapsed whitespace) `Artist.name` match.
+  /// Reports `isAmbiguous: true` when 2+ canonical artists match (matching Core's
+  /// `ArtistGovernanceService::find_unique_artist_id_by_name`).
+  ({Map<String, dynamic>? artist, bool isAmbiguous}) findUniqueArtistByName(
+    String name,
+  ) {
+    final normalized = normalizeArtistName(name);
+    if (normalized.isEmpty) {
+      return (artist: null, isAmbiguous: false);
+    }
+    final trimmed = unicode_norm.trimUnicodeWhitespace(name);
+    Map<String, dynamic>? exactMatch;
+    final exactMatches = <Map<String, dynamic>>[];
+    for (final artist in artists) {
+      if ((artist['name'] as String?) == trimmed) {
+        exactMatches.add(artist);
+        if (exactMatches.length >= 2) {
+          return (artist: null, isAmbiguous: true);
+        }
+      }
+    }
+    if (exactMatches.length == 1) {
+      exactMatch = exactMatches.first;
+    }
+
+    final normMatches = <Map<String, dynamic>>[];
+    for (final artist in artists) {
+      final candidate = (artist['name'] as String?) ?? '';
+      if (normalizeArtistName(candidate) == normalized) {
+        normMatches.add(artist);
+        if (normMatches.length >= 2) {
+          return (artist: null, isAmbiguous: true);
+        }
+      }
+    }
+    if (normMatches.length == 1) {
+      return (artist: normMatches.first, isAmbiguous: false);
+    }
+    if (exactMatch != null) {
+      return (artist: exactMatch, isAmbiguous: false);
+    }
+    return (artist: null, isAmbiguous: false);
+  }
+
+  /// Finds a unique existing Artist by exact or normalized `Artist.name` match.
+  /// Returns `null` when not found or ambiguous across multiple canonical artists.
+  Map<String, dynamic>? findArtistByName(String name) {
+    return findUniqueArtistByName(name).artist;
+  }
+
+  /// Non-mutating lookup resolving [name] via unique exact/normalized `Artist.name`
+  /// or unique `Artist_Alias.alias_normalized` (matching Core's resolve_existing_artist_id).
+  /// Ambiguous canonical names or aliases shared across multiple artists return
+  /// `409 Conflict` instead of falling through or creating duplicates.
+  ({Map<String, dynamic>? artist, Map<String, dynamic>? error})
+  resolveExistingArtistByName(String name) {
+    final normalized = normalizeArtistName(name);
+    if (normalized.isEmpty) return (artist: null, error: null);
+    final unique = findUniqueArtistByName(name);
+    if (unique.isAmbiguous) {
+      return (
+        artist: null,
+        error: MockLyraStateBase.err(
+          409,
+          'Conflict',
+          'Ambiguous artist name (multiple canonical artists match): ${name.trim()}',
+        ),
+      );
+    }
+    if (unique.artist != null) return (artist: unique.artist, error: null);
+
+    final aliasArtistIds = artistAliases
+        .where((a) => (a['alias_normalized'] as String?) == normalized)
+        .map((a) => a['artist_id'] as String)
+        .toSet();
+    if (aliasArtistIds.length > 1) {
+      return (
+        artist: null,
+        error: MockLyraStateBase.err(
+          409,
+          'Conflict',
+          'Ambiguous artist alias (multiple artists share alias): ${name.trim()}',
+        ),
+      );
+    }
+    if (aliasArtistIds.length == 1) {
+      return (artist: findById(artists, aliasArtistIds.first), error: null);
+    }
+    return (artist: null, error: null);
+  }
+
+  /// Resolves [name] to an existing Artist via exact/normalized `Artist.name` or unique
+  /// `Artist_Alias.alias_normalized`, creating a new Artist if no match exists, or
+  /// returning `409 Conflict` if [name] is ambiguous across multiple artists.
+  ({Map<String, dynamic>? artist, Map<String, dynamic>? error})
+  resolveOrCreateArtistByName(String name) {
+    final trimmed = unicode_norm.trimUnicodeWhitespace(name);
+    final existing = resolveExistingArtistByName(trimmed);
+    if (existing.error != null) return existing;
+    if (existing.artist != null) return existing;
+
+    final created = <String, dynamic>{
+      'id': nextId('art'),
+      'name': trimmed,
+      'role': 'main',
+      'musicbrainz_id': null,
+      'spotify_id': null,
+      'ytm_id': null,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    artists.add(created);
+    return (artist: created, error: null);
+  }
+
+  /// Returns ordered `Track_Artist` entries for [trackId] sorted by:
+  /// role weight ASC, position ASC (nulls last), artist name ASC.
+  List<Map<String, dynamic>> orderedTrackArtistEntries(String trackId) {
+    final entries = <Map<String, dynamic>>[];
+    for (final link in trackArtists) {
+      if (link['track_id'] != trackId) continue;
+      final artistId = link['artist_id'] as String;
+      final artist = findById(artists, artistId);
+      if (artist == null) continue;
+      entries.add({
+        'artist_id': artistId,
+        'name': (artist['name'] as String?) ?? '',
+        'role': (link['role'] as String?) ?? 'main',
+        'position': link['position'],
+      });
+    }
+    entries.sort((a, b) {
+      final wa = MockLyraSeed.artistRoleWeight(
+        (a['role'] as String?) ?? 'main',
+      );
+      final wb = MockLyraSeed.artistRoleWeight(
+        (b['role'] as String?) ?? 'main',
+      );
+      if (wa != wb) return wa.compareTo(wb);
+      final pa = a['position'] as int?;
+      final pb = b['position'] as int?;
+      if (pa != null && pb != null && pa != pb) return pa.compareTo(pb);
+      if (pa != null && pb == null) return -1;
+      if (pa == null && pb != null) return 1;
+      final na = (a['name'] as String?) ?? '';
+      final nb = (b['name'] as String?) ?? '';
+      final nameCmp = na.compareTo(nb);
+      if (nameCmp != 0) return nameCmp;
+      final ida = (a['artist_id'] as String?) ?? '';
+      final idb = (b['artist_id'] as String?) ?? '';
+      return ida.compareTo(idb);
+    });
+    return entries;
+  }
+
+  /// Updates `updated_at` on a Track/Artist entity record to current UTC ISO-8601.
+  void touchEntityUpdatedAt(
+    List<Map<String, dynamic>> table,
+    String id, [
+    String? nowIso,
+  ]) {
+    final entity = findById(table, id);
+    if (entity != null) {
+      entity['updated_at'] = nowIso ?? DateTime.now().toUtc().toIso8601String();
+    }
+  }
+
+  /// Synchronizes the cached `artist_name` summary on the Track map from `trackArtists`.
+  void syncTrackArtistSummary(String trackId) {
+    final track = findById(tracks, trackId);
+    if (track == null) return;
+    final ordered = orderedTrackArtistEntries(trackId);
+    track['_artist_overridden'] = false;
+    if (ordered.isEmpty) {
+      track['artist_name'] = null;
+    } else {
+      final primaryName = ((ordered.first['name'] as String?) ?? '').trim();
+      track['artist_name'] = primaryName.isEmpty ? null : primaryName;
+    }
+  }
+
   String mimeForExtension(String ext) {
     switch (ext) {
       case 'wav':
@@ -617,7 +946,24 @@ abstract class MockLyraStateBase {
     Map<String, dynamic> params, {
     required String aliasKey,
     required String entityLabel,
+    bool validateUuid = false,
   }) {
+    if (params.containsKey('id') && params['id'] == null) {
+      return (
+        id: null,
+        error: err(400, 'InvalidValue', "Value of key 'id' must not be null."),
+      );
+    }
+    if (params.containsKey(aliasKey) && params[aliasKey] == null) {
+      return (
+        id: null,
+        error: err(
+          400,
+          'InvalidValue',
+          "Value of key '$aliasKey' must not be null.",
+        ),
+      );
+    }
     final hasId = params.containsKey('id') && params['id'] != null;
     final hasAlias = params.containsKey(aliasKey) && params[aliasKey] != null;
     if (!hasId && !hasAlias) {
@@ -638,6 +984,16 @@ abstract class MockLyraStateBase {
         id: null,
         error: err(400, 'InvalidValue', 'Invalid $entityLabel identifier'),
       );
+    }
+    if (validateUuid) {
+      if (hasId) {
+        final idUuidErr = validateStrictUuid(idVal as String, 'id');
+        if (idUuidErr != null) return (id: null, error: idUuidErr);
+      }
+      if (hasAlias) {
+        final aliasUuidErr = validateStrictUuid(aliasVal as String, aliasKey);
+        if (aliasUuidErr != null) return (id: null, error: aliasUuidErr);
+      }
     }
     if (hasId &&
         hasAlias &&

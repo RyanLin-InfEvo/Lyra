@@ -886,14 +886,6 @@ class CoreMusicService implements MusicService {
     int? previousTrackNumber,
     int? previousDiscNumber,
   }) async {
-    if (_bridge.isMockMode) {
-      return trackRepository.updateTrack(
-        track,
-        includeExplicitNulls: true,
-        clearWork: clearWork,
-      );
-    }
-
     final saved = await trackRepository.updateTrack(
       track,
       includeExplicitNulls: false,

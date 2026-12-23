@@ -25,7 +25,7 @@ class DatabaseExplorerTab extends StatefulWidget {
   /// Returns the semantic icon for a SQLite table in the Data Browser selector.
   ///
   /// Junction tables (`isJunction == true`) use [LucideIcons.link2]; each of
-  /// the 13 primary domain tables receives a distinct semantic icon.
+  /// the 14 primary domain tables receives a distinct semantic icon.
   static IconData iconForTable(String table, {required bool isJunction}) {
     if (isJunction) {
       return LucideIcons.link2;
@@ -34,6 +34,7 @@ class DatabaseExplorerTab extends StatefulWidget {
       'Entity' => LucideIcons.boxes,
       'Track' => LucideIcons.music,
       'Artist' => LucideIcons.user,
+      'Artist_Alias' => LucideIcons.users,
       'Album' => LucideIcons.disc3,
       'Work' => LucideIcons.bookOpen,
       'Playlist' => LucideIcons.listMusic,

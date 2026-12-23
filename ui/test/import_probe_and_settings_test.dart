@@ -186,9 +186,14 @@ void main() {
         });
         expect(importedWithDate['code'], 200);
         final withDateData = importedWithDate['data'] as Map<String, dynamic>;
-        expect(withDateData['recording_year'], probe1.recordingYear);
-        expect(withDateData['recording_month'], probe1.recordingMonth);
-        expect(withDateData['recording_day'], probe1.recordingDay);
+        final hydratedRes = await bridge.executeCommand('GetTrack', {
+          'id': withDateData['track_id'],
+        });
+        expect(hydratedRes['code'], 200);
+        final hydratedTrack = hydratedRes['data'] as Map<String, dynamic>;
+        expect(hydratedTrack['recording_year'], probe1.recordingYear);
+        expect(hydratedTrack['recording_month'], probe1.recordingMonth);
+        expect(hydratedTrack['recording_day'], probe1.recordingDay);
 
         // 5. Import with album=false, artist=false, date=false, lyrics=false
         final imported = await service.importTrack(

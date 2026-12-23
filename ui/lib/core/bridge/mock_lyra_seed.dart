@@ -13,7 +13,7 @@ class MockLyraSeed {
   static const String mockDatabasePath = '/mock/lyra/lyra.db';
   static const String mockCasObjectsDir = '/mock/lyra/objects';
 
-  /// Exact 20-table Core SQLite schema whitelist matching
+  /// Exact 21-table Core SQLite schema whitelist matching
   /// `core/src/services/database_maintenance_service.h` (`kAllowedTables`).
   static const List<Map<String, dynamic>> allowedTables = [
     {
@@ -29,6 +29,11 @@ class MockLyraSeed {
     {
       'table_name': 'Artist',
       'role': 'Creator & Performer Entities',
+      'is_junction': false,
+    },
+    {
+      'table_name': 'Artist_Alias',
+      'role': 'Artist Name Aliases & Legal Names',
       'is_junction': false,
     },
     {
@@ -132,6 +137,47 @@ class MockLyraSeed {
     'work',
     'playlist',
   };
+
+  static const Set<String> allowedAliasSources = {
+    'manual',
+    'merge',
+    'llm_confirmed',
+    'import',
+  };
+
+  static const List<String> artistRolePriority = [
+    'main',
+    'featured',
+    'remixer',
+    'producer',
+    'conductor',
+    'performer',
+    'engineer',
+  ];
+
+  static int artistRoleWeight(String role) {
+    final idx = artistRolePriority.indexOf(role);
+    return idx >= 0 ? idx : artistRolePriority.length;
+  }
+
+  static List<Map<String, dynamic>> createInitialArtistAliases() => [
+    {
+      'id': 'alias-001',
+      'artist_id': 'art-001',
+      'alias_name': 'Miles Dewey Davis III',
+      'alias_normalized': 'miles dewey davis iii',
+      'source': 'manual',
+      'created_at': '2026-01-05T00:10:00.000Z',
+    },
+    {
+      'id': 'alias-002',
+      'artist_id': 'art-002',
+      'alias_name': 'The Eagles',
+      'alias_normalized': 'the eagles',
+      'source': 'import',
+      'created_at': '2026-01-08T00:10:00.000Z',
+    },
+  ];
 
   static const Set<String> allowedArtistRoles = {
     'main',
@@ -683,13 +729,13 @@ class MockLyraSeed {
   ];
 
   static List<Map<String, dynamic>> createInitialTrackAlbums() => [
-    {'track_id': 'trk-002', 'album_id': 'alb-001', 'position': 1},
-    {'track_id': 'trk-008', 'album_id': 'alb-001', 'position': 3},
-    {'track_id': 'trk-001', 'album_id': 'alb-002', 'position': 6},
-    {'track_id': 'trk-004', 'album_id': 'alb-003', 'position': 4},
-    {'track_id': 'trk-003', 'album_id': 'alb-004', 'position': 3},
-    {'track_id': 'trk-006', 'album_id': 'alb-005', 'position': 2},
-    {'track_id': 'trk-005', 'album_id': 'alb-006', 'position': 4},
+    {'track_id': 'trk-002', 'album_id': 'alb-001', 'position': 1, 'disc_number': 1},
+    {'track_id': 'trk-008', 'album_id': 'alb-001', 'position': 3, 'disc_number': 1},
+    {'track_id': 'trk-001', 'album_id': 'alb-002', 'position': 6, 'disc_number': 1},
+    {'track_id': 'trk-004', 'album_id': 'alb-003', 'position': 4, 'disc_number': 1},
+    {'track_id': 'trk-003', 'album_id': 'alb-004', 'position': 3, 'disc_number': 1},
+    {'track_id': 'trk-006', 'album_id': 'alb-005', 'position': 2, 'disc_number': 1},
+    {'track_id': 'trk-005', 'album_id': 'alb-006', 'position': 4, 'disc_number': 1},
   ];
 
   static List<Map<String, dynamic>> createInitialPlaylists() => [

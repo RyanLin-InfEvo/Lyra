@@ -10,7 +10,7 @@ import 'mock_domains/mock_works_and_tracks_mixin.dart';
 
 /// Stateful in-memory database and domain engine backing [MockLyraBridge].
 ///
-/// Mirrors the Core C++ SQLite schema (all 20 tables), hydration joins,
+/// Mirrors the Core C++ SQLite schema (all 21 tables), hydration joins,
 /// Single-Level Star Topology audio versioning, CAS maintenance, and
 /// Database Explorer contracts in pure Dart.
 class MockLyraState extends MockLyraStateBase

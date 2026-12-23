@@ -83,15 +83,15 @@ void main() {
     });
 
     test(
-      'loadStats populates all 20 tables dynamically from db.stats',
+      'loadStats populates all 21 tables dynamically from db.stats',
       () async {
         final controller = DatabaseExplorerController(bridge: bridge);
         addTearDown(controller.dispose);
 
         await controller.loadStats();
 
-        expect(controller.availableTables.length, equals(20));
-        expect(controller.tableStats.length, equals(20));
+        expect(controller.availableTables.length, equals(21));
+        expect(controller.tableStats.length, equals(21));
 
         final junctionTables = controller.tableStats
             .where((t) => t.isJunction)
@@ -102,7 +102,7 @@ void main() {
             .map((t) => t.tableName)
             .toList();
 
-        expect(primaryTables.length, equals(13));
+        expect(primaryTables.length, equals(14));
         expect(junctionTables.length, equals(7));
         expect(
           junctionTables,
@@ -231,7 +231,7 @@ void main() {
     );
 
     testWidgets(
-      'DatabaseExplorerTab renders all 20 tables from db.stats in LyraSelect',
+      'DatabaseExplorerTab renders all 21 tables from db.stats in LyraSelect',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -270,11 +270,11 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Verify LyraSelect receives all 20 tables with link2 on all 7 junction tables
+        // Verify LyraSelect receives all 21 tables with link2 on all 7 junction tables
         final dropdown = tester.widget<LyraSelect<String>>(
           find.byKey(const Key('table_selector_dropdown')),
         );
-        expect(dropdown.items.length, equals(20));
+        expect(dropdown.items.length, equals(21));
         expect(
           dropdown.items.map((i) => i.value),
           containsAll([

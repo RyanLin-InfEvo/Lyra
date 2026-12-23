@@ -232,13 +232,13 @@ void main() {
 
     test('createArtist creates new artist record', () async {
       const newArtist = Artist(
-        id: 'art-new-001',
+        id: '',
         name: 'Bill Evans',
-        role: 'pianist',
       );
       final created = await repo.createArtist(newArtist);
-      expect(created.id, equals('art-new-001'));
+      expect(created.id, isNotEmpty);
       expect(created.name, equals('Bill Evans'));
+      expect(created.role, isNull);
     });
 
     test('updateArtist updates existing artist', () async {

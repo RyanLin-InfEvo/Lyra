@@ -48,7 +48,7 @@ class DatabaseStats {
     this.integrityStatus = 'OK',
     this.pageSizeBytes = 4096,
     this.pageCount = 9830,
-    this.schemaVersion = 12,
+    this.schemaVersion = 3,
     this.sqliteVersion = '3.45.1',
     this.journalMode = 'WAL',
   });
@@ -64,7 +64,7 @@ class DatabaseStats {
       integrityStatus: 'OK',
       pageSizeBytes: 4096,
       pageCount: 9830,
-      schemaVersion: 12,
+      schemaVersion: 3,
       sqliteVersion: '3.45.1',
       journalMode: 'WAL',
     );

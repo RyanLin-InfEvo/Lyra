@@ -520,7 +520,9 @@ void main() {
       'id': 'trk-001',
       'pcm_hash': derivedHiRes,
     });
-    expect((updated['data'] as Map)['duration'], 432100);
+    expect(updated['data'], {'id': 'trk-001'});
+    final refetched = await bridge.executeCommand('GetTrack', {'id': 'trk-001'});
+    expect((refetched['data'] as Map)['duration'], 432100);
   });
 
   test('AssetRepository.getResourcePath passes pin_version true for track targets', () async {

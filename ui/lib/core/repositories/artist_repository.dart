@@ -3,6 +3,7 @@
 
 import '../../features/models/album.dart';
 import '../../features/models/artist.dart';
+import '../../features/models/artist_governance.dart';
 import '../../features/models/image_asset.dart';
 import '../../features/models/track.dart';
 import '../bridge/lyra_bridge.dart';
@@ -56,7 +57,24 @@ class ArtistRepository extends BaseRepository {
       artist.toJson(),
     );
     final data = unpackMap(response);
-    return Artist.fromJson(data);
+    final hasHydratedFields =
+        data.containsKey('musicbrainz_id') ||
+        data.containsKey('spotify_id') ||
+        data.containsKey('ytm_id') ||
+        data.containsKey('created_at');
+    if (hasHydratedFields) {
+      return Artist.fromJson(data);
+    }
+    final targetId = data['id']?.toString() ?? artist.id;
+    final resolvedName = data['name']?.toString() ?? artist.name;
+    if (targetId.isNotEmpty) {
+      try {
+        return await getArtist(targetId);
+      } catch (_) {
+        return artist.copyWith(id: targetId, name: resolvedName);
+      }
+    }
+    return artist.copyWith(name: resolvedName);
   }
 
   /// Updates an existing artist entity.
@@ -126,5 +144,114 @@ class ArtistRepository extends BaseRepository {
       if (e.code == 404) return null;
       rethrow;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Artist Governance & Aliases (Phase 2)
+  // ---------------------------------------------------------------------------
+
+  /// Lists persisted artist aliases, optionally filtered to [artistId].
+  Future<List<ArtistAlias>> listAliases({String? artistId}) async {
+    final response = await bridge.executeCommand('artist.list_aliases', {
+      'artist_id': ?artistId,
+    });
+    final data = unpackMap(response);
+    final raw = data['aliases'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((item) => ArtistAlias.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
+  /// Adds a new alias for [artistId] via `artist.add_alias`.
+  Future<ArtistAlias> addAlias({
+    required String artistId,
+    required String aliasName,
+    String source = 'manual',
+  }) async {
+    final response = await bridge.executeCommand('artist.add_alias', {
+      'artist_id': artistId,
+      'alias_name': aliasName,
+      'source': source,
+    });
+    final data = unpackMap(response);
+    return ArtistAlias.fromJson(data);
+  }
+
+  /// Removes an alias entry by its [aliasId] via `artist.remove_alias`.
+  Future<void> removeAlias(String aliasId) async {
+    final response = await bridge.executeCommand('artist.remove_alias', {
+      'alias_id': aliasId,
+    });
+    checkResponse(response);
+  }
+
+  /// Resolves [name] across canonical `Artist.name` and `Artist_Alias` entries.
+  Future<ArtistNameResolution> resolveName(String name) async {
+    final response = await bridge.executeCommand('artist.resolve_name', {
+      'name': name,
+    });
+    final data = unpackMap(response);
+    return ArtistNameResolution.fromJson(data);
+  }
+
+  /// Computes a read-only preview of merging [sourceArtistIds] into [targetArtistId].
+  Future<MergeArtistPreview> getMergeArtistPreview({
+    required String targetArtistId,
+    required List<String> sourceArtistIds,
+    bool recordSourceNamesAsAliases = true,
+    bool preferTargetRoleOnConflict = true,
+  }) async {
+    final response = await bridge.executeCommand('artist.preview_merge', {
+      'target_artist_id': targetArtistId,
+      'source_artist_ids': sourceArtistIds,
+      'record_source_names_as_aliases': recordSourceNamesAsAliases,
+      'prefer_target_role_on_conflict': preferTargetRoleOnConflict,
+    });
+    final data = unpackMap(response);
+    return MergeArtistPreview.fromJson(data);
+  }
+
+  /// Atomically merges [sourceArtistIds] into [targetArtistId].
+  Future<MergeArtistResult> mergeArtist({
+    required String targetArtistId,
+    required List<String> sourceArtistIds,
+    bool recordSourceNamesAsAliases = true,
+    bool preferTargetRoleOnConflict = true,
+  }) async {
+    final response = await bridge.executeCommand('artist.merge', {
+      'target_artist_id': targetArtistId,
+      'source_artist_ids': sourceArtistIds,
+      'record_source_names_as_aliases': recordSourceNamesAsAliases,
+      'prefer_target_role_on_conflict': preferTargetRoleOnConflict,
+    });
+    final data = unpackMap(response);
+    return MergeArtistResult.fromJson(data);
+  }
+
+  /// Atomically splits [sourceArtistId] into one or more [targets].
+  ///
+  /// When [trackIds] is `null`, all tracks associated with [sourceArtistId]
+  /// are targeted. Passing an explicit empty list (`trackIds: const []`) is
+  /// intentionally rejected by Core with `400 InvalidValue` as a fail-safe so
+  /// an empty selection cannot silently split every track.
+  Future<SplitArtistResult> splitArtist({
+    required String sourceArtistId,
+    required List<TrackArtistInput> targets,
+    List<AliasRecordInput>? aliasesToRecord,
+    bool deleteSourceIfEmpty = true,
+    List<String>? trackIds,
+  }) async {
+    final response = await bridge.executeCommand('artist.split', {
+      'source_artist_id': sourceArtistId,
+      'targets': targets.map((t) => t.toJson()).toList(),
+      if (aliasesToRecord != null && aliasesToRecord.isNotEmpty)
+        'aliases_to_record': aliasesToRecord.map((a) => a.toJson()).toList(),
+      'delete_source_if_empty': deleteSourceIfEmpty,
+      'track_ids': ?trackIds,
+    });
+    final data = unpackMap(response);
+    return SplitArtistResult.fromJson(data);
   }
 }

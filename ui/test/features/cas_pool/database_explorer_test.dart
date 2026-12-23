@@ -351,7 +351,7 @@ void main() {
         expect(stats.integrityStatus, equals('OK'));
         expect(stats.pageSizeBytes, equals(4096));
         expect(stats.pageCount, equals(9830));
-        expect(stats.schemaVersion, equals(12));
+        expect(stats.schemaVersion, equals(3));
         expect(stats.sqliteVersion, equals('3.45.1'));
         expect(stats.journalMode, equals('WAL'));
 
@@ -471,7 +471,7 @@ void main() {
       expect(controller.currentPage, equals(1));
       expect(controller.pageSize, equals(50));
       expect(controller.searchQuery, isEmpty);
-      expect(controller.availableTables.length, equals(20));
+      expect(controller.availableTables.length, equals(21));
       expect(controller.availableTables, contains('Image'));
       expect(
         controller.currentColumns,

@@ -40,11 +40,12 @@ class DatabaseExplorerController extends ChangeNotifier {
   bool _isLoadingTableData = false;
   List<Map<String, dynamic>>? _cachedFilteredRows;
 
-  /// Canonical 20-table list in lyra.db matching Core's `DatabaseMaintenanceService::kAllowedTables`.
+  /// Canonical 21-table list in lyra.db matching Core's `DatabaseMaintenanceService::kAllowedTables`.
   static const List<String> defaultTables = [
     'Entity',
     'Track',
     'Artist',
+    'Artist_Alias',
     'Album',
     'Work',
     'Playlist',

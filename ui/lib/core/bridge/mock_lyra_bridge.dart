@@ -27,7 +27,9 @@ class MockLyraBridge implements LyraBridge {
   MockLyraBridge({
     Duration playbackTickInterval = const Duration(milliseconds: 250),
     Duration commandDelay = Duration.zero,
+    bool strictUuidValidation = false,
   }) : _commandDelay = commandDelay {
+    _state.strictUuidValidation = strictUuidValidation;
     _audioPlayer = MockAudioPlayer(
       emitEvent: emitMockEvent,
       getConfig: () => _state.engineConfig,
@@ -151,6 +153,14 @@ class MockLyraBridge implements LyraBridge {
     registerDefaultMockHandlers();
   }
 
+  /// Test helper that configures simulated multi-value `raw_artists` returned
+  /// by `ProbeTrackMetadata` and used by default `ImportTrack` for [sourcePath].
+  void setMockProbedRawArtists(String sourcePath, List<String> rawArtists) {
+    _state.mockedProbedRawArtists[sourcePath.trim()] = List<String>.from(
+      rawArtists,
+    );
+  }
+
   /// Test helper that configures a simulated per-file failure returned in
   /// `cas.prune_orphans` `failed_files` when `dry_run` is false.
   void setOrphanPruneFailure(
@@ -195,7 +205,7 @@ class MockLyraBridge implements LyraBridge {
     return MockLyraState.err(404, 'UnknownCommand', 'Unknown command: $action');
   }
 
-  /// Registers stateful mock handlers for all 106 Core RPC commands (plus legacy aliases).
+  /// Registers stateful mock handlers for all 120 Core RPC commands.
   void registerDefaultMockHandlers() {
     _state.reset();
     _audioPlayer.reset();
@@ -216,7 +226,8 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['ListTracks'] = (p) => _state.listTracks(p);
     _mockHandlers['GetTrack'] = (p) => _state.getTrack(p);
     _mockHandlers['GetTracksByTitle'] = (p) => _state.getTracksByTitle(p);
-    _mockHandlers['track.get_by_pcm_hash'] = (p) => _state.getTracksByPcmHash(p);
+    _mockHandlers['track.get_by_pcm_hash'] = (p) =>
+        _state.getTracksByPcmHash(p);
     _mockHandlers['CreateTrack'] = (p) => _state.createTrack(p);
     _mockHandlers['UpdateTrack'] = (p) => _state.updateTrack(p);
     _mockHandlers['ProbeTrackMetadata'] = (p) => _state.probeTrackMetadata(p);
@@ -247,9 +258,21 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['GetAlbumTracks'] = (p) => _state.getAlbumTracks(p);
 
     // --- Track-Artist ---
+    _mockHandlers['track.get_artists'] = (p) => _state.getTrackArtists(p);
+    _mockHandlers['track.set_artists'] = (p) => _state.setTrackArtists(p);
     _mockHandlers['AddTrackArtist'] = (p) => _state.addTrackArtist(p);
     _mockHandlers['UpdateTrackArtist'] = (p) => _state.updateTrackArtist(p);
     _mockHandlers['RemoveTrackArtist'] = (p) => _state.removeTrackArtist(p);
+
+    // --- Artist Governance & Aliases (Phase 2) ---
+    _mockHandlers['artist.list_aliases'] = (p) => _state.listArtistAliases(p);
+    _mockHandlers['artist.add_alias'] = (p) => _state.addArtistAlias(p);
+    _mockHandlers['artist.remove_alias'] = (p) => _state.removeArtistAlias(p);
+    _mockHandlers['artist.resolve_name'] = (p) => _state.resolveArtistName(p);
+    _mockHandlers['artist.preview_merge'] = (p) =>
+        _state.getMergeArtistPreview(p);
+    _mockHandlers['artist.merge'] = (p) => _state.mergeArtist(p);
+    _mockHandlers['artist.split'] = (p) => _state.splitArtist(p);
 
     // --- Playlists & Playlist-Track ---
     _mockHandlers['ListPlaylists'] = (p) => _state.listPlaylists(p);
@@ -295,33 +318,20 @@ class MockLyraBridge implements LyraBridge {
         _state.getCollectionCoverTiles(p);
     _mockHandlers['GetEntityImages'] = (p) => _state.getEntityImages(p);
 
-    // --- Tags (Core dot-names + legacy aliases) ---
+    // --- Tags (Core dot-names) ---
     _mockHandlers['tag.list'] = (p) => _state.listTags(p);
-    _mockHandlers['ListTags'] = (p) => _state.listTags(p);
     _mockHandlers['tag.create'] = (p) => _state.createTag(p);
-    _mockHandlers['CreateTag'] = (p) => _state.createTag(p);
     _mockHandlers['tag.update'] = (p) => _state.updateTag(p);
-    _mockHandlers['UpdateTag'] = (p) => _state.updateTag(p);
     _mockHandlers['tag.delete'] = (p) => _state.deleteTag(p);
-    _mockHandlers['DeleteTag'] = (p) => _state.deleteTag(p);
     _mockHandlers['tag.assign'] = (p) => _state.assignTag(p);
-    _mockHandlers['AssignTag'] = (p) => _state.assignTag(p);
     _mockHandlers['tag.remove'] = (p) => _state.removeTag(p);
-    _mockHandlers['RemoveTag'] = (p) => _state.removeTag(p);
     _mockHandlers['tag.get_entity_tags'] = (p) => _state.getEntityTags(p);
-    _mockHandlers['GetEntityTags'] = (p) => _state.getEntityTags(p);
     _mockHandlers['tag.get_entities'] = (p) => _state.getTagEntities(p);
-    _mockHandlers['GetTagEntities'] = (p) => _state.getTagEntities(p);
 
-    // --- Source Data (Core dot-names + legacy aliases) ---
+    // --- Source Data (Core dot-names) ---
     _mockHandlers['source_data.get_by_asset'] = (p) =>
         _state.getSourceDataByAsset(p);
-    _mockHandlers['GetSourceDataByAssetHash'] = (p) =>
-        _state.getSourceDataByAsset(p);
-    _mockHandlers['GetSourceDataByAsset'] = (p) =>
-        _state.getSourceDataByAsset(p);
     _mockHandlers['source_data.create'] = (p) => _state.createSourceData(p);
-    _mockHandlers['CreateSourceData'] = (p) => _state.createSourceData(p);
 
     // --- Text & Lyrics (`text.*`) ---
     _mockHandlers['text.save'] = (p) => _state.saveText(p);
@@ -335,7 +345,7 @@ class MockLyraBridge implements LyraBridge {
     _mockHandlers['cas.prune_orphans'] = (p) => _state.pruneCasOrphans(p);
     _mockHandlers['cas.clear_waveforms'] = (_) => _state.clearCasWaveforms();
 
-    // --- Database Maintenance & 20-Table Explorer (`db.*`) ---
+    // --- Database Maintenance & 21-Table Explorer (`db.*`) ---
     _mockHandlers['db.stats'] = (_) => _state.getDbStats();
     _mockHandlers['db.browse_table'] = (p) => _state.browseDbTable(p);
     _mockHandlers['db.checkpoint'] = (_) => _state.checkpointDb();

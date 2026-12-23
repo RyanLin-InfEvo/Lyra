@@ -570,7 +570,7 @@ mixin MockMaintenanceAndSystemMixin on MockLyraStateBase {
   }
 
   // ---------------------------------------------------------------------------
-  // Domain: Database Maintenance & 20-Table Explorer (`db.*`)
+  // Domain: Database Maintenance & 21-Table Explorer (`db.*`)
   // Exact 1:1 column alignment with `core/src/services/database_context.cpp`
   // ---------------------------------------------------------------------------
 
@@ -593,7 +593,7 @@ mixin MockMaintenanceAndSystemMixin on MockLyraStateBase {
               'id': a['id'],
               'entity_type': 'artist',
               'created_at': a['created_at'],
-              'updated_at': a['created_at'],
+              'updated_at': a['updated_at'] ?? a['created_at'],
             },
           ),
           ...albums.map(
@@ -681,6 +681,29 @@ mixin MockMaintenanceAndSystemMixin on MockLyraStateBase {
                   'musicbrainz_id': a['musicbrainz_id'],
                   'spotify_id': a['spotify_id'],
                   'ytm_id': a['ytm_id'],
+                },
+              )
+              .toList(),
+        );
+      case 'Artist_Alias':
+        return (
+          columns: [
+            'id',
+            'artist_id',
+            'alias_name',
+            'alias_normalized',
+            'source',
+            'created_at',
+          ],
+          rows: artistAliases
+              .map(
+                (a) => {
+                  'id': a['id'],
+                  'artist_id': a['artist_id'],
+                  'alias_name': a['alias_name'],
+                  'alias_normalized': a['alias_normalized'],
+                  'source': a['source'],
+                  'created_at': a['created_at'],
                 },
               )
               .toList(),
@@ -853,13 +876,14 @@ mixin MockMaintenanceAndSystemMixin on MockLyraStateBase {
         );
       case 'Track_Album':
         return (
-          columns: ['track_id', 'album_id', 'position'],
+          columns: ['track_id', 'album_id', 'position', 'disc_number'],
           rows: trackAlbums
               .map(
                 (l) => {
                   'track_id': l['track_id'],
                   'album_id': l['album_id'],
                   'position': l['position'],
+                  'disc_number': l['disc_number'],
                 },
               )
               .toList(),

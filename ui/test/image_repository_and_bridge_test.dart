@@ -796,11 +796,11 @@ void main() {
         expect(nullMaxTiles['data']['mode'], 'mosaic');
 
         // #4e: GetTagCover restricts tagged fallback to track and album entities (ignores tagged artist).
-        final artistOnlyTag = await bridge.executeCommand('CreateTag', {
+        final artistOnlyTag = await bridge.executeCommand('tag.create', {
           'name': 'Artist Only Tag',
         });
         final tagId = artistOnlyTag['data']['id'] as String;
-        await bridge.executeCommand('AssignTag', {
+        await bridge.executeCommand('tag.assign', {
           'entity_id': artistId,
           'tag_id': tagId,
           'entity_type': 'artist',

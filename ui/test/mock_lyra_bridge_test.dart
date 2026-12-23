@@ -144,15 +144,14 @@ void main() {
           'pcm_hash': derivedWavHash,
         });
         expect(updateRes['code'], equals(200));
-        expect(updateRes['data']['format'], equals('WAV'));
-        expect(updateRes['data']['sample_rate'], equals(44100));
-        expect(updateRes['data']['bit_depth'], equals(16));
+        expect(updateRes['data'], equals({'id': 'trk-001'}));
 
         final refetched = await bridge.executeCommand('GetTrack', {
           'id': 'trk-001',
         });
         expect(refetched['data']['format'], equals('WAV'));
         expect(refetched['data']['sample_rate'], equals(44100));
+        expect(refetched['data']['bit_depth'], equals(16));
       },
     );
 
@@ -508,7 +507,7 @@ void main() {
     });
 
     test(
-      'db.stats returns all 20 schema tables with live counts and is_junction flags',
+      'db.stats returns all 21 schema tables with live counts and is_junction flags',
       () async {
         final res = await bridge.executeCommand('db.stats');
         expect(res['code'], equals(200));
@@ -517,7 +516,7 @@ void main() {
 
         final tableStats = (data['table_stats'] as List)
             .cast<Map<String, dynamic>>();
-        expect(tableStats.length, equals(20));
+        expect(tableStats.length, equals(21));
 
         final primaryCount = tableStats
             .where((t) => t['is_junction'] == false)
@@ -525,7 +524,7 @@ void main() {
         final junctionCount = tableStats
             .where((t) => t['is_junction'] == true)
             .length;
-        expect(primaryCount, equals(13));
+        expect(primaryCount, equals(14));
         expect(junctionCount, equals(7));
 
         final trackStat = tableStats.firstWhere(
@@ -536,7 +535,7 @@ void main() {
     );
 
     test(
-      'db.browse_table enforces 20-table whitelist, pagination limit 1000, and search',
+      'db.browse_table enforces 21-table whitelist, pagination limit 1000, and search',
       () async {
         // SQL Injection attempt rejected with 400 InvalidValue
         final sqli = await bridge.executeCommand('db.browse_table', {
@@ -912,7 +911,7 @@ void main() {
           'System_Config': ['key', 'value', 'updated_at'],
           'Audio_Asset': ['pcm_hash', 'file_hash'],
           'Track_Artist': ['track_id', 'artist_id', 'role', 'position'],
-          'Track_Album': ['track_id', 'album_id', 'position'],
+          'Track_Album': ['track_id', 'album_id', 'position', 'disc_number'],
           'Playlist_Track': ['playlist_id', 'track_id', 'position'],
           'Entity_Images': ['entity_id', 'image_hash', 'role'],
           'Entity_Tag': ['entity_id', 'tag_id'],
@@ -930,6 +929,14 @@ void main() {
             equals(entry.value),
             reason: 'columns mismatch for table ${entry.key}',
           );
+          if (entry.key == 'Track_Album') {
+            final rows = (res['data']['rows'] as List)
+                .cast<Map<String, dynamic>>();
+            expect(rows, isNotEmpty);
+            for (final row in rows) {
+              expect(row.containsKey('disc_number'), isTrue);
+            }
+          }
         }
 
         final searchTrack = await bridge.executeCommand('db.browse_table', {
@@ -1657,6 +1664,28 @@ void main() {
         final err = res['error'] as Map<String, dynamic>;
         expect(err['type'], equals('UnknownCommand'));
         expect(err['message'], contains('Unknown command: TotallyUnknownRpc'));
+
+        for (final legacyCmd in const [
+          'ListTags',
+          'CreateTag',
+          'UpdateTag',
+          'DeleteTag',
+          'AssignTag',
+          'RemoveTag',
+          'GetEntityTags',
+          'GetTagEntities',
+          'GetSourceDataByAssetHash',
+          'GetSourceDataByAsset',
+          'CreateSourceData',
+        ]) {
+          final legacyRes = await bridge.executeCommand(legacyCmd, const {});
+          expect(legacyRes['code'], equals(404), reason: legacyCmd);
+          expect(
+            (legacyRes['error'] as Map)['type'],
+            equals('UnknownCommand'),
+            reason: legacyCmd,
+          );
+        }
       },
     );
 
@@ -1723,5 +1752,207 @@ void main() {
         expect(remaining.any((o) => o['file_hash'] == failHash), isTrue);
       },
     );
+  });
+
+  group('Stage 03c Review Remediation Regression Tests', () {
+    test('splitArtist zero-match early return records validated aliases_to_record', () async {
+      final bridge = MockLyraBridge();
+      await bridge.initialize();
+      addTearDown(bridge.dispose);
+
+      final src = await bridge.executeCommand('CreateArtist', {
+        'name': 'Orphan Source Artist',
+      });
+      final srcId = src['data']['id'] as String;
+      final tgt = await bridge.executeCommand('CreateArtist', {
+        'name': 'Alias Target Artist',
+      });
+      final tgtId = tgt['data']['id'] as String;
+
+      final res = await bridge.executeCommand('artist.split', {
+        'source_artist_id': srcId,
+        'targets': [
+          {'artist_id': tgtId},
+        ],
+        'aliases_to_record': [
+          {'artist_id': tgtId, 'alias_name': 'ATA Legacy'},
+        ],
+      });
+      expect(res['code'], equals(200));
+      expect(res['data']['affected_track_count'], equals(0));
+      expect(res['data']['source_deleted'], isFalse);
+      expect(res['data']['aliases_added'], equals(['ATA Legacy']));
+
+      final aliases = await bridge.executeCommand('artist.list_aliases', {
+        'artist_id': tgtId,
+      });
+      final list = (aliases['data']['aliases'] as List).cast<Map<String, dynamic>>();
+      expect(list.any((a) => a['alias_name'] == 'ATA Legacy'), isTrue);
+    });
+
+    test('splitArtist rejects self-aliases with 400 InvalidValue', () async {
+      final bridge = MockLyraBridge();
+      await bridge.initialize();
+      addTearDown(bridge.dispose);
+
+      final tgt = await bridge.executeCommand('CreateArtist', {
+        'name': 'Canonical Artist',
+      });
+      final tgtId = tgt['data']['id'] as String;
+
+      final res = await bridge.executeCommand('artist.split', {
+        'source_artist_id': 'art-001',
+        'targets': [
+          {'artist_id': tgtId},
+        ],
+        'aliases_to_record': [
+          {'artist_id': tgtId, 'alias_name': 'canonical artist'},
+        ],
+      });
+      expect(res['code'], equals(400));
+      expect((res['error'] as Map)['type'], equals('InvalidValue'));
+    });
+
+    test('splitArtist preserves source artist when non-track alias reference exists', () async {
+      final bridge = MockLyraBridge();
+      await bridge.initialize();
+      addTearDown(bridge.dispose);
+
+      final src = await bridge.executeCommand('CreateArtist', {
+        'name': 'Solo With Alias',
+      });
+      final srcId = src['data']['id'] as String;
+      await bridge.executeCommand('artist.add_alias', {
+        'artist_id': srcId,
+        'alias_name': 'SWA Alt',
+      });
+      final tgt = await bridge.executeCommand('CreateArtist', {
+        'name': 'New Solo Artist',
+      });
+      final tgtId = tgt['data']['id'] as String;
+      await bridge.executeCommand('AddTrackArtist', {
+        'track_id': 'trk-001',
+        'artist_id': srcId,
+        'role': 'featured',
+      });
+
+      final res = await bridge.executeCommand('artist.split', {
+        'source_artist_id': srcId,
+        'targets': [
+          {'artist_id': tgtId},
+        ],
+        'track_ids': ['trk-001'],
+        'delete_source_if_empty': true,
+      });
+      expect(res['code'], equals(200));
+      expect(res['data']['affected_track_count'], equals(1));
+      expect(res['data']['source_deleted'], isFalse);
+
+      final stillThere = await bridge.executeCommand('GetArtist', {'id': srcId});
+      expect(stillThere['code'], equals(200));
+    });
+
+    test('artist.preview_merge reports position-tie-break conflicts when prefer_target_role_on_conflict is false', () async {
+      final bridge = MockLyraBridge();
+      await bridge.initialize();
+      addTearDown(bridge.dispose);
+
+      final src = await bridge.executeCommand('CreateArtist', {
+        'name': 'Better Pos Source',
+      });
+      final srcId = src['data']['id'] as String;
+      await bridge.executeCommand('track.set_artists', {
+        'track_id': 'trk-001',
+        'artists': [
+          {'artist_id': 'art-002', 'role': 'main', 'position': 2},
+          {'artist_id': srcId, 'role': 'main', 'position': 0},
+        ],
+      });
+
+      final res = await bridge.executeCommand('artist.preview_merge', {
+        'target_artist_id': 'art-002',
+        'source_artist_ids': [srcId],
+        'prefer_target_role_on_conflict': false,
+      });
+      expect(res['code'], equals(200));
+      final conflicts = (res['data']['role_conflicts'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(conflicts, hasLength(1));
+      expect(conflicts.first['track_id'], equals('trk-001'));
+      expect(conflicts.first['target_position'], equals(2));
+      expect(conflicts.first['source_position'], equals(0));
+      expect(conflicts.first['resolved_position'], equals(0));
+    });
+
+    test('CreateArtist and UpdateArtist trim Unicode whitespace and reject whitespace-only external IDs', () async {
+      final bridge = MockLyraBridge();
+      await bridge.initialize();
+      addTearDown(bridge.dispose);
+
+      final badCreate = await bridge.executeCommand('CreateArtist', {
+        'name': 'Valid Name',
+        'spotify_id': '  \u3000  ',
+      });
+      expect(badCreate['code'], equals(400));
+      expect((badCreate['error'] as Map)['type'], equals('InvalidValue'));
+
+      final created = await bridge.executeCommand('CreateArtist', {
+        'name': 'Trimmed Artist',
+        'spotify_id': '  sp-123  ',
+      });
+      expect(created['code'], equals(201));
+      final fetched = await bridge.executeCommand('GetArtist', {
+        'id': created['data']['id'],
+      });
+      expect(fetched['data']['spotify_id'], equals('sp-123'));
+
+      final emptyUpdate = await bridge.executeCommand('UpdateArtist', {
+        'id': created['data']['id'],
+      });
+      expect(emptyUpdate['code'], equals(400));
+      expect((emptyUpdate['error'] as Map)['type'], equals('InvalidValue'));
+      expect(
+        (emptyUpdate['error'] as Map)['message'],
+        equals('No fields provided to update.'),
+      );
+    });
+
+    test('GetArtistsByName rejects names that normalize to empty', () async {
+      final bridge = MockLyraBridge();
+      await bridge.initialize();
+      addTearDown(bridge.dispose);
+
+      final res = await bridge.executeCommand('GetArtistsByName', {
+        'name': '\uFEFF',
+      });
+      expect(res['code'], equals(400));
+      expect((res['error'] as Map)['type'], equals('InvalidValue'));
+    });
+
+    test('CreateTrack rejects out-of-range duration_ms with 400 OutOfRange', () async {
+      final bridge = MockLyraBridge();
+      await bridge.initialize();
+      addTearDown(bridge.dispose);
+
+      final res = await bridge.executeCommand('CreateTrack', {
+        'pcm_hash': 'a' * 64,
+        'title': 'Bad Duration',
+        'duration_ms': -1,
+      });
+      expect(res['code'], equals(400));
+      expect((res['error'] as Map)['type'], equals('OutOfRange'));
+    });
+
+    test('GetAlbumTracks rejects malformed album_id when strictUuidValidation is enabled', () async {
+      final bridge = MockLyraBridge(strictUuidValidation: true);
+      await bridge.initialize();
+      addTearDown(bridge.dispose);
+
+      final res = await bridge.executeCommand('GetAlbumTracks', {
+        'album_id': 'not-a-uuid',
+      });
+      expect(res['code'], equals(400));
+      expect((res['error'] as Map)['type'], equals('InvalidValue'));
+    });
   });
 }

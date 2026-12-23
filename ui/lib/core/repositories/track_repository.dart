@@ -3,6 +3,7 @@
 
 import 'package:flutter/foundation.dart';
 
+import '../../features/models/artist_governance.dart';
 import '../../features/models/image_asset.dart';
 import '../../features/models/track.dart';
 import '../../features/models/track_probe.dart';
@@ -76,8 +77,41 @@ class LibraryTrackItem {
               .toList(growable: false)
         : const <String>[];
 
+    final parsedTrack = Track.fromJson(json);
+    final hasExplicitArtistName =
+        parsedTrack.artistName != null &&
+        parsedTrack.artistName!.trim().isNotEmpty;
+    String? resolvedArtistName;
+    if (!hasExplicitArtistName && artists.isNotEmpty) {
+      final performerNames = artists
+          .where((a) {
+            final role = a.role?.trim();
+            return role == null ||
+                role.isEmpty ||
+                role == 'main' ||
+                role == 'featured';
+          })
+          .map((a) => a.name.trim())
+          .where((name) => name.isNotEmpty)
+          .join(', ');
+      if (performerNames.isNotEmpty) {
+        resolvedArtistName = performerNames;
+      } else {
+        final fallbackNames = artists
+            .map((a) => a.name.trim())
+            .where((name) => name.isNotEmpty)
+            .join(', ');
+        if (fallbackNames.isNotEmpty) {
+          resolvedArtistName = fallbackNames;
+        }
+      }
+    }
+    final track = resolvedArtistName != null
+        ? parsedTrack.copyWith(artistName: resolvedArtistName)
+        : parsedTrack;
+
     return LibraryTrackItem(
-      track: Track.fromJson(json),
+      track: track,
       albumId: json['album_id']?.toString(),
       versionCount: (json['version_count'] as num?)?.toInt() ?? 0,
       artists: artists,
@@ -221,6 +255,28 @@ class TrackRepository extends BaseRepository {
   Future<Track> createTrack(Track track) async {
     final response = await bridge.executeCommand('CreateTrack', track.toJson());
     final data = unpackMap(response);
+    final hasHydratedFields =
+        data.containsKey('artist_name') ||
+        data.containsKey('album_title') ||
+        data.containsKey('duration') ||
+        data.containsKey('duration_ms') ||
+        data.containsKey('work_id') ||
+        data.containsKey('created_at');
+    if (hasHydratedFields) {
+      return Track.fromJson(data);
+    }
+    final targetId = data['id']?.toString() ?? track.id;
+    if (targetId.isNotEmpty) {
+      try {
+        return await getTrack(targetId);
+      } catch (_) {
+        return track.copyWith(
+          id: targetId,
+          pcmHash: data['pcm_hash']?.toString(),
+          title: data['title']?.toString(),
+        );
+      }
+    }
     return Track.fromJson(data);
   }
 
@@ -306,6 +362,48 @@ class TrackRepository extends BaseRepository {
     checkResponse(response);
   }
 
+  /// Retrieves ordered artist credits for [trackId] via `track.get_artists`.
+  Future<List<TrackArtistCredit>> getTrackArtists(String trackId) async {
+    final response = await bridge.executeCommand('track.get_artists', {
+      'track_id': trackId,
+    });
+    final data = unpackMap(response);
+    final rawArtists = data['artists'];
+    if (rawArtists is! List) return const [];
+    return rawArtists
+        .whereType<Map>()
+        .map(
+          (item) => TrackArtistCredit.fromJson(Map<String, dynamic>.from(item)),
+        )
+        .toList();
+  }
+
+  /// Atomically replaces all `Track_Artist` associations for [trackId] via `track.set_artists`.
+  Future<List<TrackArtistCredit>> setTrackArtists(
+    String trackId,
+    List<TrackArtistInput> artists,
+  ) async {
+    final response = await bridge.executeCommand('track.set_artists', {
+      'track_id': trackId,
+      'artists': artists.map((a) {
+        final json = a.toJson();
+        if (a.role == null) {
+          json['role'] = 'main';
+        }
+        return json;
+      }).toList(),
+    });
+    final data = unpackMap(response);
+    final rawArtists = data['artists'];
+    if (rawArtists is! List) return const [];
+    return rawArtists
+        .whereType<Map>()
+        .map(
+          (item) => TrackArtistCredit.fromJson(Map<String, dynamic>.from(item)),
+        )
+        .toList();
+  }
+
   /// Links [trackId] to [albumId] with optional [position] and 1-based [discNumber].
   Future<void> addTrackAlbum(
     String trackId,
@@ -376,8 +474,9 @@ class TrackRepository extends BaseRepository {
 
   /// Ingests and decodes an audio file from [sourcePath] into the Lyra CAS library.
   ///
-  /// Optional [extraParams] (e.g., simulated metadata fields in mock mode) are
-  /// merged when provided.
+  /// Optional Phase 2 overrides ([titleOverride], [albumOverride], [workOverride],
+  /// [trackNumberOverride], [artistsOverride], [aliasesToRecord]) and [extraParams]
+  /// (e.g., simulated metadata fields in mock mode) are merged when provided.
   Future<Track> importTrack(
     String sourcePath, {
     String? sourceType,
@@ -388,6 +487,13 @@ class TrackRepository extends BaseRepository {
     bool? importEmbeddedDate,
     bool? importEmbeddedCover,
     bool? importEmbeddedLyrics,
+    bool? importEmbeddedTrackNumber,
+    String? titleOverride,
+    String? albumOverride,
+    String? workOverride,
+    int? trackNumberOverride,
+    List<TrackArtistInput>? artistsOverride,
+    List<AliasRecordInput>? aliasesToRecord,
     Map<String, dynamic>? extraParams,
   }) async {
     final params = <String, dynamic>{
@@ -401,6 +507,15 @@ class TrackRepository extends BaseRepository {
       'import_embedded_date': ?importEmbeddedDate,
       'import_embedded_cover': ?importEmbeddedCover,
       'import_embedded_lyrics': ?importEmbeddedLyrics,
+      'import_embedded_track_number': ?importEmbeddedTrackNumber,
+      'title_override': ?titleOverride,
+      'album_override': ?albumOverride,
+      'work_override': ?workOverride,
+      'track_number_override': ?trackNumberOverride,
+      if (artistsOverride != null)
+        'artists_override': artistsOverride.map((a) => a.toJson()).toList(),
+      if (aliasesToRecord != null && aliasesToRecord.isNotEmpty)
+        'aliases_to_record': aliasesToRecord.map((a) => a.toJson()).toList(),
       ...?extraParams,
     };
     final response = await bridge.executeCommand('ImportTrack', params);

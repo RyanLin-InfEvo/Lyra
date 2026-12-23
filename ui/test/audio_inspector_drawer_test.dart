@@ -465,17 +465,14 @@ void main() {
           updatedCallbackTrack!.title,
           equals('Hotel California (2026 Master)'),
         );
-        expect(
-          updatedCallbackTrack!.artistName,
-          equals('The Eagles Remastered'),
-        );
+        expect(updatedCallbackTrack!.artistName, equals('Eagles'));
         expect(
           updatedCallbackTrack!.albumTitle,
           equals('Hell Freezes Over (Deluxe Edition)'),
         );
         expect(updatedCallbackTrack!.recordingYear, equals(2026));
         expect(updatedCallbackTrack!.trackNumber, equals(12));
-        expect(updatedCallbackTrack!.iswc, equals('T-999.888.777-1'));
+        expect(updatedCallbackTrack!.iswc, equals('T-070.789.012-3'));
 
         // 3. Verify service was updated
         final updatedInService = (await service.getTracks()).firstWhere(
@@ -485,20 +482,20 @@ void main() {
           updatedInService.title,
           equals('Hotel California (2026 Master)'),
         );
-        expect(updatedInService.artistName, equals('The Eagles Remastered'));
+        expect(updatedInService.artistName, equals('Eagles'));
         expect(
           updatedInService.albumTitle,
           equals('Hell Freezes Over (Deluxe Edition)'),
         );
         expect(updatedInService.recordingYear, equals(2026));
         expect(updatedInService.trackNumber, equals(12));
-        expect(updatedInService.iswc, equals('T-999.888.777-1'));
+        expect(updatedInService.iswc, equals('T-070.789.012-3'));
 
         // 4. Verify drawer summary updated to new values
         expect(find.text('Hotel California (2026 Master)'), findsOneWidget);
         expect(
           find.text(
-            'The Eagles Remastered • Hell Freezes Over (Deluxe Edition)',
+            'Eagles • Hell Freezes Over (Deluxe Edition)',
           ),
           findsOneWidget,
         );
@@ -2819,7 +2816,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(savedTrack, isNotNull);
-        expect(savedTrack!.artistName, isNull);
+        expect(savedTrack!.artistName, equals('Eagles'));
         expect(savedTrack!.albumTitle, isNull);
       },
     );
