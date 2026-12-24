@@ -1174,5 +1174,117 @@ void main() {
         expect(infCloud == maxFiniteUnknownCloud, isFalse);
       },
     );
+
+    test(
+      'estimatePerTrackCostUsd divides before multiplying and fails closed on overflow',
+      () {
+        final registry = ModelCostRegistry();
+
+        const hugePriceProfile = ModelCostProfile(
+          providerId: 'openai',
+          modelId: 'huge-price-model',
+          displayName: 'Huge Price Model',
+          inputUsdPer1m: 1e307,
+          outputUsdPer1m: 1e307,
+        );
+        final cost = registry.estimatePerTrackCostUsd(
+          hugePriceProfile,
+          inputTokens: 1000,
+          outputTokens: 500,
+        );
+        expect(cost, greaterThan(0.0));
+        expect(cost.isFinite, isTrue);
+        expect(cost, closeTo(1.5e304, 1e295));
+
+        const overflowProfile = ModelCostProfile(
+          providerId: 'openai',
+          modelId: 'overflow-price-model',
+          displayName: 'Overflow Price Model',
+          inputUsdPer1m: double.maxFinite,
+          outputUsdPer1m: double.maxFinite,
+        );
+        final overflowCost = registry.estimatePerTrackCostUsd(
+          overflowProfile,
+          inputTokens: 10000000,
+          outputTokens: 10000000,
+        );
+        expect(overflowCost, equals(double.maxFinite));
+      },
+    );
+
+    test(
+      'estimateBatchCostRange saturates positive overflow and skips paid triage when r >= 1.0',
+      () {
+        final registry = ModelCostRegistry();
+        const hugeParser = ModelCostProfile(
+          providerId: 'custom',
+          modelId: 'huge-model',
+          displayName: 'Huge',
+          inputUsdPer1m: 1e308,
+          outputUsdPer1m: 1e308,
+          isLocal: false,
+          isCustom: true,
+        );
+        final saturated = registry.estimateBatchCostRange(
+          candidateTrackCount: 1000000,
+          triageProfile: null,
+          parserProfile: hugeParser,
+          triageEnabled: false,
+        );
+        expect(saturated.minUsd, equals(double.maxFinite));
+        expect(saturated.maxUsd, equals(double.maxFinite));
+
+        final localParser = registry.findProfile('ollama', 'qwen3.5:9b')!;
+        final paidTriage = registry.findProfile('openai', 'gpt-5.4-nano')!;
+        final skippedTriage = registry.estimateBatchCostRange(
+          candidateTrackCount: 500,
+          triageProfile: paidTriage,
+          parserProfile: localParser,
+        );
+        expect(skippedTriage.minUsd, equals(0.0));
+        expect(skippedTriage.maxUsd, equals(0.0));
+      },
+    );
+
+    test(
+      'resolveProfileForEndpoint short-circuits isLocal before cloud fallback and local triage + unknown cloud parser keeps costRatio at 0.0',
+      () {
+        final registry = ModelCostRegistry();
+        final forcedLocal = registry.resolveProfileForEndpoint(
+          providerId: 'openai',
+          modelId: 'gpt-5.4-nano',
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          isLocal: true,
+          isOpenAiCompatible: true,
+        );
+        expect(forcedLocal.isLocal, isTrue);
+        expect(forcedLocal.hasKnownPricing, isTrue);
+        expect(forcedLocal.inputUsdPer1m, equals(0.0));
+        expect(forcedLocal.outputUsdPer1m, equals(0.0));
+
+        final unknownCloud = registry.resolveProfileForEndpoint(
+          providerId: 'openAiCompatible',
+          modelId: 'unlisted-cloud-model-x',
+          baseUrl: 'https://api.example-llm.com/v1',
+          isOpenAiCompatible: true,
+        );
+        final localTriage = registry.resolveProfileForEndpoint(
+          providerId: 'ollama',
+          modelId: 'qwen3.5:4b',
+          isLocal: true,
+        );
+        final metrics = registry.computeRoutingMetrics(
+          triageProfile: localTriage,
+          parserProfile: unknownCloud,
+        );
+        expect(metrics.hasKnownPricing, isFalse);
+        expect(metrics.triageCostPerTrackUsd, equals(0.0));
+        expect(
+          metrics.parserCostPerTrackUsd,
+          equals(AdaptiveTriageConfig.defaultEstimatedParserCostPerTrackUsd),
+        );
+        expect(metrics.costRatio, equals(0.0));
+      },
+    );
   });
 }
