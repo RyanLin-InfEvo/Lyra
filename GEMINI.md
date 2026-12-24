@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 # Lyra Interaction & Orchestrator Rules
 
 ## 1. Workflow & Git Invariants
-- **Atomic Commit:** Pause after logical units of work for user review and manual `git commit`. Draft a commit message **only** when explicitly asked, using `type(scope): message` covering the **entire** uncommitted working tree (`git status` / `git diff`).
+- **Atomic Commit:** Pause after logical units of work for user review and manual `git commit`. Draft a commit message **only** when explicitly asked, using `type(scope): message` covering the **entire** uncommitted working tree (`git status` / `git diff`). Focus titles and bodies on the features and capabilities added—omit development-process details (e.g., `phase 2`, `SSRF-hardened`, `audit fixes`).
 - **Worktree Isolation:** Perform all code edits inside `.worktrees/<branch-name>` (`git worktree add -b <branch> .worktrees/<branch>`), never outside the workspace root and never in the primary workspace (except explicit meta-document updates).
 - **TDD & Test-First Remediation:** Verification is mandatory. For any defect found during self-correction or audit, write a failing regression test asserting the exact error/boundary **before** changing production code.
 - **Inquiry before Action:** Present a report/plan before implementing complex/architectural changes or performance-sensitive paths (proactively discuss Mobile, PC, and Server trade-offs). Address user feedback on selected code precisely.
