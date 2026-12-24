@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 
 import 'package:ui/core/utils/unicode_normalizer.dart';
@@ -1220,12 +1221,20 @@ class LlmMetadataParserService {
           ),
           maxLength: maxInputPathLength,
         ),
-        'artist': item.rawArtists.isNotEmpty
-            ? item.rawArtists
-                  .take(maxInputArtistsCount)
-                  .map((a) => sanitizePromptField(a))
-                  .toList(growable: false)
-            : sanitizePromptField(item.rawArtist ?? ''),
+        'artist': () {
+          final sanitizedArtists = item.rawArtists
+              .map(sanitizePromptField)
+              .where((a) => a.isNotEmpty)
+              .take(maxInputArtistsCount)
+              .toList(growable: false);
+          if (sanitizedArtists.length > 1) {
+            return sanitizedArtists;
+          }
+          if (sanitizedArtists.length == 1) {
+            return sanitizedArtists.single;
+          }
+          return sanitizePromptField(item.rawArtist ?? '');
+        }(),
         'title': sanitizePromptField(item.rawTitle ?? ''),
         'album': sanitizePromptField(item.rawAlbum ?? ''),
       });
@@ -1410,8 +1419,9 @@ class LlmMetadataParserService {
                 ? null
                 : sanitizePromptField(item.rawArtist!),
             'raw_artists': item.rawArtists
+                .map(sanitizePromptField)
+                .where((a) => a.isNotEmpty)
                 .take(maxInputArtistsCount)
-                .map((a) => sanitizePromptField(a))
                 .toList(growable: false),
             'raw_title': item.rawTitle == null
                 ? null
@@ -2029,10 +2039,21 @@ class LlmMetadataParserService {
 
   List<ProposedArtistCredit> _fallbackArtistsFromItem(MetadataProbeItem item) {
     final credits = <ProposedArtistCredit>[];
-    for (final rawName in item.effectiveRawArtists) {
+    for (final rawName in item.rawArtists) {
       if (credits.length >= maxOutputArtistsPerTrack) break;
       final cleaned = _cleanOptionalString(
         rawName,
+        maxLength: maxOutputStringLength,
+      );
+      if (cleaned != null) {
+        credits.add(
+          ProposedArtistCredit(name: cleaned, role: ArtistCreditRole.main),
+        );
+      }
+    }
+    if (credits.isEmpty && item.rawArtist != null) {
+      final cleaned = _cleanOptionalString(
+        item.rawArtist,
         maxLength: maxOutputStringLength,
       );
       if (cleaned != null) {
@@ -2853,6 +2874,12 @@ class LlmMetadataParserService {
     final truncated = _truncateString(cleaned, maxLength: maxLength).trim();
     return truncated.isEmpty ? null : truncated;
   }
+
+  @visibleForTesting
+  static Map<String, dynamic>? debugTryDecodeJsonObject(
+    String raw, {
+    String? requiredKey,
+  }) => _tryDecodeJsonObject(raw, requiredKey: requiredKey);
 
   static Map<String, dynamic>? _tryDecodeJsonObject(
     String raw, {

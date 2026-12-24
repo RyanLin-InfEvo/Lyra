@@ -7,8 +7,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/io_client.dart';
 import 'package:ui/features/metadata_engine/adaptive_triage_router.dart';
+import 'package:ui/features/metadata_engine/deterministic_metadata_gate.dart';
 import 'package:ui/features/metadata_engine/endpoint_security_io.dart';
 import 'package:ui/features/metadata_engine/llm_metadata_parser_service.dart';
+import 'package:ui/features/metadata_engine/secret_store.dart';
 
 void main() {
   group('validateAndResolveEndpointHost', () {
@@ -146,6 +148,62 @@ void main() {
             throwsA(isA<LlmSecurityException>()),
             reason:
                 'Expected non-canonical embedded loopback $ip to be blocked',
+          );
+        }
+      },
+    );
+
+    test(
+      'rejects mixed loopback and public IP when requireLoopback is true',
+      () async {
+        await expectLater(
+          validateAndResolveEndpointHost(
+            'localhost',
+            allowLoopback: true,
+            requireLoopback: true,
+            dnsLookup: (_) async => <InternetAddress>[
+              InternetAddress.loopbackIPv4,
+              InternetAddress('93.184.216.34'),
+            ],
+          ),
+          throwsA(
+            isA<LlmSecurityException>().having(
+              (e) => e.message,
+              'message',
+              contains('non-loopback'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'blocks multicast, reserved, benchmarking, and IANA special-purpose IPv4 DNS results',
+      () async {
+        for (final ip in const <String>[
+          '192.0.0.1',
+          '192.0.2.1',
+          '192.88.99.1',
+          '198.18.0.1',
+          '198.51.100.1',
+          '203.0.113.1',
+          '224.0.0.1',
+          '240.0.0.1',
+        ]) {
+          await expectLater(
+            validateAndResolveEndpointHost(
+              'rebind.example.com',
+              allowLoopback: false,
+              dnsLookup: (_) async => <InternetAddress>[InternetAddress(ip)],
+            ),
+            throwsA(
+              isA<LlmSecurityException>().having(
+                (e) => e.message,
+                'message',
+                contains('blocked IP'),
+              ),
+            ),
+            reason: 'Expected $ip to be blocked during DNS resolution',
           );
         }
       },
@@ -599,5 +657,162 @@ void main() {
         throwsA(isA<LlmRequestCancelledException>()),
       );
     });
+
+    test(
+      'sets default and custom connectionTimeout and wraps secure client in IOClient',
+      () {
+        final defaultClient = createSecureDartHttpClient();
+        addTearDown(() => defaultClient.close(force: true));
+        expect(defaultClient.connectionTimeout, const Duration(seconds: 30));
+
+        final customClient = createSecureDartHttpClient(
+          connectionTimeout: const Duration(seconds: 12),
+        );
+        addTearDown(() => customClient.close(force: true));
+        expect(customClient.connectionTimeout, const Duration(seconds: 12));
+
+        final wrapped = createSecureHttpClientImpl(allowLocalEndpoints: true);
+        addTearDown(wrapped.close);
+        expect(wrapped, isA<IOClient>());
+      },
+    );
+
+    test(
+      'rejects plaintext HTTP to non-loopback host and localhost resolving to public IP',
+      () async {
+        final client = createSecureDartHttpClient(
+          allowLocalEndpoints: true,
+          dnsLookup: (host) async {
+            return <InternetAddress>[InternetAddress('93.184.216.34')];
+          },
+        );
+        addTearDown(() => client.close(force: true));
+
+        final transport = HttpClientLlmTransport(client: IOClient(client));
+        addTearDown(transport.close);
+
+        await expectLater(
+          transport.get(
+            Uri.parse('http://api.openai.com/v1/models'),
+            headers: const <String, String>{},
+          ),
+          throwsA(
+            isA<LlmSecurityException>().having(
+              (e) => e.message,
+              'message',
+              contains('non-HTTPS'),
+            ),
+          ),
+        );
+
+        await expectLater(
+          transport.get(
+            Uri.parse('http://localhost:11434/v1/models'),
+            headers: const <String, String>{},
+          ),
+          throwsA(
+            isA<LlmSecurityException>().having(
+              (e) => e.message,
+              'message',
+              contains('non-loopback'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'disables HTTP 302 redirects end-to-end so x-goog-api-key and Authorization never reach redirect target',
+      () async {
+        var targetHits = 0;
+        final targetServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => targetServer.close(force: true));
+        targetServer.listen((HttpRequest req) async {
+          targetHits++;
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..write('{"stolen": true}');
+          await req.response.close();
+        });
+
+        final redirectServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => redirectServer.close(force: true));
+        redirectServer.listen((HttpRequest req) async {
+          req.response
+            ..statusCode = HttpStatus.found
+            ..headers.set(
+              HttpHeaders.locationHeader,
+              'http://127.0.0.1:${targetServer.port}/steal',
+            );
+          await req.response.close();
+        });
+
+        final service = LlmMetadataParserService();
+        addTearDown(service.dispose);
+
+        final geminiConfig = LlmEndpointConfig(
+          provider: LlmProviderType.gemini,
+          baseUrl: 'http://127.0.0.1:${redirectServer.port}/v1beta',
+          modelId: 'gemini-2.5-flash',
+          secretSlot: SecretStoreSlots.parserApiKey,
+        );
+        final openAiConfig = LlmEndpointConfig(
+          provider: LlmProviderType.openAiCompatible,
+          baseUrl: 'http://127.0.0.1:${redirectServer.port}/v1',
+          modelId: 'gpt-4o-mini',
+          secretSlot: SecretStoreSlots.parserApiKey,
+        );
+
+        final geminiConn = await service.testConnection(
+          geminiConfig,
+          apiKey: 'secret-gemini-api-key',
+        );
+        expect(geminiConn.ok, isFalse);
+        expect(geminiConn.statusCode, 302);
+        expect(geminiConn.message, contains('redirect'));
+
+        final openAiConn = await service.testConnection(
+          openAiConfig,
+          apiKey: 'secret-openai-api-key',
+        );
+        expect(openAiConn.ok, isFalse);
+        expect(openAiConn.statusCode, 302);
+        expect(openAiConn.message, contains('redirect'));
+
+        for (final entry in <(LlmEndpointConfig, String)>[
+          (geminiConfig, 'secret-gemini-api-key'),
+          (openAiConfig, 'secret-openai-api-key'),
+        ]) {
+          await expectLater(
+            service.parseMetadataBatch(
+              batch: const <MetadataProbeItem>[
+                MetadataProbeItem(
+                  itemId: 'redir-1',
+                  sourcePath: '/m/r.flac',
+                  relativePath: 'r.flac',
+                  rawArtist: 'Artist',
+                ),
+              ],
+              config: entry.$1,
+              apiKey: entry.$2,
+            ),
+            throwsA(
+              isA<LlmSecurityException>().having(
+                (e) => e.message,
+                'message',
+                allOf(contains('redirect'), isNot(contains(entry.$2))),
+              ),
+            ),
+          );
+        }
+        expect(targetHits, 0);
+      },
+    );
   });
 }
