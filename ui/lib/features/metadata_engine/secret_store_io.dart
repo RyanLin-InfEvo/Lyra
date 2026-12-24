@@ -642,12 +642,15 @@ class FileSecretStore implements SecretStore {
     String key,
   ) {
     final exact = env[key];
-    if (exact != null && exact.trim().isNotEmpty) {
+    if (exact != null &&
+        (exact.trim().isNotEmpty || _controlCharsRegex.hasMatch(exact))) {
       return exact;
     }
     final lower = key.toLowerCase();
     for (final entry in env.entries) {
-      if (entry.key.toLowerCase() == lower && entry.value.trim().isNotEmpty) {
+      if (entry.key.toLowerCase() == lower &&
+          (entry.value.trim().isNotEmpty ||
+              _controlCharsRegex.hasMatch(entry.value))) {
         return entry.value;
       }
     }

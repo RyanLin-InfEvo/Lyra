@@ -117,6 +117,10 @@ void main() {
           'relative/ai_secrets.json',
           '/tmp/../etc/passwd',
           '/tmp/secret\x00.json',
+          '/tmp/lyra/\n/ai_secrets.json',
+          '/tmp/lyra/ai_secrets\r.json',
+          '/tmp/lyra/ai_secrets\x1F.json',
+          '/tmp/lyra/ai_secrets\x7F.json',
           ' /tmp/ai_secrets.json',
           '/tmp/ai_secrets.json ',
           '/tmp/lyra/',
@@ -159,6 +163,32 @@ void main() {
         r'C:\Users\Alice\AppData\Roaming\lyra\ai_secrets.json',
       );
     });
+
+    test(
+      'resolveDefaultSecretFilePath rejects .. traversal in config env vars',
+      () {
+        expect(
+          () => FileSecretStore.resolveDefaultSecretFilePath(
+            const <String, String>{
+              'XDG_CONFIG_HOME': '/tmp/lyra/../escaped',
+              'HOME': '/tmp/lyra/../escaped',
+              'APPDATA': r'C:\Users\alice\..\escaped',
+            },
+          ),
+          throwsStateError,
+        );
+        expect(
+          () => FileSecretStore.resolveDefaultSecretFilePath(
+            const <String, String>{
+              'APPDATA': r'C:\Users\alice\..\escaped',
+              'USERPROFILE': r'C:\Users\alice\..\escaped',
+            },
+            isWindowsOverride: true,
+          ),
+          throwsStateError,
+        );
+      },
+    );
   });
 
   group('FileSecretStore POSIX security, corruption & concurrency', () {
@@ -508,6 +538,277 @@ void main() {
           chmodCalls.any((args) => args.isNotEmpty && args.first == '00700'),
           isTrue,
         );
+      },
+    );
+
+    test(
+      'hardens pre-existing 0755 parent directory to 0700 and fails closed on CLI chmod failure without leaving temp files',
+      () async {
+        if (!Platform.isLinux && !Platform.isMacOS) return;
+        final existingParent = Directory(
+          p.join(tempRoot.path, 'existing_0755_dir'),
+        )..createSync();
+        Process.runSync('chmod', <String>['755', existingParent.path]);
+        expect(existingParent.statSync().mode & 0x1FF, equals(0x1ED));
+
+        final chmodInvocations = <List<String>>[];
+        final secretPath = p.join(existingParent.path, 'ai_secrets.json');
+        final store = FileSecretStore(
+          filePath: secretPath,
+          environment: const <String, String>{},
+          runProcess: (executable, arguments) {
+            if (executable == '/bin/chmod' ||
+                executable == '/usr/bin/chmod' ||
+                executable == '/run/current-system/sw/bin/chmod') {
+              chmodInvocations.add(List<String>.from(arguments));
+            }
+            return Process.runSync(executable, arguments);
+          },
+        );
+
+        await store.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-hardened');
+        expect(existingParent.statSync().mode & 0xFFF, equals(0x1C0));
+        expect(File(secretPath).statSync().mode & 0xFFF, equals(0x180));
+        expect(chmodInvocations, isNotEmpty);
+        for (final args in chmodInvocations) {
+          expect(args.length, equals(3));
+          expect(args[0], anyOf(equals('00700'), equals('0600')));
+          expect(args[1], equals('--'));
+        }
+
+        // Simulate CLI chmod failure on file hardening: must fail closed and
+        // leave no target file or leftover temp file on disk.
+        final failingDir = Directory(p.join(tempRoot.path, 'fail_cli_chmod'));
+        final failingPath = p.join(failingDir.path, 'ai_secrets.json');
+        final failingStore = FileSecretStore(
+          filePath: failingPath,
+          environment: const <String, String>{},
+          runProcess: (executable, arguments) {
+            if ((executable == '/bin/chmod' ||
+                    executable == '/usr/bin/chmod' ||
+                    executable == '/run/current-system/sw/bin/chmod') &&
+                arguments.length >= 2 &&
+                arguments[0] == '0600' &&
+                arguments[1] == '--') {
+              return ProcessResult(0, 1, '', 'Operation not permitted');
+            }
+            return Process.runSync(executable, arguments);
+          },
+        );
+
+        await expectLater(
+          failingStore.writeApiKey(
+            SecretStoreSlots.parserApiKey,
+            'sk-must-not-be-written',
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(File(failingPath).existsSync(), isFalse);
+        expect(failingDir.listSync(), isEmpty);
+      },
+    );
+
+    test(
+      'default POSIX path hardens pre-existing 0755 dir via native dart:ffi chmod(2) and fails closed on posixChmod failure',
+      () async {
+        if (!Platform.isLinux && !Platform.isMacOS) return;
+
+        // 1. Default FileSecretStore (no runProcess or posixChmod override)
+        // hardens a pre-existing 0755 parent dir to 0700 and creates a 0600
+        // file via native dart:ffi chmod(2).
+        final ffiParent = Directory(p.join(tempRoot.path, 'ffi_existing_0755'))
+          ..createSync();
+        Process.runSync('chmod', <String>['0755', ffiParent.path]);
+        expect(ffiParent.statSync().mode & 0xFFF, equals(0x1ED));
+
+        final ffiSecretPath = p.join(ffiParent.path, 'ai_secrets.json');
+        final defaultStore = FileSecretStore(
+          filePath: ffiSecretPath,
+          environment: const <String, String>{},
+        );
+        await defaultStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-ffi-ok',
+        );
+        expect(ffiParent.statSync().mode & 0xFFF, equals(0x1C0));
+        expect(File(ffiSecretPath).statSync().mode & 0xFFF, equals(0x180));
+        expect(
+          await defaultStore.readApiKey(SecretStoreSlots.parserApiKey),
+          equals('sk-ffi-ok'),
+        );
+
+        // 2. Failing posixChmod callback fails closed and cleans up temp file.
+        final failDir = Directory(p.join(tempRoot.path, 'ffi_chmod_fail'))
+          ..createSync();
+        Process.runSync('chmod', <String>['0700', failDir.path]);
+        final failPath = p.join(failDir.path, 'ai_secrets.json');
+        final recordedCalls = <(String, int)>[];
+
+        final failingStore = FileSecretStore(
+          filePath: failPath,
+          environment: const <String, String>{},
+          posixChmod: (path, modeBits) {
+            recordedCalls.add((path, modeBits));
+            if (modeBits == 0x180) {
+              return -1;
+            }
+            return Process.runSync('chmod', <String>[
+              modeBits.toRadixString(8).padLeft(4, '0'),
+              '--',
+              path,
+            ]).exitCode;
+          },
+        );
+
+        await expectLater(
+          failingStore.writeApiKey(
+            SecretStoreSlots.parserApiKey,
+            'sk-must-fail',
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(recordedCalls.any((c) => c.$2 == 0x180), isTrue);
+        expect(File(failPath).existsSync(), isFalse);
+        expect(failDir.listSync(), isEmpty);
+      },
+    );
+
+    test(
+      'rejects non-regular target file (directory) and overly permissive POSIX modes (0644 file / 0755 parent)',
+      () async {
+        if (!Platform.isLinux && !Platform.isMacOS) return;
+
+        // 1. Target path is a directory -> throws FileSystemException.
+        final dirParent = Directory(p.join(tempRoot.path, 'dir_target_parent'))
+          ..createSync();
+        Process.runSync('chmod', <String>['0700', dirParent.path]);
+        final dirAsFile = Directory(p.join(dirParent.path, 'ai_secrets.json'))
+          ..createSync();
+        final dirStore = FileSecretStore(
+          filePath: dirAsFile.path,
+          environment: const <String, String>{},
+        );
+        await expectLater(
+          dirStore.readApiKey(SecretStoreSlots.parserApiKey),
+          throwsA(isA<FileSystemException>()),
+        );
+
+        // 2. Overly permissive regular file (0644) -> read and write fail closed.
+        final looseFileParent = Directory(
+          p.join(tempRoot.path, 'loose_file_parent'),
+        )..createSync();
+        Process.runSync('chmod', <String>['0700', looseFileParent.path]);
+        final loosePath = p.join(looseFileParent.path, 'ai_secrets.json');
+        File(loosePath).writeAsStringSync('{"parser_api_key":"sk-leaked"}');
+        Process.runSync('chmod', <String>['0644', loosePath]);
+        expect(File(loosePath).statSync().mode & 0x1FF, equals(0x1A4));
+
+        final looseStore = FileSecretStore(
+          filePath: loosePath,
+          environment: const <String, String>{},
+        );
+        await expectLater(
+          looseStore.readApiKey(SecretStoreSlots.parserApiKey),
+          throwsA(isA<FileSystemException>()),
+        );
+        await expectLater(
+          looseStore.writeApiKey(SecretStoreSlots.triageApiKey, 'sk-other'),
+          throwsA(isA<FileSystemException>()),
+        );
+
+        // Tightening to 0600 restores read access.
+        Process.runSync('chmod', <String>['0600', loosePath]);
+        expect(
+          await looseStore.readApiKey(SecretStoreSlots.parserApiKey),
+          equals('sk-leaked'),
+        );
+
+        // 3. Overly permissive parent directory (0755) is rejected on read even
+        // when the secret file itself is 0600.
+        Process.runSync('chmod', <String>['0755', looseFileParent.path]);
+        await expectLater(
+          looseStore.readApiKey(SecretStoreSlots.parserApiKey),
+          throwsA(isA<FileSystemException>()),
+        );
+        Process.runSync('chmod', <String>['0700', looseFileParent.path]);
+        expect(
+          await looseStore.readApiKey(SecretStoreSlots.parserApiKey),
+          equals('sk-leaked'),
+        );
+      },
+    );
+
+    test(
+      'corrupt backup refuses symlink .corrupt target and leaves victim untouched',
+      () async {
+        if (!Platform.isLinux && !Platform.isMacOS) return;
+        final workDir = Directory(p.join(tempRoot.path, 'corrupt_symlink'))
+          ..createSync();
+        Process.runSync('chmod', <String>['0700', workDir.path]);
+
+        final victimFile = File(p.join(workDir.path, 'victim.txt'))
+          ..writeAsStringSync('victim-must-stay-intact');
+        final secretPath = p.join(workDir.path, 'ai_secrets.json');
+        final backupSymlinkPath = '$secretPath.corrupt';
+
+        File(secretPath).writeAsStringSync('{corrupt json');
+        Process.runSync('chmod', <String>['0600', secretPath]);
+        Link(backupSymlinkPath).createSync(victimFile.path);
+
+        final store = FileSecretStore(
+          filePath: secretPath,
+          environment: const <String, String>{},
+        );
+        await store.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-recovered');
+
+        expect(
+          await store.readApiKey(SecretStoreSlots.parserApiKey),
+          equals('sk-recovered'),
+        );
+        expect(victimFile.existsSync(), isTrue);
+        expect(
+          victimFile.readAsStringSync(),
+          equals('victim-must-stay-intact'),
+        );
+        expect(
+          FileSystemEntity.typeSync(backupSymlinkPath, followLinks: false),
+          equals(FileSystemEntityType.link),
+        );
+      },
+    );
+
+    test(
+      'non-UTF-8 corrupt secret file throws StateError and recovers on write and delete',
+      () async {
+        if (!Platform.isLinux && !Platform.isMacOS) return;
+        final secretPath = p.join(tempRoot.path, 'bad_utf8', 'ai_secrets.json');
+        final store = FileSecretStore(
+          filePath: secretPath,
+          environment: const <String, String>{},
+        );
+        await store.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-initial');
+        File(secretPath).writeAsBytesSync(const <int>[0xFF, 0xFE, 0x80]);
+
+        await expectLater(
+          store.readApiKey(SecretStoreSlots.parserApiKey),
+          throwsA(isA<StateError>()),
+        );
+
+        await store.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-recovered');
+        expect(
+          await store.readApiKey(SecretStoreSlots.parserApiKey),
+          equals('sk-recovered'),
+        );
+        final backupFile = File('$secretPath.corrupt');
+        expect(backupFile.existsSync(), isTrue);
+        expect(FileStat.statSync(backupFile.path).mode & 0xFFF, equals(0x180));
+        backupFile.deleteSync();
+
+        // deleteApiKey recovers without creating a new plaintext .corrupt backup.
+        File(secretPath).writeAsBytesSync(const <int>[0xFF, 0xFE]);
+        await store.deleteApiKey(SecretStoreSlots.parserApiKey);
+        expect(await store.readApiKey(SecretStoreSlots.parserApiKey), isNull);
+        expect(backupFile.existsSync(), isFalse);
       },
     );
   });
@@ -911,6 +1212,609 @@ void main() {
         await expectLater(
           store.readApiKey(SecretStoreSlots.parserApiKey),
           throwsA(isA<FileSystemException>()),
+        );
+      },
+    );
+
+    test(
+      'resolves trusted alternate drive SystemRoot, handles case-insensitive/whitespace env, and blocks identity injection or icacls failure',
+      () async {
+        // 1. Trusted alternate drive SystemRoot (D:\Windows) resolves cleanly.
+        final invocations = <(String, List<String>)>[];
+        final secretPath = p.join(
+          tempRoot.path,
+          'trusted_d_root',
+          'ai_secrets.json',
+        );
+        final parentPath = p.dirname(secretPath);
+        final store = FileSecretStore(
+          filePath: secretPath,
+          isWindowsOverride: true,
+          environment: const <String, String>{
+            'SystemRoot': r'D:\Windows',
+            'username': 'alice',
+            'userdomain': 'ACME',
+          },
+          runProcess: (executable, arguments) {
+            invocations.add((executable, List<String>.from(arguments)));
+            final isDir = arguments.first == parentPath;
+            final rights = isDir ? '(OI)(CI)(F)' : '(F)';
+            return ProcessResult(
+              0,
+              0,
+              '${arguments.first} ACME\\alice:$rights\n',
+              '',
+            );
+          },
+        );
+        await store.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-d-root');
+        expect(invocations, isNotEmpty);
+        expect(invocations.first.$1, equals(r'D:\Windows\System32\icacls.exe'));
+        expect(
+          invocations.any((c) => c.$2.contains(r'ACME\alice:(OI)(CI)F')),
+          isTrue,
+        );
+
+        // 2. Whitespace-only USERDOMAIN is ignored cleanly.
+        final wsInvocations = <(String, List<String>)>[];
+        final wsPath = p.join(tempRoot.path, 'ws_domain', 'ai_secrets.json');
+        final wsParent = p.dirname(wsPath);
+        final wsStore = FileSecretStore(
+          filePath: wsPath,
+          isWindowsOverride: true,
+          environment: const <String, String>{
+            'USERNAME': 'alice',
+            'USERDOMAIN': '   ',
+          },
+          runProcess: (executable, arguments) {
+            wsInvocations.add((executable, List<String>.from(arguments)));
+            final isDir = arguments.first == wsParent;
+            final rights = isDir ? '(OI)(CI)(F)' : '(F)';
+            return ProcessResult(
+              0,
+              0,
+              '${arguments.first} alice:$rights\n',
+              '',
+            );
+          },
+        );
+        await wsStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-ws');
+        expect(
+          wsInvocations.any((c) => c.$2.contains('alice:(OI)(CI)F')),
+          isTrue,
+        );
+
+        // 3. Missing USERNAME and icacls identity injection/control chars fail closed.
+        const badEnvs = <Map<String, String>>[
+          <String, String>{'USERDOMAIN': 'CORP'},
+          <String, String>{'USERNAME': 'alice:(F)'},
+          <String, String>{'USERNAME': r'corp\alice'},
+          <String, String>{'USERNAME': 'alice*'},
+          <String, String>{'USERNAME': 'alice\n'},
+          <String, String>{'USERNAME': 'alice', 'USERDOMAIN': 'CORP:BAD'},
+          <String, String>{'USERNAME': 'alice', 'USERDOMAIN': 'CORP/BAD'},
+          <String, String>{'USERNAME': 'alice', 'USERDOMAIN': ' \n '},
+        ];
+        for (var i = 0; i < badEnvs.length; i++) {
+          final badEnv = badEnvs[i];
+          final badStore = FileSecretStore(
+            filePath: p.join(tempRoot.path, 'bad_id_$i', 'ai_secrets.json'),
+            environment: badEnv,
+            isWindowsOverride: true,
+            runProcess: (executable, arguments) => throw StateError(
+              'icacls must not be invoked for invalid identity: $arguments',
+            ),
+          );
+          await expectLater(
+            badStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-nope'),
+            throwsA(
+              isA<FileSystemException>().having(
+                (e) => e.message,
+                'message',
+                anyOf(contains('USERNAME'), contains('USERDOMAIN')),
+              ),
+            ),
+            reason: 'Expected invalid Windows identity $badEnv to fail closed',
+          );
+        }
+
+        // 4. Non-zero icacls exit on tmp file fails closed and cleans up tmp file.
+        final failAclDir = p.join(tempRoot.path, 'fail_win_tmp_acl');
+        final failAclPath = p.join(failAclDir, 'ai_secrets.json');
+        final failAclStore = FileSecretStore(
+          filePath: failAclPath,
+          environment: const <String, String>{'USERNAME': 'bob'},
+          isWindowsOverride: true,
+          runProcess: (executable, arguments) {
+            if (arguments.isNotEmpty &&
+                arguments[0].startsWith('$failAclPath.') &&
+                arguments[0].endsWith('.tmp')) {
+              return ProcessResult(0, 5, '', 'Access is denied.');
+            }
+            return ProcessResult(
+              0,
+              0,
+              '${arguments.first} bob:(OI)(CI)(F)\n',
+              '',
+            );
+          },
+        );
+        await expectLater(
+          failAclStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-nope'),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(File(failAclPath).existsSync(), isFalse);
+        expect(Directory(failAclDir).listSync(), isEmpty);
+
+        // 5. Non-zero icacls /reset exit on newly created parent dir fails closed.
+        final resetFailPath = p.join(
+          tempRoot.path,
+          'reset_fail_parent',
+          'ai_secrets.json',
+        );
+        final resetFailStore = FileSecretStore(
+          filePath: resetFailPath,
+          environment: const <String, String>{'USERNAME': 'alice'},
+          isWindowsOverride: true,
+          runProcess: (executable, arguments) {
+            if (arguments.contains('/reset')) {
+              return ProcessResult(0, 5, '', 'Access is denied.');
+            }
+            return ProcessResult(
+              0,
+              0,
+              '${arguments.first} alice:(OI)(CI)(F)\n',
+              '',
+            );
+          },
+        );
+        await expectLater(
+          resetFailStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-fail'),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(File(resetFailPath).existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'rejects broad well-known Windows principals case-insensitively',
+      () async {
+        const broadEnvs = <Map<String, String>>[
+          <String, String>{'USERNAME': 'Everyone'},
+          <String, String>{'username': 'everyone'},
+          <String, String>{'USERNAME': 'Users'},
+          <String, String>{'USERNAME': 'Authenticated Users'},
+          <String, String>{'USERDOMAIN': 'BUILTIN', 'USERNAME': 'Users'},
+          <String, String>{'USERNAME': 'World'},
+          <String, String>{'USERNAME': 'Anonymous Logon'},
+          <String, String>{'USERNAME': 'Administrators'},
+          <String, String>{'USERNAME': 'Guests'},
+          <String, String>{
+            'USERDOMAIN': 'BUILTIN',
+            'USERNAME': 'Administrators',
+          },
+          <String, String>{'USERDOMAIN': 'BUILTIN', 'USERNAME': 'Guests'},
+          <String, String>{
+            'USERDOMAIN': 'NT AUTHORITY',
+            'USERNAME': 'Authenticated Users',
+          },
+        ];
+        for (var i = 0; i < broadEnvs.length; i++) {
+          final broadEnv = broadEnvs[i];
+          final broadStore = FileSecretStore(
+            filePath: p.join(tempRoot.path, 'broad_$i', 'ai_secrets.json'),
+            environment: broadEnv,
+            isWindowsOverride: true,
+            runProcess: (executable, arguments) => throw StateError(
+              'icacls must not be invoked for broad principal: $arguments',
+            ),
+          );
+          await expectLater(
+            broadStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-nope'),
+            throwsA(
+              isA<FileSystemException>().having(
+                (e) => e.message,
+                'message',
+                contains('overly broad Windows principal'),
+              ),
+            ),
+            reason: 'Expected broad principal $broadEnv to be rejected',
+          );
+        }
+      },
+    );
+
+    test(
+      'readApiKey fails closed on non-owner Windows ACEs, empty icacls output, or non-zero exit code',
+      () async {
+        final dir = Directory(p.join(tempRoot.path, 'win_read_guard'))
+          ..createSync();
+        final secretPath = p.join(dir.path, 'ai_secrets.json');
+        File(secretPath).writeAsStringSync('{"parser_api_key":"sk-guarded"}');
+
+        for (final badAclOutput in <String>[
+          '$secretPath CORP\\alice:(F)\n'
+              '                BUILTIN\\Users:(R)\n',
+          '$secretPath CORP\\alice:(F)\n'
+              '                Everyone:(RX)\n',
+          '$secretPath CORP\\alice:(F)\n'
+              '                BUILTIN\\Administrators:(F)\n',
+          '$secretPath CORP\\alice:(F)\n'
+              '                NT AUTHORITY\\Authenticated Users:(R)\n',
+          '$secretPath CORP\\alice:(F)\n'
+              '                BUILTIN\\Guests:(R)\n',
+          '$secretPath CORP\\alice:(F)\n'
+              '                CORP\\mallory:(R)\n',
+          '',
+        ]) {
+          final badReadStore = FileSecretStore(
+            filePath: secretPath,
+            environment: const <String, String>{
+              'USERDOMAIN': 'CORP',
+              'USERNAME': 'alice',
+            },
+            isWindowsOverride: true,
+            runProcess: (executable, arguments) {
+              if (arguments.length == 1 && arguments[0] == dir.path) {
+                return ProcessResult(
+                  0,
+                  0,
+                  '${dir.path} CORP\\alice:(OI)(CI)(F)\n',
+                  '',
+                );
+              }
+              return ProcessResult(0, 0, badAclOutput, '');
+            },
+          );
+          await expectLater(
+            badReadStore.readApiKey(SecretStoreSlots.parserApiKey),
+            throwsA(isA<FileSystemException>()),
+            reason: 'Expected readApiKey to fail closed for ACL: $badAclOutput',
+          );
+        }
+
+        // Non-owner ACE on parent directory fails closed.
+        final badParentStore = FileSecretStore(
+          filePath: secretPath,
+          environment: const <String, String>{
+            'USERDOMAIN': 'CORP',
+            'USERNAME': 'alice',
+          },
+          isWindowsOverride: true,
+          runProcess: (executable, arguments) {
+            if (arguments.length == 1 && arguments[0] == dir.path) {
+              return ProcessResult(
+                0,
+                0,
+                '${dir.path} CORP\\alice:(OI)(CI)(F)\n'
+                    '                Everyone:(RX)\n',
+                '',
+              );
+            }
+            return ProcessResult(0, 0, '$secretPath CORP\\alice:(F)\n', '');
+          },
+        );
+        await expectLater(
+          badParentStore.readApiKey(SecretStoreSlots.parserApiKey),
+          throwsA(isA<FileSystemException>()),
+        );
+
+        // Non-zero icacls exit fails closed.
+        final nonZeroStore = FileSecretStore(
+          filePath: secretPath,
+          environment: const <String, String>{
+            'USERDOMAIN': 'CORP',
+            'USERNAME': 'alice',
+          },
+          isWindowsOverride: true,
+          runProcess: (executable, arguments) =>
+              ProcessResult(0, 5, '', 'Access is denied.'),
+        );
+        await expectLater(
+          nonZeroStore.readApiKey(SecretStoreSlots.parserApiKey),
+          throwsA(isA<FileSystemException>()),
+        );
+      },
+    );
+
+    test(
+      'supports SID-based *<SID> grant, rejects broad/invalid SIDs, and allows AAD/MSA same-user fallback without SID',
+      () async {
+        // 1. Valid SID-based grant (*<SID>) succeeds on write and read.
+        const userSid = 'S-1-12-1-1234567890-123456789-987654321-1001';
+        final sidInvocations = <(String, List<String>)>[];
+        final sidPath = p.join(tempRoot.path, 'sid_dir', 'ai_secrets.json');
+        final sidParent = p.dirname(sidPath);
+        final sidStore = FileSecretStore(
+          filePath: sidPath,
+          environment: const <String, String>{
+            'USERDOMAIN': 'DESKTOP-LOCAL',
+            'USERNAME': 'alice',
+          },
+          isWindowsOverride: true,
+          windowsUserSid: userSid,
+          runProcess: (executable, arguments) {
+            sidInvocations.add((executable, List<String>.from(arguments)));
+            final isDir = arguments.first == sidParent;
+            final rights = isDir ? '(OI)(CI)(F)' : '(F)';
+            return ProcessResult(
+              0,
+              0,
+              '${arguments.first} *$userSid:$rights\n',
+              '',
+            );
+          },
+        );
+        await sidStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-sid-ok');
+        expect(
+          await sidStore.readApiKey(SecretStoreSlots.parserApiKey),
+          equals('sk-sid-ok'),
+        );
+        expect(
+          sidInvocations.any((call) => call.$2.contains('*$userSid:(OI)(CI)F')),
+          isTrue,
+        );
+        expect(
+          sidInvocations.any((call) => call.$2.contains('*$userSid:(F)')),
+          isTrue,
+        );
+
+        // 2. Broad/invalid SIDs are rejected.
+        const badSids = <String>[
+          'S-1-1-0',
+          'S-1-5-11',
+          'S-1-5-32-544',
+          'S-1-5-32-545',
+          'not-a-sid',
+        ];
+        for (var i = 0; i < badSids.length; i++) {
+          final badSid = badSids[i];
+          final badSidStore = FileSecretStore(
+            filePath: p.join(tempRoot.path, 'bad_sid_$i', 'ai_secrets.json'),
+            environment: const <String, String>{'USERNAME': 'alice'},
+            isWindowsOverride: true,
+            windowsUserSid: badSid,
+            runProcess: (executable, arguments) => throw StateError(
+              'icacls must not be invoked for invalid SID: $arguments',
+            ),
+          );
+          await expectLater(
+            badSidStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-nope'),
+            throwsA(
+              isA<FileSystemException>().having(
+                (e) => e.message,
+                'message',
+                contains('Invalid or overly broad Windows user SID'),
+              ),
+            ),
+            reason: 'Expected invalid/broad SID $badSid to be rejected',
+          );
+        }
+
+        // 3. Without authoritative SID, AAD/MSA same-user principal avoids
+        // lockout while rejecting a different user under AzureAD.
+        const allowedPrincipals = <String>[
+          r'AzureAD\alice',
+          r'MicrosoftAccount\alice',
+        ];
+        for (var i = 0; i < allowedPrincipals.length; i++) {
+          final allowedPrincipal = allowedPrincipals[i];
+          final aadPath = p.join(tempRoot.path, 'aad_$i', 'ai_secrets.json');
+          final aadParent = p.dirname(aadPath);
+          final aadStore = FileSecretStore(
+            filePath: aadPath,
+            environment: const <String, String>{
+              'USERDOMAIN': 'DESKTOP-LOCAL',
+              'USERNAME': 'alice',
+            },
+            isWindowsOverride: true,
+            runProcess: (executable, arguments) {
+              final isDir = arguments.first == aadParent;
+              final rights = isDir ? '(OI)(CI)(F)' : '(F)';
+              return ProcessResult(
+                0,
+                0,
+                '${arguments.first} $allowedPrincipal:$rights\n',
+                '',
+              );
+            },
+          );
+          await aadStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-aad');
+          expect(
+            await aadStore.readApiKey(SecretStoreSlots.parserApiKey),
+            equals('sk-aad'),
+          );
+        }
+
+        final otherUserPath = p.join(
+          tempRoot.path,
+          'aad_mallory',
+          'ai_secrets.json',
+        );
+        File(otherUserPath)
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync('{"parser_api_key":"sk-secret"}');
+        final otherUserStore = FileSecretStore(
+          filePath: otherUserPath,
+          environment: const <String, String>{
+            'USERDOMAIN': 'DESKTOP-LOCAL',
+            'USERNAME': 'alice',
+          },
+          isWindowsOverride: true,
+          runProcess: (executable, arguments) => ProcessResult(
+            0,
+            0,
+            '${arguments.first} AzureAD\\mallory:(F)\n',
+            '',
+          ),
+        );
+        await expectLater(
+          otherUserStore.readApiKey(SecretStoreSlots.parserApiKey),
+          throwsA(isA<FileSystemException>()),
+        );
+      },
+    );
+
+    test(
+      'post-rename targetFile ACL failure and surviving broad parent ACE fail closed with FileSystemException without /reset',
+      () async {
+        // 1. Post-rename targetFile verification failure throws FileSystemException
+        // and never runs /reset on targetFile.
+        final badTargetPath = p.join(
+          tempRoot.path,
+          'bad_post_rename',
+          'ai_secrets.json',
+        );
+        final badTargetParent = p.dirname(badTargetPath);
+        final badTargetInvocations = <(String, List<String>)>[];
+        final badTargetStore = FileSecretStore(
+          filePath: badTargetPath,
+          environment: const <String, String>{
+            'USERDOMAIN': 'CORP',
+            'USERNAME': 'alice',
+          },
+          isWindowsOverride: true,
+          runProcess: (executable, arguments) {
+            badTargetInvocations.add((
+              executable,
+              List<String>.from(arguments),
+            ));
+            if (arguments.length == 1 && arguments[0] == badTargetPath) {
+              return ProcessResult(
+                0,
+                0,
+                '$badTargetPath CORP\\alice:(F)\n'
+                    '                Everyone:(R)\n',
+                '',
+              );
+            }
+            final isDir = arguments.first == badTargetParent;
+            final rights = isDir ? '(OI)(CI)(F)' : '(F)';
+            return ProcessResult(
+              0,
+              0,
+              '${arguments.first} CORP\\alice:$rights\n',
+              '',
+            );
+          },
+        );
+        await expectLater(
+          badTargetStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-bad'),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(
+          badTargetInvocations.any(
+            (call) =>
+                call.$2.length >= 2 &&
+                call.$2[0] == badTargetPath &&
+                call.$2.contains('/reset'),
+          ),
+          isFalse,
+        );
+
+        // 2. Pre-existing parent dir where broad ACEs survive hardening fails
+        // closed with FileSystemException and never runs /reset on parent dir.
+        final existingParent = Directory(
+          p.join(tempRoot.path, 'existing_broad_dir'),
+        )..createSync(recursive: true);
+        final survivingInvocations = <(String, List<String>)>[];
+        final survivingStore = FileSecretStore(
+          filePath: p.join(existingParent.path, 'ai_secrets.json'),
+          environment: const <String, String>{
+            'SystemRoot': r'C:\Windows',
+            'USERNAME': 'alice',
+          },
+          isWindowsOverride: true,
+          windowsUserSid: 'S-1-5-21-1000-2000-3000-1001',
+          runProcess: (exe, args) {
+            survivingInvocations.add((exe, List<String>.from(args)));
+            if (args.length == 1 && args.first == existingParent.path) {
+              return ProcessResult(
+                1,
+                0,
+                '${existingParent.path} Everyone:(RX)\n'
+                    '                  BUILTIN\\Users:(RX)\n',
+                '',
+              );
+            }
+            return ProcessResult(1, 0, 'processed 1 files', '');
+          },
+        );
+        await expectLater(
+          survivingStore.writeApiKey(
+            SecretStoreSlots.parserApiKey,
+            'sk-win-test',
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(
+          File(p.join(existingParent.path, 'ai_secrets.json')).existsSync(),
+          isFalse,
+        );
+        expect(existingParent.listSync(), isEmpty);
+        expect(
+          survivingInvocations.any(
+            (call) =>
+                call.$2.length >= 2 &&
+                call.$2[0] == existingParent.path &&
+                call.$2.contains('/remove') &&
+                call.$2.contains('Everyone') &&
+                call.$2.contains(r'BUILTIN\Users'),
+          ),
+          isTrue,
+        );
+        expect(
+          survivingInvocations.any(
+            (call) =>
+                call.$2.length >= 2 &&
+                call.$2[0] == existingParent.path &&
+                call.$2.contains('/reset'),
+          ),
+          isFalse,
+        );
+
+        // 3. Subsequent writeApiKey update on already-hardened parentDir + live
+        // targetFile never invokes /reset on parentDir, targetFile, or tmpFile.
+        final updatePath = p.join(
+          tempRoot.path,
+          'win_update_no_reset',
+          'ai_secrets.json',
+        );
+        final updateParent = p.dirname(updatePath);
+        final updateInvocations = <(String, List<String>)>[];
+        final updateStore = FileSecretStore(
+          filePath: updatePath,
+          environment: const <String, String>{
+            'USERDOMAIN': 'CORP',
+            'USERNAME': 'alice',
+          },
+          isWindowsOverride: true,
+          runProcess: (executable, arguments) {
+            updateInvocations.add((executable, List<String>.from(arguments)));
+            final isDir = arguments.first == updateParent;
+            final rights = isDir ? '(OI)(CI)(F)' : '(F)';
+            return ProcessResult(
+              0,
+              0,
+              '${arguments.first} CORP\\alice:$rights\n',
+              '',
+            );
+          },
+        );
+        await updateStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-first',
+        );
+        updateInvocations.clear();
+        await updateStore.writeApiKey(
+          SecretStoreSlots.triageApiKey,
+          'sk-second',
+        );
+        expect(
+          updateInvocations.any((call) => call.$2.contains('/reset')),
+          isFalse,
+          reason:
+              'Subsequent update must not invoke icacls /reset on already-hardened parentDir, live targetFile, or tmpFile',
         );
       },
     );
@@ -1501,6 +2405,318 @@ void main() {
             includeEnvFallback: false,
           ),
           isNull,
+        );
+      },
+    );
+
+    test(
+      'Linux secret-tool passes secrets strictly via stdin (never argv) and removes stale plaintext fallback',
+      () async {
+        final fileFallback = InMemorySecretStore(
+          environment: const <String, String>{},
+        );
+        await fileFallback.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-stale-plaintext',
+        );
+
+        final keychainMemory = <String, String>{};
+        final recordedCalls =
+            <({String exe, List<String> args, String? stdinPayload})>[];
+
+        final linuxStore = OsKeychainSecretStore(
+          fallback: fileFallback,
+          environment: const <String, String>{
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1000/bus',
+          },
+          isLinuxOverride: true,
+          isMacOSOverride: false,
+          executableOverride: '/usr/bin/secret-tool',
+          runProcess: (exe, args, {stdinPayload}) async {
+            recordedCalls.add((
+              exe: exe,
+              args: List<String>.from(args),
+              stdinPayload: stdinPayload,
+            ));
+            final slotIdx = args.indexOf('slot');
+            final slot = slotIdx >= 0 ? args[slotIdx + 1] : '';
+            if (args.isNotEmpty && args[0] == 'store') {
+              keychainMemory[slot] = stdinPayload ?? '';
+              return ProcessResult(0, 0, '', '');
+            }
+            if (args.isNotEmpty && args[0] == 'lookup') {
+              final val = keychainMemory[slot];
+              if (val == null) return ProcessResult(0, 1, '', '');
+              return ProcessResult(0, 0, '$val\n', '');
+            }
+            if (args.isNotEmpty && args[0] == 'clear') {
+              keychainMemory.remove(slot);
+              return ProcessResult(0, 0, '', '');
+            }
+            return ProcessResult(0, 1, '', 'unsupported');
+          },
+        );
+
+        await linuxStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-keychain-secret-123',
+        );
+        final storeCall = recordedCalls.first;
+        expect(storeCall.exe, equals('/usr/bin/secret-tool'));
+        expect(storeCall.stdinPayload, equals('sk-keychain-secret-123'));
+        expect(
+          storeCall.args.any((a) => a.contains('sk-keychain-secret-123')),
+          isFalse,
+        );
+        expect(
+          await fileFallback.readApiKey(
+            SecretStoreSlots.parserApiKey,
+            includeEnvFallback: false,
+          ),
+          isNull,
+        );
+        expect(
+          await linuxStore.readApiKey(SecretStoreSlots.parserApiKey),
+          equals('sk-keychain-secret-123'),
+        );
+
+        await linuxStore.deleteApiKey(SecretStoreSlots.parserApiKey);
+        expect(
+          await linuxStore.readApiKey(SecretStoreSlots.parserApiKey),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'clears stale keychain entry before fallback write, and fails closed if stale entry remains readable on write, delete, or blank write',
+      () async {
+        // 1. When keychain store fails, clearing stale keychain entry allows
+        // safe fallback without shadowing.
+        final fallback1 = InMemorySecretStore();
+        String? storedInKeychain = 'sk-old-revoked';
+        final clearOnFallbackStore = OsKeychainSecretStore(
+          fallback: fallback1,
+          environment: const <String, String>{
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1000/bus',
+          },
+          isLinuxOverride: true,
+          isMacOSOverride: false,
+          executableOverride: '/usr/bin/secret-tool',
+          runProcess: (exe, args, {stdinPayload}) async {
+            if (args.first == 'store') {
+              return ProcessResult(0, 1, '', 'denied');
+            }
+            if (args.first == 'clear') {
+              storedInKeychain = null;
+              return ProcessResult(0, 0, '', '');
+            }
+            if (args.first == 'lookup') {
+              if (storedInKeychain == null) return ProcessResult(0, 1, '', '');
+              return ProcessResult(0, 0, '$storedInKeychain\n', '');
+            }
+            return ProcessResult(0, 1, '', '');
+          },
+        );
+        await clearOnFallbackStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-new-rotated',
+        );
+        expect(storedInKeychain, isNull);
+        expect(
+          await clearOnFallbackStore.readApiKey(SecretStoreSlots.parserApiKey),
+          equals('sk-new-rotated'),
+        );
+
+        // 2. When both store and clear fail while stale entry remains readable,
+        // writeApiKey, deleteApiKey, and blank writeApiKey must all fail closed.
+        final fallback2 = InMemorySecretStore();
+        final stuckKeychainStore = OsKeychainSecretStore(
+          fallback: fallback2,
+          environment: const <String, String>{
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1000/bus',
+          },
+          isLinuxOverride: true,
+          isMacOSOverride: false,
+          executableOverride: '/usr/bin/secret-tool',
+          runProcess: (exe, args, {stdinPayload}) async {
+            if (args.first == 'store') return ProcessResult(0, 1, '', 'denied');
+            if (args.first == 'clear') return ProcessResult(0, 1, '', 'denied');
+            if (args.first == 'lookup') {
+              return ProcessResult(0, 0, 'sk-old-stuck\n', '');
+            }
+            return ProcessResult(0, 1, '', '');
+          },
+        );
+        await expectLater(
+          stuckKeychainStore.writeApiKey(
+            SecretStoreSlots.parserApiKey,
+            'sk-new-blocked',
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(
+          await fallback2.readApiKey(
+            SecretStoreSlots.parserApiKey,
+            includeEnvFallback: false,
+          ),
+          isNull,
+        );
+        await expectLater(
+          stuckKeychainStore.deleteApiKey(SecretStoreSlots.parserApiKey),
+          throwsA(isA<FileSystemException>()),
+        );
+        await expectLater(
+          stuckKeychainStore.writeApiKey(SecretStoreSlots.parserApiKey, ''),
+          throwsA(isA<FileSystemException>()),
+        );
+      },
+    );
+
+    test(
+      'serializes mixed-outcome concurrent writeApiKey calls without clobbering fallback',
+      () async {
+        final fallback = InMemorySecretStore(
+          environment: const <String, String>{},
+        );
+        final firstStoreStarted = Completer<void>();
+        final firstWriteCompleter = Completer<ProcessResult>();
+        var storeCallCount = 0;
+
+        final osStore = OsKeychainSecretStore(
+          fallback: fallback,
+          environment: const <String, String>{
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1000/bus',
+          },
+          isLinuxOverride: true,
+          isMacOSOverride: false,
+          executableOverride: '/usr/bin/secret-tool',
+          runProcess: (exe, args, {stdinPayload}) async {
+            if (args.isNotEmpty && args.first == 'store') {
+              storeCallCount++;
+              if (storeCallCount == 1) {
+                firstStoreStarted.complete();
+                return firstWriteCompleter.future;
+              }
+              return ProcessResult(1, 1, '', 'transient keychain failure');
+            }
+            if (args.isNotEmpty && args.first == 'clear') {
+              return ProcessResult(1, 0, '', '');
+            }
+            return ProcessResult(1, 1, '', 'not found');
+          },
+        );
+
+        // Write 1 succeeds in keychain and clears fallback; write 2 fails
+        // keychain and writes to fallback. Serialization must prevent write 1's
+        // cleanup from clobbering write 2's fallback value.
+        final w1 = osStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-one');
+        await firstStoreStarted.future;
+        final w2 = osStore.writeApiKey(SecretStoreSlots.parserApiKey, 'sk-two');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(storeCallCount, equals(1));
+        expect(
+          await fallback.readApiKey(
+            SecretStoreSlots.parserApiKey,
+            includeEnvFallback: false,
+          ),
+          isNull,
+        );
+        firstWriteCompleter.complete(ProcessResult(1, 0, '', ''));
+        await Future.wait<void>(<Future<void>>[w1, w2]);
+
+        expect(
+          await fallback.readApiKey(
+            SecretStoreSlots.parserApiKey,
+            includeEnvFallback: false,
+          ),
+          equals('sk-two'),
+        );
+      },
+    );
+
+    test(
+      'macOS security -i encodes quotes/spaces/backslashes in lyra:v1:b64 -X hex envelope and falls back when readback fails despite exit 0',
+      () async {
+        // 1. Quotes, spaces, and backslashes survive verbatim via -X <hex>
+        // wrapping the lyra:v1:b64:<base64url> envelope.
+        const trickySecret = "sk-abc'def\"ghi\\jkl mno";
+        final macFallback = InMemorySecretStore();
+        final macStdinPayloads = <String>[];
+        String? storedEnvelope;
+        final macStore = OsKeychainSecretStore(
+          fallback: macFallback,
+          environment: const <String, String>{},
+          isLinuxOverride: false,
+          isMacOSOverride: true,
+          executableOverride: '/usr/bin/security',
+          runProcess: (exe, args, {stdinPayload}) async {
+            if (args.isNotEmpty && args.first == '-i' && stdinPayload != null) {
+              macStdinPayloads.add(stdinPayload);
+              final hexToken = stdinPayload.trim().split(' -X ').last;
+              final decodedBytes = <int>[
+                for (var i = 0; i < hexToken.length; i += 2)
+                  int.parse(hexToken.substring(i, i + 2), radix: 16),
+              ];
+              storedEnvelope = utf8.decode(decodedBytes);
+              return ProcessResult(0, 0, '', '');
+            }
+            if (args.isNotEmpty && args.first == 'find-generic-password') {
+              if (storedEnvelope == null) return ProcessResult(0, 44, '', '');
+              return ProcessResult(0, 0, '$storedEnvelope\n', '');
+            }
+            return ProcessResult(0, 0, '', '');
+          },
+        );
+        await macStore.writeApiKey(SecretStoreSlots.parserApiKey, trickySecret);
+        expect(macStdinPayloads, hasLength(1));
+        expect(macStdinPayloads.single, contains(' -X '));
+        expect(macStdinPayloads.single, isNot(contains(' -w ')));
+        expect(macStdinPayloads.single, isNot(contains(trickySecret)));
+        expect(storedEnvelope, startsWith('lyra:v1:b64:'));
+        expect(
+          await macStore.readApiKey(SecretStoreSlots.parserApiKey),
+          equals(trickySecret),
+        );
+
+        // 2. macOS security -i returning exitCode 0 with failure stderr and
+        // unsuccessful readback must NOT delete fallback or treat write as persisted.
+        final stderrFallback = InMemorySecretStore();
+        await stderrFallback.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-existing-fallback',
+        );
+        final macStderrStore = OsKeychainSecretStore(
+          fallback: stderrFallback,
+          environment: const <String, String>{},
+          isLinuxOverride: false,
+          isMacOSOverride: true,
+          executableOverride: '/usr/bin/security',
+          runProcess: (exe, args, {stdinPayload}) async {
+            if (args.isNotEmpty && args.first == '-i') {
+              return ProcessResult(
+                0,
+                0,
+                '',
+                'security: SecKeychainItemAdd failed',
+              );
+            }
+            if (args.isNotEmpty && args.first == 'delete-generic-password') {
+              return ProcessResult(0, 44, '', '');
+            }
+            return ProcessResult(0, 44, '', '');
+          },
+        );
+        await macStderrStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-new-secret',
+        );
+        expect(
+          await stderrFallback.readApiKey(
+            SecretStoreSlots.parserApiKey,
+            includeEnvFallback: false,
+          ),
+          equals('sk-new-secret'),
         );
       },
     );
