@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:async' show FutureOr, unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals, setEquals;
@@ -9,22 +10,31 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/utils/unicode_normalizer.dart';
+import '../../design_system/contracts/lyra_contracts.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
+import '../../design_system/widgets/lyra_button.dart';
 import '../../design_system/widgets/lyra_splitter.dart';
+import '../../design_system/widgets/lyra_tooltip.dart';
 import '../../widgets/draggable_columns_overlay.dart';
 import '../common/batch_action_toolbar.dart';
 import '../common/context_menu_coordinator.dart';
 import '../common/library_view_mode_toggle.dart';
 import '../models/album.dart';
+import '../metadata_engine/ai_assistant_settings.dart';
+import '../metadata_engine/llm_metadata_parser_service.dart';
 import '../models/artist.dart';
 import '../models/track.dart';
 import '../services/music_service.dart';
 import '../settings/services/preferences_service.dart';
 import 'artist_card.dart';
+import 'artist_cleanup_workbench.dart';
 import 'artist_column.dart';
 import 'artist_list_row.dart';
 import 'artist_split_pane.dart';
+import 'merge_artist_dialog.dart';
+import 'split_artist_dialog.dart';
 
 export 'artist_column.dart';
 export 'artist_split_pane.dart'
@@ -40,6 +50,8 @@ export 'artist_split_pane.dart'
 /// desktop multi-selection.
 class ArtistsView extends StatefulWidget {
   final List<Artist> artists;
+  final List<Artist>? allCatalogArtists;
+  final Map<String, List<String>> aliasesByAlias;
   final MusicService? musicService;
   final ValueChanged<Artist>? onArtistSelected;
   final ValueChanged<Artist>? onPlayArtist;
@@ -53,6 +65,12 @@ class ArtistsView extends StatefulWidget {
   final ValueChanged<Artist>? onManageTags;
   final ValueChanged<Artist>? onManageArtwork;
   final ValueChanged<Artist>? onRenameArtist;
+  final ValueChanged<Artist>? onSplitArtist;
+  final ValueChanged<List<Artist>>? onBatchMergeArtists;
+  final VoidCallback? onOpenCleanupWorkbench;
+  final AiAssistantSettingsController? aiSettingsController;
+  final LlmMetadataParserService? llmParserService;
+  final FutureOr<void> Function()? onLibraryMutated;
   final ValueChanged<Artist>? onDeleteArtist;
   final ArtistViewMode? viewMode;
   final ValueChanged<ArtistViewMode>? onViewModeChanged;
@@ -102,6 +120,8 @@ class ArtistsView extends StatefulWidget {
   const ArtistsView({
     super.key,
     required this.artists,
+    this.allCatalogArtists,
+    this.aliasesByAlias = const {},
     this.musicService,
     this.onArtistSelected,
     this.onPlayArtist,
@@ -115,6 +135,12 @@ class ArtistsView extends StatefulWidget {
     this.onManageTags,
     this.onManageArtwork,
     this.onRenameArtist,
+    this.onSplitArtist,
+    this.onBatchMergeArtists,
+    this.onOpenCleanupWorkbench,
+    this.aiSettingsController,
+    this.llmParserService,
+    this.onLibraryMutated,
     this.onDeleteArtist,
     this.viewMode,
     this.onViewModeChanged,
@@ -171,6 +197,8 @@ class _ArtistsViewState extends State<ArtistsView> {
   late final ValueNotifier<double> _splitPaneWidthNotifier;
   late final ScrollController _splitListScrollController;
   late final FocusScopeNode _detailPaneFocusNode;
+  final _DeferredDisposeValueNotifier<int> _governancePropsVersion =
+      _DeferredDisposeValueNotifier<int>(0);
 
   bool get _isAnySplitColumnsOverlayShowing =>
       _splitWideColumnsOverlayController.isShowing ||
@@ -569,6 +597,27 @@ class _ArtistsViewState extends State<ArtistsView> {
         }
       });
     }
+
+    if (_isGovernanceDialogOpen &&
+        (!listEquals(oldWidget.artists, widget.artists) ||
+            !listEquals(
+              oldWidget.allCatalogArtists,
+              widget.allCatalogArtists,
+            ) ||
+            !identical(oldWidget.aliasesByAlias, widget.aliasesByAlias) ||
+            !identical(oldWidget.musicService, widget.musicService) ||
+            !identical(
+              oldWidget.aiSettingsController,
+              widget.aiSettingsController,
+            ) ||
+            !identical(oldWidget.llmParserService, widget.llmParserService) ||
+            oldWidget.onLibraryMutated != widget.onLibraryMutated)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _governancePropsVersion.value++;
+        }
+      });
+    }
   }
 
   @override
@@ -580,6 +629,7 @@ class _ArtistsViewState extends State<ArtistsView> {
     _splitPaneWidthNotifier.dispose();
     _splitListScrollController.dispose();
     _detailPaneFocusNode.dispose();
+    _governancePropsVersion.disposeWhenUnused();
     super.dispose();
   }
 
@@ -1102,6 +1152,9 @@ class _ArtistsViewState extends State<ArtistsView> {
                           onRename: widget.onRenameArtist != null
                               ? () => widget.onRenameArtist!(artist)
                               : null,
+                          onSplitArtist: _canSplitArtist(artist)
+                              ? () => _handleSplitArtist(artist)
+                              : null,
                           onDelete: widget.onDeleteArtist != null
                               ? () => widget.onDeleteArtist!(artist)
                               : null,
@@ -1242,6 +1295,9 @@ class _ArtistsViewState extends State<ArtistsView> {
                   onRenameArtist: widget.onRenameArtist != null
                       ? () => widget.onRenameArtist!(activeArtist)
                       : null,
+                  onSplitArtist: _canSplitArtist(activeArtist)
+                      ? () => _handleSplitArtist(activeArtist)
+                      : null,
                   onDeleteArtist: widget.onDeleteArtist != null
                       ? () => widget.onDeleteArtist!(activeArtist)
                       : null,
@@ -1358,6 +1414,9 @@ class _ArtistsViewState extends State<ArtistsView> {
                 onRename: widget.onRenameArtist != null
                     ? () => widget.onRenameArtist!(artist)
                     : null,
+                onSplitArtist: _canSplitArtist(artist)
+                    ? () => _handleSplitArtist(artist)
+                    : null,
                 onDelete: widget.onDeleteArtist != null
                     ? () => widget.onDeleteArtist!(artist)
                     : null,
@@ -1370,30 +1429,271 @@ class _ArtistsViewState extends State<ArtistsView> {
     );
   }
 
+  bool _isGovernanceDialogOpen = false;
+
+  bool get _canRunBuiltInGovernance =>
+      widget.musicService is ArtistGovernanceService &&
+      widget.onLibraryMutated != null;
+
+  bool _canSplitArtist(Artist artist) =>
+      widget.onSplitArtist != null ||
+      (_canRunBuiltInGovernance && trimUnicodeWhitespace(artist.id).isNotEmpty);
+
+  void _notifyLibraryMutated() {
+    final callback = widget.onLibraryMutated;
+    if (callback == null) return;
+    try {
+      final result = callback();
+      if (result is Future<Object?>) {
+        unawaited(
+          result.then<void>(
+            (_) {},
+            onError: (Object error, StackTrace stackTrace) {
+              FlutterError.reportError(
+                FlutterErrorDetails(
+                  exception: error,
+                  stack: stackTrace,
+                  library: 'lyra_artists',
+                  context: ErrorDescription(
+                    'while executing onLibraryMutated from ArtistsView',
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      }
+    } catch (error, stackTrace) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stackTrace,
+          library: 'lyra_artists',
+          context: ErrorDescription(
+            'while executing onLibraryMutated from ArtistsView',
+          ),
+        ),
+      );
+    }
+  }
+
+  void _showGovernanceDialog({
+    required String barrierLabel,
+    required bool barrierDismissible,
+    required Widget Function(BuildContext dialogCtx, VoidCallback closeDialog)
+    builder,
+  }) {
+    if (!_canRunBuiltInGovernance || _isGovernanceDialogOpen) return;
+    _isGovernanceDialogOpen = true;
+    try {
+      unawaited(
+        showArtistGovernanceDialog(
+          context: context,
+          barrierLabel: barrierLabel,
+          barrierDismissible: barrierDismissible,
+          builder: builder,
+        ).whenComplete(() {
+          _isGovernanceDialogOpen = false;
+        }),
+      );
+    } catch (_) {
+      _isGovernanceDialogOpen = false;
+      rethrow;
+    }
+  }
+
+  void _handleSplitArtist(Artist artist) {
+    if (widget.onSplitArtist != null) {
+      widget.onSplitArtist!(artist);
+      return;
+    }
+    if (!_canRunBuiltInGovernance || trimUnicodeWhitespace(artist.id).isEmpty) {
+      return;
+    }
+    final service = widget.musicService!;
+    _showGovernanceDialog(
+      barrierLabel: 'Split Artist',
+      barrierDismissible: false,
+      builder: (_, closeDialog) => SplitArtistDialog(
+        sourceArtist: artist,
+        allArtists: widget.allCatalogArtists ?? widget.artists,
+        aliasesByAlias: widget.aliasesByAlias,
+        musicService: service,
+        aiSettingsController: widget.aiSettingsController,
+        parserService: widget.llmParserService,
+        onCompleted: (_) => _notifyLibraryMutated(),
+        onClose: closeDialog,
+      ),
+    );
+  }
+
+  static List<Artist> _dedupeArtistsById(List<Artist> artists) {
+    final seenIds = <String>{};
+    final unique = <Artist>[];
+    for (final artist in artists) {
+      final trimmedId = trimUnicodeWhitespace(artist.id);
+      if (trimmedId.isEmpty || !seenIds.add(trimmedId)) continue;
+      unique.add(artist);
+    }
+    return unique;
+  }
+
+  void _handleBatchMergeArtists(List<Artist> selectedArtists) {
+    final uniqueArtists = _dedupeArtistsById(selectedArtists);
+    if (uniqueArtists.length < 2) return;
+    if (widget.onBatchMergeArtists != null) {
+      widget.onBatchMergeArtists!(uniqueArtists);
+      return;
+    }
+    if (!_canRunBuiltInGovernance) return;
+    final service = widget.musicService!;
+    _showGovernanceDialog(
+      barrierLabel: 'Merge Artists',
+      barrierDismissible: false,
+      builder: (_, closeDialog) => MergeArtistDialog(
+        selectedArtists: uniqueArtists,
+        musicService: service,
+        onCompleted: (_) {
+          if (mounted) {
+            setState(_clearSelection);
+          }
+          _notifyLibraryMutated();
+        },
+        onClose: closeDialog,
+      ),
+    );
+  }
+
+  void _handleOpenCleanupWorkbench() {
+    if (widget.onOpenCleanupWorkbench != null) {
+      widget.onOpenCleanupWorkbench!();
+      return;
+    }
+    if (!_canRunBuiltInGovernance) return;
+    final fallbackService = widget.musicService!;
+    _showGovernanceDialog(
+      barrierLabel: 'Clean Up Artists',
+      barrierDismissible: true,
+      builder: (_, closeDialog) => ValueListenableBuilder<int>(
+        valueListenable: _governancePropsVersion,
+        builder: (_, _, _) {
+          final liveService = widget.musicService is ArtistGovernanceService
+              ? widget.musicService!
+              : fallbackService;
+          return ArtistCleanupWorkbench(
+            artists: widget.allCatalogArtists ?? widget.artists,
+            aliasesByAlias: widget.aliasesByAlias,
+            musicService: liveService,
+            aiSettingsController: widget.aiSettingsController,
+            parserService: widget.llmParserService,
+            onLibraryMutated: widget.onLibraryMutated,
+            onClose: closeDialog,
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildBatchActionToolbar(
     List<Artist> selectedArtists,
     LyraThemeTokens tokens,
   ) {
-    return BatchActionToolbar(
-      selectedCount: selectedArtists.length,
-      onClearSelection: () {
-        setState(() {
-          _clearSelection();
-        });
-      },
-      onPlayNext: widget.onBatchPlayNext != null
-          ? () => widget.onBatchPlayNext!(selectedArtists)
-          : null,
-      onAddToQueue: widget.onBatchAddToQueue != null
-          ? () => widget.onBatchAddToQueue!(selectedArtists)
-          : null,
-      onAddToPlaylist: widget.onBatchAddToPlaylist != null
-          ? () => widget.onBatchAddToPlaylist!(selectedArtists)
-          : null,
-      onAddTag: widget.onBatchAddTag != null
-          ? () => widget.onBatchAddTag!(selectedArtists)
-          : null,
-      tokens: tokens,
+    final showMergeAction =
+        widget.onBatchMergeArtists != null || _canRunBuiltInGovernance;
+    final uniqueMergeArtists = _dedupeArtistsById(selectedArtists);
+    final canMerge = uniqueMergeArtists.length >= 2 && showMergeAction;
+    return Wrap(
+      spacing: LyraSpacing.sm,
+      runSpacing: LyraSpacing.xs,
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: BatchActionToolbar(
+            selectedCount: selectedArtists.length,
+            onClearSelection: () {
+              setState(() {
+                _clearSelection();
+              });
+            },
+            onPlayNext: widget.onBatchPlayNext != null
+                ? () => widget.onBatchPlayNext!(selectedArtists)
+                : null,
+            onAddToQueue: widget.onBatchAddToQueue != null
+                ? () => widget.onBatchAddToQueue!(selectedArtists)
+                : null,
+            onAddToPlaylist: widget.onBatchAddToPlaylist != null
+                ? () => widget.onBatchAddToPlaylist!(selectedArtists)
+                : null,
+            onAddTag: widget.onBatchAddTag != null
+                ? () => widget.onBatchAddTag!(selectedArtists)
+                : null,
+            tokens: tokens,
+          ),
+        ),
+        if (showMergeAction)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final scaledFontSize = MediaQuery.textScalerOf(
+                context,
+              ).scale(14.0);
+              final buttonHeight = scaledFontSize > 14.0
+                  ? math.max(36.0, scaledFontSize * 1.5 + 14.0)
+                  : 36.0;
+              final maxLabelWidth = constraints.hasBoundedWidth
+                  ? math.max(48.0, constraints.maxWidth - 88.0)
+                  : double.infinity;
+              return Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: LyraSpacing.md,
+                  vertical: LyraSpacing.sm,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.card,
+                  borderRadius: LyraRadius.xlRadius,
+                  border: Border.all(color: tokens.border, width: 1.0),
+                  boxShadow:
+                      (LyraDesignSystemScope.maybeOf(context)?.performance ??
+                              const LyraPerformanceConfig.high())
+                          .shadows([
+                            BoxShadow(
+                              color: tokens.isDark
+                                  ? LyraColors.charcoal950.withValues(
+                                      alpha: 0.4,
+                                    )
+                                  : LyraColors.zinc950.withValues(alpha: 0.14),
+                              blurRadius: 16.0,
+                              offset: const Offset(0, 6),
+                            ),
+                          ]),
+                ),
+                child: LyraTooltip(
+                  message: canMerge
+                      ? 'Merge selected artists into one canonical artist'
+                      : 'Select at least 2 artists to merge',
+                  child: LyraButton.outline(
+                    key: const Key('batch_merge_artists_button'),
+                    size: LyraButtonSize.sm,
+                    height: buttonHeight,
+                    onPressed: canMerge
+                        ? () => _handleBatchMergeArtists(selectedArtists)
+                        : null,
+                    leading: const Icon(LucideIcons.gitMerge, size: 15.0),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxLabelWidth),
+                      child: const Text(
+                        'Merge Artists...',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+      ],
     );
   }
 
@@ -1471,44 +1771,114 @@ class _ArtistsViewState extends State<ArtistsView> {
                       );
                     }
                   : null,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: LyraSpacing.xl,
-                  vertical: LyraSpacing.lg,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Artists',
-                            style: LyraTypography.h2(tokens),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: LyraSpacing.xs),
-                          Text(
-                            '${widget.artists.length} performers, composers, and ensembles',
-                            style: LyraTypography.muted(tokens),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
+              child: LayoutBuilder(
+                builder: (context, headerConstraints) {
+                  final scaledHeaderFontSize = MediaQuery.textScalerOf(
+                    context,
+                  ).scale(14.0);
+                  final isLargeText = scaledHeaderFontSize > 16.0;
+                  final cleanupButtonHeight = scaledHeaderFontSize > 14.0
+                      ? math.max(36.0, scaledHeaderFontSize * 1.5 + 14.0)
+                      : 36.0;
+                  final isCompactHeader =
+                      headerConstraints.maxWidth < 620.0 ||
+                      (isLargeText && headerConstraints.maxWidth < 820.0);
+                  final horizontalPad = headerConstraints.maxWidth < 460.0
+                      ? LyraSpacing.md
+                      : LyraSpacing.xl;
+                  final showCleanupButton =
+                      widget.onOpenCleanupWorkbench != null ||
+                      _canRunBuiltInGovernance;
+                  final titleColumn = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Artists',
+                        style: LyraTypography.h2(tokens),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
+                      const SizedBox(height: LyraSpacing.xs),
+                      Text(
+                        '${widget.artists.length} performers, composers, and ensembles',
+                        style: LyraTypography.muted(tokens),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  );
+                  final maxCleanupLabelWidth = math.max(
+                    48.0,
+                    isCompactHeader
+                        ? headerConstraints.maxWidth - horizontalPad * 2 - 64.0
+                        : headerConstraints.maxWidth -
+                              horizontalPad * 2 -
+                              300.0,
+                  );
+                  final cleanupButton = showCleanupButton
+                      ? LyraButton.outline(
+                          key: const Key('artists_cleanup_button'),
+                          size: LyraButtonSize.sm,
+                          height: cleanupButtonHeight,
+                          onPressed: _handleOpenCleanupWorkbench,
+                          leading: const Icon(
+                            LucideIcons.listChecks,
+                            size: 15.0,
+                          ),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: maxCleanupLabelWidth,
+                            ),
+                            child: const Text(
+                              'Clean Up Artists',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                      : null;
+                  final modeToggle = ArtistViewModeToggle(
+                    key: const Key('artists_view_mode_toggle'),
+                    mode: _effectiveViewMode,
+                    onModeChanged: _handleViewModeChanged,
+                    listButtonKey: const Key('artists_view_mode_list'),
+                    splitButtonKey: const Key('artists_view_mode_split'),
+                    cardButtonKey: const Key('artists_view_mode_card'),
+                  );
+
+                  return Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: horizontalPad,
+                      vertical: LyraSpacing.lg,
                     ),
-                    const SizedBox(width: LyraSpacing.md),
-                    ArtistViewModeToggle(
-                      key: const Key('artists_view_mode_toggle'),
-                      mode: _effectiveViewMode,
-                      onModeChanged: _handleViewModeChanged,
-                      listButtonKey: const Key('artists_view_mode_list'),
-                      splitButtonKey: const Key('artists_view_mode_split'),
-                      cardButtonKey: const Key('artists_view_mode_card'),
-                    ),
-                  ],
-                ),
+                    child: isCompactHeader
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              titleColumn,
+                              const SizedBox(height: LyraSpacing.sm),
+                              Wrap(
+                                spacing: LyraSpacing.sm,
+                                runSpacing: LyraSpacing.xs,
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [?cleanupButton, modeToggle],
+                              ),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              Expanded(child: titleColumn),
+                              const SizedBox(width: LyraSpacing.md),
+                              if (cleanupButton != null) ...[
+                                cleanupButton,
+                                const SizedBox(width: LyraSpacing.sm),
+                              ],
+                              modeToggle,
+                            ],
+                          ),
+                  );
+                },
               ),
             ),
 
@@ -1556,5 +1926,33 @@ class _ArtistsViewState extends State<ArtistsView> {
         ),
       ],
     );
+  }
+}
+
+/// [ValueNotifier] whose disposal is deferred until all active listeners have
+/// detached (for example, when a root-navigator governance dialog outlives the
+/// [ArtistsView] state that opened it).
+class _DeferredDisposeValueNotifier<T> extends ValueNotifier<T> {
+  _DeferredDisposeValueNotifier(super.value);
+
+  bool _disposeRequested = false;
+  bool _isDisposed = false;
+
+  void disposeWhenUnused() {
+    _disposeRequested = true;
+    if (!_isDisposed && !hasListeners) {
+      _isDisposed = true;
+      super.dispose();
+    }
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    if (_isDisposed) return;
+    super.removeListener(listener);
+    if (_disposeRequested && !hasListeners) {
+      _isDisposed = true;
+      super.dispose();
+    }
   }
 }

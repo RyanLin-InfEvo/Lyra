@@ -26,6 +26,7 @@ class ArtistCard extends StatefulWidget {
   final VoidCallback? onManageTags;
   final VoidCallback? onManageArtwork;
   final VoidCallback? onRename;
+  final VoidCallback? onSplitArtist;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
   final bool isSelected;
@@ -41,6 +42,7 @@ class ArtistCard extends StatefulWidget {
     this.onManageTags,
     this.onManageArtwork,
     this.onRename,
+    this.onSplitArtist,
     this.onDelete,
     required this.tokens,
     this.isSelected = false,
@@ -130,6 +132,7 @@ class _ArtistCardState extends State<ArtistCard> {
           onManageTags: widget.onManageTags,
           onManageArtwork: widget.onManageArtwork,
           onRename: widget.onRename,
+          onSplitArtist: widget.onSplitArtist,
           onDelete: widget.onDelete,
         ),
         child: Semantics(

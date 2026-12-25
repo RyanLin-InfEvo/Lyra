@@ -331,6 +331,7 @@ List<Widget> buildArtistContextMenuItems({
   VoidCallback? onManageTags,
   VoidCallback? onManageArtwork,
   VoidCallback? onRename,
+  VoidCallback? onSplitArtist,
   VoidCallback? onDelete,
 }) {
   final items = <Widget>[
@@ -372,6 +373,12 @@ List<Widget> buildArtistContextMenuItems({
         leading: const Icon(LucideIcons.pencil, size: 16.0),
         onPressed: onRename,
         child: const Text('Rename...'),
+      ),
+    if (onSplitArtist != null)
+      ShadContextMenuItem(
+        leading: const Icon(LucideIcons.gitFork, size: 16.0),
+        onPressed: onSplitArtist,
+        child: const Text('Split / Normalize Artist...'),
       ),
   ];
   if (onDelete != null) {
@@ -571,6 +578,7 @@ class ArtistSplitDetailPane extends StatefulWidget {
   final VoidCallback? onManageArtistTags;
   final VoidCallback? onManageArtistArtwork;
   final VoidCallback? onRenameArtist;
+  final VoidCallback? onSplitArtist;
   final VoidCallback? onDeleteArtist;
   final ValueChanged<Album>? onAlbumSelected;
   final void Function(Album album, List<Track> tracks)? onPlayAlbum;
@@ -604,6 +612,7 @@ class ArtistSplitDetailPane extends StatefulWidget {
     this.onManageArtistTags,
     this.onManageArtistArtwork,
     this.onRenameArtist,
+    this.onSplitArtist,
     this.onDeleteArtist,
     this.onAlbumSelected,
     this.onPlayAlbum,
@@ -698,6 +707,7 @@ class _ArtistSplitDetailPaneState extends State<ArtistSplitDetailPane> {
         widget.onManageArtistTags != null ||
         widget.onManageArtistArtwork != null ||
         widget.onRenameArtist != null ||
+        widget.onSplitArtist != null ||
         widget.onDeleteArtist != null ||
         artist.id.isNotEmpty;
 
@@ -780,6 +790,7 @@ class _ArtistSplitDetailPaneState extends State<ArtistSplitDetailPane> {
                             onManageTags: widget.onManageArtistTags,
                             onManageArtwork: widget.onManageArtistArtwork,
                             onRename: widget.onRenameArtist,
+                            onSplitArtist: widget.onSplitArtist,
                             onDelete: widget.onDeleteArtist,
                           ),
                     ),

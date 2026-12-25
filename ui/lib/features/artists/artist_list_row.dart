@@ -30,6 +30,7 @@ class ArtistListRow extends StatefulWidget {
   final VoidCallback? onManageTags;
   final VoidCallback? onManageArtwork;
   final VoidCallback? onRename;
+  final VoidCallback? onSplitArtist;
   final VoidCallback? onDelete;
   final LyraThemeTokens tokens;
 
@@ -49,6 +50,7 @@ class ArtistListRow extends StatefulWidget {
     this.onManageTags,
     this.onManageArtwork,
     this.onRename,
+    this.onSplitArtist,
     this.onDelete,
     required this.tokens,
   });
@@ -257,6 +259,7 @@ class _ArtistListRowState extends State<ArtistListRow> {
           onManageTags: widget.onManageTags,
           onManageArtwork: widget.onManageArtwork,
           onRename: widget.onRename,
+          onSplitArtist: widget.onSplitArtist,
           onDelete: widget.onDelete,
         ),
         child: Semantics(
