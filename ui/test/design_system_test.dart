@@ -404,6 +404,73 @@ void main() {
       },
     );
 
+    testWidgets(
+      'LyraDialog close button respects PopScope(canPop: false) via maybePop and dismisses when canPop is true',
+      (tester) async {
+        final canPopNotifier = ValueNotifier<bool>(false);
+        addTearDown(canPopNotifier.dispose);
+        final popInvocations = <bool>[];
+
+        await tester.pumpWidget(
+          _buildTestApp(
+            child: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () {
+                  final scope = LyraDesignSystemScope.of(ctx);
+                  showDialog<void>(
+                    context: ctx,
+                    builder: (dlgCtx) => LyraDesignSystemScope(
+                      factory: scope.factory,
+                      tokens: scope.tokens,
+                      themeModeNotifier: scope.themeModeNotifier,
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: canPopNotifier,
+                        builder: (context, canPop, _) => PopScope(
+                          canPop: canPop,
+                          onPopInvokedWithResult: (didPop, result) {
+                            popInvocations.add(didPop);
+                          },
+                          child: const LyraDialog(
+                            title: Text('Guarded Dialog'),
+                            child: Text('Unsaved Changes'),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open Guarded Dialog'),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open Guarded Dialog'));
+        await tester.pumpAndSettle();
+        expect(find.text('Guarded Dialog'), findsOneWidget);
+
+        final closeIcon = find.descendant(
+          of: find.byType(LyraDialog),
+          matching: find.byIcon(LucideIcons.x),
+        );
+        expect(closeIcon, findsOneWidget);
+
+        // With canPop == false, maybePop() vetoes dismissal and fires callback.
+        await tester.tap(closeIcon);
+        await tester.pumpAndSettle();
+        expect(find.text('Guarded Dialog'), findsOneWidget);
+        expect(popInvocations, equals([false]));
+
+        // Once canPop == true, close button dismisses the dialog.
+        canPopNotifier.value = true;
+        await tester.pumpAndSettle();
+        await tester.tap(closeIcon);
+        await tester.pumpAndSettle();
+        expect(find.text('Guarded Dialog'), findsNothing);
+        expect(popInvocations, equals([false, true]));
+      },
+    );
+
     testWidgets('LyraBadge renders variants correctly', (tester) async {
       await tester.pumpWidget(
         _buildTestApp(
@@ -1046,6 +1113,59 @@ void main() {
         expect(find.text('Hover Target'), findsOneWidget);
         expect(find.byTooltip('Information Tooltip'), findsOneWidget);
         expect(find.byType(LyraTooltip), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'LyraTooltip forwards excludeFromSemantics to underlying Tooltip and semantics tree',
+      (tester) async {
+        final semanticsHandle = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              child: const Column(
+                children: [
+                  LyraTooltip(
+                    message: 'Default Semantics Tooltip',
+                    child: Text('Default Target'),
+                  ),
+                  LyraTooltip(
+                    message: 'Excluded Semantics Tooltip',
+                    excludeFromSemantics: true,
+                    child: Text('Excluded Target'),
+                  ),
+                ],
+              ),
+            ),
+          );
+
+          final defaultTooltip = tester.widget<Tooltip>(
+            find.ancestor(
+              of: find.text('Default Target'),
+              matching: find.byType(Tooltip),
+            ),
+          );
+          final excludedTooltip = tester.widget<Tooltip>(
+            find.ancestor(
+              of: find.text('Excluded Target'),
+              matching: find.byType(Tooltip),
+            ),
+          );
+
+          expect(defaultTooltip.excludeFromSemantics, isFalse);
+          expect(excludedTooltip.excludeFromSemantics, isTrue);
+
+          final defaultSemantics = tester.getSemantics(
+            find.text('Default Target'),
+          );
+          final excludedSemantics = tester.getSemantics(
+            find.text('Excluded Target'),
+          );
+          expect(defaultSemantics.tooltip, equals('Default Semantics Tooltip'));
+          expect(excludedSemantics.tooltip, isEmpty);
+        } finally {
+          semanticsHandle.dispose();
+        }
       },
     );
 

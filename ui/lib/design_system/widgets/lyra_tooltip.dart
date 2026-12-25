@@ -13,6 +13,7 @@ class LyraTooltip extends StatelessWidget {
   final FocusNode? focusNode;
   final Duration? waitDuration;
   final Duration? showDuration;
+  final bool excludeFromSemantics;
 
   const LyraTooltip({
     super.key,
@@ -21,6 +22,7 @@ class LyraTooltip extends StatelessWidget {
     this.focusNode,
     this.waitDuration,
     this.showDuration,
+    this.excludeFromSemantics = false,
   });
 
   @override
@@ -34,6 +36,7 @@ class LyraTooltip extends StatelessWidget {
       focusNode: focusNode,
       waitDuration: waitDuration,
       showDuration: showDuration,
+      excludeFromSemantics: excludeFromSemantics,
       child: child,
     );
   }

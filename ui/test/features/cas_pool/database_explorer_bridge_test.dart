@@ -1,9 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/core/bridge/mock_lyra_bridge.dart';
 import 'package:ui/design_system/contracts/lyra_contracts.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
@@ -12,6 +16,113 @@ import 'package:ui/design_system/tokens/lyra_tokens.dart';
 import 'package:ui/features/cas_pool/controllers/database_explorer_controller.dart';
 import 'package:ui/features/cas_pool/models/database_stats.dart';
 import 'package:ui/features/cas_pool/widgets/database_explorer_tab.dart';
+
+typedef _StubHandler =
+    FutureOr<Map<String, dynamic>> Function(Map<String, dynamic>? params);
+
+class _RecordedCall {
+  final String action;
+  final Map<String, dynamic>? params;
+
+  const _RecordedCall(this.action, this.params);
+}
+
+/// Lightweight in-memory [LyraBridge] stub decoupled from `MockLyraBridge`.
+class _StubLyraBridge implements LyraBridge {
+  final Map<String, _StubHandler> _handlers = {};
+  final List<_RecordedCall> calls = [];
+
+  void on(String action, _StubHandler handler) {
+    _handlers[action] = handler;
+  }
+
+  @override
+  bool get isMockMode => true;
+
+  @override
+  bool get isInitialized => true;
+
+  @override
+  Stream<Map<String, dynamic>> get events => const Stream.empty();
+
+  @override
+  Future<void> initialize({
+    String? storageRoot,
+    String? dynamicLibraryPath,
+    bool enableMockFallback = true,
+    bool forceMock = false,
+  }) async {}
+
+  @override
+  Future<Map<String, dynamic>> executeCommand(
+    String action, [
+    Map<String, dynamic>? params,
+  ]) async {
+    calls.add(
+      _RecordedCall(
+        action,
+        params == null ? null : Map<String, dynamic>.from(params),
+      ),
+    );
+    final handler = _handlers[action];
+    if (handler == null) {
+      throw StateError('No stub registered for action "$action"');
+    }
+    return await handler(params);
+  }
+
+  @override
+  Future<Map<String, dynamic>> rawDispatch(
+    Map<dynamic, dynamic> requestPayload,
+  ) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<Map<String, dynamic>> listAudioDevices() {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<Map<String, dynamic>> setAudioOutputDevice(String deviceId) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
+
+Map<String, dynamic> _stubDbStatsResponse() => {
+  'code': 200,
+  'status': 'success',
+  'data': {
+    'database_path': '/tmp/lyra/lyra.db',
+    'database_size_bytes': 1048576,
+    'wal_size_bytes': 0,
+    'wal_uncommitted_pages': 0,
+    'reclaimable_size_bytes': 0,
+    'integrity_status': 'OK',
+    'page_size_bytes': 4096,
+    'page_count': 256,
+    'schema_version': 3,
+    'sqlite_version': '3.46.0',
+    'journal_mode': 'WAL',
+    'tables': [
+      {
+        'table_name': 'Artist',
+        'record_count': 1,
+        'role': 'Creator & Performer Entities',
+        'is_junction': false,
+      },
+      {
+        'table_name': 'Artist_Alias',
+        'record_count': 2,
+        'role': 'Artist Name Aliases & Legal Names',
+        'is_junction': false,
+      },
+    ],
+  },
+};
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -179,14 +290,15 @@ void main() {
     );
   });
 
-  group('DatabaseExplorerTab 20-Table Semantic & Junction Icon Tests', () {
+  group('DatabaseExplorerTab 21-Table Semantic & Junction Icon Tests', () {
     test(
-      'all 7 junction tables use LucideIcons.link2 and 13 primary tables have distinct semantic icons',
+      'all 7 junction tables use LucideIcons.link2 and 14 primary tables have distinct semantic icons',
       () {
         final primaryTables = [
           'Entity',
           'Track',
           'Artist',
+          'Artist_Alias',
           'Album',
           'Work',
           'Playlist',
@@ -218,7 +330,11 @@ void main() {
           expect(icon, isNot(equals(LucideIcons.table)));
           primaryIcons.add(icon);
         }
-        expect(primaryIcons.length, equals(13));
+        expect(primaryIcons.length, equals(14));
+        expect(
+          DatabaseExplorerTab.iconForTable('Artist_Alias', isJunction: false),
+          equals(LucideIcons.atSign),
+        );
 
         for (final table in junctionTables) {
           final icon = DatabaseExplorerTab.iconForTable(
@@ -279,6 +395,7 @@ void main() {
           dropdown.items.map((i) => i.value),
           containsAll([
             'Entity',
+            'Artist_Alias',
             'System_Config',
             'Audio_Asset',
             'Entity_Text',
@@ -362,6 +479,346 @@ void main() {
         expect(find.text('pcm_1'), findsOneWidget);
         expect(find.text('pcm_2'), findsOneWidget);
         expect(find.text('shared_file_hash_001'), findsNWidgets(2));
+      },
+    );
+  });
+
+  group('Artist_Alias Regression Tests (Lightweight LyraBridge Stub)', () {
+    test(
+      'defaultTables and availableTables include Artist_Alias when tableStats is empty',
+      () {
+        expect(DatabaseExplorerController.defaultTables.length, equals(21));
+        final artistIndex = DatabaseExplorerController.defaultTables.indexOf(
+          'Artist',
+        );
+        expect(artistIndex, greaterThanOrEqualTo(0));
+        expect(
+          DatabaseExplorerController.defaultTables[artistIndex + 1],
+          equals('Artist_Alias'),
+        );
+
+        final stubBridge = _StubLyraBridge();
+        final controller = DatabaseExplorerController(bridge: stubBridge);
+        addTearDown(controller.dispose);
+        expect(controller.tableStats, isEmpty);
+        expect(controller.availableTables.length, equals(21));
+        expect(controller.availableTables, contains('Artist_Alias'));
+        expect(stubBridge.calls, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Artist_Alias context menu navigates to Artist table filtered by artist_id and uses formatted headers and widths',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final stubBridge = _StubLyraBridge()
+          ..on('db.stats', (_) => _stubDbStatsResponse())
+          ..on('db.browse_table', (params) {
+            final table = params?['table'] as String?;
+            final search = (params?['search'] as String?) ?? '';
+            if (table == 'Artist_Alias') {
+              return {
+                'code': 200,
+                'status': 'success',
+                'data': {
+                  'table': 'Artist_Alias',
+                  'columns': [
+                    'id',
+                    'artist_id',
+                    'alias_name',
+                    'alias_normalized',
+                    'source',
+                    'created_at',
+                  ],
+                  'rows': [
+                    {
+                      'id': 'alias-001',
+                      'artist_id': 'art-001',
+                      'alias_name': 'Miles Dewey Davis III',
+                      'alias_normalized': 'miles dewey davis iii',
+                      'source': 'manual',
+                      'created_at': '2026-01-01T00:00:00Z',
+                    },
+                  ],
+                  'total': 1,
+                  'table_total': 1,
+                  'offset': 0,
+                  'limit': 50,
+                },
+              };
+            }
+            if (table == 'Artist') {
+              final allRows = [
+                {
+                  'id': 'art-001',
+                  'name': 'Miles Davis',
+                  'musicbrainz_id': null,
+                  'spotify_id': null,
+                  'ytm_id': null,
+                },
+                {
+                  'id': 'art-002',
+                  'name': 'John Coltrane',
+                  'musicbrainz_id': null,
+                  'spotify_id': null,
+                  'ytm_id': null,
+                },
+              ];
+              final filtered = search.isEmpty
+                  ? allRows
+                  : allRows
+                        .where(
+                          (r) => r.values.any(
+                            (v) =>
+                                v != null &&
+                                v.toString().toLowerCase().contains(
+                                  search.toLowerCase(),
+                                ),
+                          ),
+                        )
+                        .toList();
+              return {
+                'code': 200,
+                'status': 'success',
+                'data': {
+                  'table': 'Artist',
+                  'columns': [
+                    'id',
+                    'name',
+                    'musicbrainz_id',
+                    'spotify_id',
+                    'ytm_id',
+                  ],
+                  'rows': filtered,
+                  'total': filtered.length,
+                  'table_total': allRows.length,
+                  'offset': 0,
+                  'limit': 50,
+                },
+              };
+            }
+            throw StateError('Unexpected table in stub: $table');
+          });
+
+        final controller = DatabaseExplorerController(
+          bridge: stubBridge,
+          initialTable: 'Artist_Alias',
+        );
+        addTearDown(controller.dispose);
+        await controller.loadStats();
+        await controller.loadTableData();
+
+        final tokens = LyraThemeTokens.dark();
+        final shadTheme = ShadThemeData(
+          brightness: Brightness.dark,
+          colorScheme: const ShadZincColorScheme.dark(),
+        );
+        final themeModeNotifier = ValueNotifier(ThemeMode.dark);
+        addTearDown(themeModeNotifier.dispose);
+
+        await tester.pumpWidget(
+          ShadApp(
+            debugShowCheckedModeBanner: false,
+            home: ShadTheme(
+              data: shadTheme,
+              child: LyraDesignSystemScope(
+                factory: const ShadcnFactory(),
+                tokens: tokens,
+                themeModeNotifier: themeModeNotifier,
+                child: Scaffold(
+                  body: DatabaseExplorerTab(controller: controller),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(controller.selectedTable, equals('Artist_Alias'));
+        expect(find.text('Artist ID'), findsOneWidget);
+        expect(
+          tester
+              .getSize(
+                find
+                    .ancestor(
+                      of: find.text('Artist ID'),
+                      matching: find.byType(Container),
+                    )
+                    .first,
+              )
+              .width,
+          equals(280.0),
+        );
+        expect(
+          tester
+              .getSize(
+                find
+                    .ancestor(
+                      of: find.text('Alias Name'),
+                      matching: find.byType(Container),
+                    )
+                    .first,
+              )
+              .width,
+          equals(220.0),
+        );
+        expect(
+          tester
+              .getSize(
+                find
+                    .ancestor(
+                      of: find.text('Alias Normalized'),
+                      matching: find.byType(Container),
+                    )
+                    .first,
+              )
+              .width,
+          equals(220.0),
+        );
+
+        final aliasCell = find.text('Miles Dewey Davis III');
+        expect(aliasCell, findsOneWidget);
+
+        // Right-click alias row to open FK navigation context menu
+        await tester.tap(
+          aliasCell,
+          buttons: kSecondaryMouseButton,
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('View in Artist Table'), findsOneWidget);
+        await tester.tap(find.text('View in Artist Table'));
+        await tester.pumpAndSettle();
+
+        expect(controller.selectedTable, equals('Artist'));
+        expect(controller.searchQuery, equals('art-001'));
+        expect(find.text('Miles Davis'), findsOneWidget);
+        expect(find.text('John Coltrane'), findsNothing);
+        expect(
+          stubBridge.calls.where(
+            (c) =>
+                c.action == 'db.browse_table' &&
+                c.params?['table'] == 'Artist' &&
+                c.params?['search'] == 'art-001',
+          ),
+          isNotEmpty,
+        );
+      },
+    );
+
+    testWidgets(
+      'Artist_Alias context menu omits View in Artist Table when artist_id is null or blank',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final stubBridge = _StubLyraBridge()
+          ..on('db.stats', (_) => _stubDbStatsResponse())
+          ..on('db.browse_table', (params) {
+            final table = params?['table'] as String?;
+            if (table != 'Artist_Alias') {
+              throw StateError('Unexpected table in stub: $table');
+            }
+            return {
+              'code': 200,
+              'status': 'success',
+              'data': {
+                'table': 'Artist_Alias',
+                'columns': [
+                  'id',
+                  'artist_id',
+                  'alias_name',
+                  'alias_normalized',
+                  'source',
+                  'created_at',
+                ],
+                'rows': [
+                  {
+                    'id': 'alias-null',
+                    'artist_id': null,
+                    'alias_name': 'Null Artist Alias',
+                    'alias_normalized': 'null artist alias',
+                    'source': 'manual',
+                    'created_at': '2026-01-01T00:00:00Z',
+                  },
+                  {
+                    'id': 'alias-blank',
+                    'artist_id': '   ',
+                    'alias_name': 'Blank Artist Alias',
+                    'alias_normalized': 'blank artist alias',
+                    'source': 'manual',
+                    'created_at': '2026-01-01T00:00:00Z',
+                  },
+                ],
+                'total': 2,
+                'table_total': 2,
+                'offset': 0,
+                'limit': 50,
+              },
+            };
+          });
+
+        final controller = DatabaseExplorerController(
+          bridge: stubBridge,
+          initialTable: 'Artist_Alias',
+        );
+        addTearDown(controller.dispose);
+        await controller.loadStats();
+        await controller.loadTableData();
+
+        final tokens = LyraThemeTokens.dark();
+        final shadTheme = ShadThemeData(
+          brightness: Brightness.dark,
+          colorScheme: const ShadZincColorScheme.dark(),
+        );
+        final themeModeNotifier = ValueNotifier(ThemeMode.dark);
+        addTearDown(themeModeNotifier.dispose);
+
+        await tester.pumpWidget(
+          ShadApp(
+            debugShowCheckedModeBanner: false,
+            home: ShadTheme(
+              data: shadTheme,
+              child: LyraDesignSystemScope(
+                factory: const ShadcnFactory(),
+                tokens: tokens,
+                themeModeNotifier: themeModeNotifier,
+                child: Scaffold(
+                  body: DatabaseExplorerTab(controller: controller),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Right-click row 2 (blank artist_id) first so its hover tooltip appears below row 2
+        await tester.tap(
+          find.text('Blank Artist Alias'),
+          buttons: kSecondaryMouseButton,
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Copy Row JSON'), findsOneWidget);
+        expect(find.text('View in Artist Table'), findsNothing);
+
+        // Dismiss menu, verify it closed, and right-click row 1 (null artist_id)
+        await tester.tapAt(const Offset(5, 5));
+        await tester.pumpAndSettle();
+        expect(find.text('Copy Row JSON'), findsNothing);
+        await tester.tap(
+          find.text('Null Artist Alias'),
+          buttons: kSecondaryMouseButton,
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Copy Row JSON'), findsOneWidget);
+        expect(find.text('View in Artist Table'), findsNothing);
       },
     );
   });

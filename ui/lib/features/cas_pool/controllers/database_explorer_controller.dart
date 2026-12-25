@@ -457,7 +457,7 @@ class DatabaseExplorerController extends ChangeNotifier {
   // Maintenance & Query Actions (`db.stats`, `db.checkpoint`, `db.vacuum`, `db.integrity_check`)
   // ---------------------------------------------------------------------------
 
-  /// Refreshes SQLite database file metrics and all 20 table record counts via `db.stats`.
+  /// Refreshes SQLite database file metrics and all 21 table record counts via `db.stats`.
   Future<void> loadStats() async {
     if (_disposed || _isLoading) return;
     final bridge = _bridge;

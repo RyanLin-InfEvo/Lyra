@@ -126,6 +126,7 @@ abstract class LyraDesignSystemFactory {
     FocusNode? focusNode,
     Duration? waitDuration,
     Duration? showDuration,
+    bool excludeFromSemantics = false,
   });
 
   /// Creates a placeholder skeleton loading element.

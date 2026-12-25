@@ -34,7 +34,7 @@ class DatabaseExplorerTab extends StatefulWidget {
       'Entity' => LucideIcons.boxes,
       'Track' => LucideIcons.music,
       'Artist' => LucideIcons.user,
-      'Artist_Alias' => LucideIcons.users,
+      'Artist_Alias' => LucideIcons.atSign,
       'Album' => LucideIcons.disc3,
       'Work' => LucideIcons.bookOpen,
       'Playlist' => LucideIcons.listMusic,
@@ -65,6 +65,8 @@ class _DatabaseExplorerTabState extends State<DatabaseExplorerTab> {
         return 'File Hash';
       case 'work_id':
         return 'Work ID';
+      case 'artist_id':
+        return 'Artist ID';
       case 'isrc':
         return 'ISRC';
       case 'iswc':
@@ -280,7 +282,7 @@ class _DatabaseExplorerTabState extends State<DatabaseExplorerTab> {
                     ),
                     const SizedBox(width: LyraSpacing.sm),
 
-                    // Table Dropdown Selector (all 20 tables with semantic / junction icons)
+                    // Table Dropdown Selector (all 21 tables with semantic / junction icons)
                     LyraSelect<String>(
                       key: const Key('table_selector_dropdown'),
                       tooltip: 'Select database table',
@@ -574,9 +576,12 @@ class _DatabaseExplorerTabState extends State<DatabaseExplorerTab> {
       case 'file_hash':
       case 'image_hash':
       case 'work_id':
+      case 'artist_id':
         return 280.0;
       case 'title':
       case 'name':
+      case 'alias_name':
+      case 'alias_normalized':
       case 'description':
         return 220.0;
       case 'created_at':

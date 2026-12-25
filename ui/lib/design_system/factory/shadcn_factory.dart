@@ -390,7 +390,7 @@ class ShadcnFactory extends LyraDesignSystemFactory {
               () {
                 final route = ModalRoute.of(dialogContext);
                 if (route is PopupRoute && route.isCurrent) {
-                  Navigator.maybeOf(dialogContext)?.pop();
+                  Navigator.maybeOf(dialogContext)?.maybePop();
                 }
               },
         ),
@@ -497,12 +497,14 @@ class ShadcnFactory extends LyraDesignSystemFactory {
     FocusNode? focusNode,
     Duration? waitDuration,
     Duration? showDuration,
+    bool excludeFromSemantics = false,
   }) {
     return Tooltip(
       key: key,
       message: message,
       waitDuration: waitDuration,
       showDuration: showDuration,
+      excludeFromSemantics: excludeFromSemantics,
       child: child,
     );
   }

@@ -473,6 +473,7 @@ void main() {
       expect(controller.searchQuery, isEmpty);
       expect(controller.availableTables.length, equals(21));
       expect(controller.availableTables, contains('Image'));
+      expect(controller.availableTables, contains('Artist_Alias'));
       expect(
         controller.currentColumns,
         equals(['id', 'entity_type', 'created_at', 'updated_at']),

@@ -409,6 +409,18 @@ class _DatabaseDataRowWidgetState extends State<DatabaseDataRowWidget> {
           child: const Text('View in Asset Table'),
         ),
       );
+    } else if (currentTable == 'Artist_Alias') {
+      final artistId = row['artist_id']?.toString().trim();
+      if (artistId != null && artistId.isNotEmpty) {
+        items.add(
+          ShadContextMenuItem(
+            leading: const Icon(LucideIcons.user, size: 14.0),
+            onPressed: () =>
+                controller.navigateToTable('Artist', filter: artistId),
+            child: const Text('View in Artist Table'),
+          ),
+        );
+      }
     } else if ([
       'Artist',
       'Album',
