@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -32,6 +34,8 @@ import 'services/preferences_service.dart';
 import 'widgets/library_view_layout_preview.dart';
 import 'widgets/notification_placement_grid.dart';
 import 'widgets/settings_common_widgets.dart';
+import '../metadata_engine/ai_assistant_settings.dart';
+import 'widgets/settings_ai_section.dart';
 import 'widgets/settings_debug_section.dart';
 import 'widgets/settings_shortcuts_section.dart';
 import 'widgets/view_layout_preview_card.dart';
@@ -58,6 +62,7 @@ enum SettingsNavSection {
   views,
   waveform,
   interaction,
+  aiAssistant,
   shortcuts,
   debug,
 }
@@ -65,8 +70,20 @@ enum SettingsNavSection {
 /// Settings view providing Master-Detail sub-navigation for Appearance, Waveform, Interaction, and Shortcuts.
 class SettingsView extends StatefulWidget {
   final PreferencesService? preferencesService;
+  final AiAssistantSettingsController? aiSettingsController;
+  @visibleForTesting
+  final AiAssistantSettingsController Function()? aiSettingsControllerFactory;
+  final SettingsNavSection? initialSection;
+  final int sectionRequestRevision;
 
-  const SettingsView({super.key, this.preferencesService});
+  const SettingsView({
+    super.key,
+    this.preferencesService,
+    this.aiSettingsController,
+    this.aiSettingsControllerFactory,
+    this.initialSection,
+    this.sectionRequestRevision = 0,
+  });
 
   @override
   State<SettingsView> createState() => _SettingsViewState();
@@ -161,6 +178,10 @@ class _SettingsViewState extends State<SettingsView>
   late final ShadSliderController _animationScaleSliderController;
   late final ShadSliderController _splitPaneWidthSliderController;
   late final ShadPopoverController _colorPopoverController;
+  late AiAssistantSettingsController _aiSettingsController;
+  late bool _ownsAiSettingsController;
+  final Map<AiAssistantSettingsController, List<Future<void>>>
+  _pendingAiFlushes = <AiAssistantSettingsController, List<Future<void>>>{};
   AnimationController? _sliderAnimController;
   CurvedAnimation? _sliderCurvedAnimation;
   Animation<double>? _sliderAnimation;
@@ -196,6 +217,17 @@ class _SettingsViewState extends State<SettingsView>
       ),
     );
     _colorPopoverController = ShadPopoverController();
+    if (widget.initialSection != null) {
+      _currentSection = widget.initialSection!;
+    }
+    _ownsAiSettingsController = widget.aiSettingsController == null;
+    _aiSettingsController =
+        widget.aiSettingsController ??
+        widget.aiSettingsControllerFactory?.call() ??
+        AiAssistantSettingsController();
+    if (_ownsAiSettingsController) {
+      _aiSettingsController.load();
+    }
     _sliderAnimController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 150),
@@ -694,6 +726,27 @@ class _SettingsViewState extends State<SettingsView>
       });
       _splitPaneWidthSliderController.value = _artistSplitPaneWidth;
     }
+    if (oldWidget.aiSettingsController != widget.aiSettingsController) {
+      if (_ownsAiSettingsController) {
+        final previous = _aiSettingsController;
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _disposeOwnedAiControllerWhenIdle(previous),
+        );
+      }
+      _ownsAiSettingsController = widget.aiSettingsController == null;
+      _aiSettingsController =
+          widget.aiSettingsController ??
+          widget.aiSettingsControllerFactory?.call() ??
+          AiAssistantSettingsController();
+      if (_ownsAiSettingsController) {
+        _aiSettingsController.load();
+      }
+    }
+    if (widget.initialSection != null &&
+        (widget.sectionRequestRevision != oldWidget.sectionRequestRevision ||
+            widget.initialSection != oldWidget.initialSection)) {
+      _currentSection = widget.initialSection!;
+    }
   }
 
   @override
@@ -713,7 +766,49 @@ class _SettingsViewState extends State<SettingsView>
     _sliderCurvedAnimation?.dispose();
     _sliderAnimController?.dispose();
     _colorPopoverController.dispose();
+    if (_ownsAiSettingsController) {
+      _disposeOwnedAiControllerWhenIdle(_aiSettingsController);
+    }
     super.dispose();
+  }
+
+  void _trackAiControllerFlush(
+    AiAssistantSettingsController controller,
+    Future<void> pendingWork,
+  ) {
+    final list = _pendingAiFlushes.putIfAbsent(
+      controller,
+      () => <Future<void>>[],
+    );
+    list.add(pendingWork);
+    pendingWork.whenComplete(() {
+      final current = _pendingAiFlushes[controller];
+      current?.remove(pendingWork);
+      if (current != null && current.isEmpty) {
+        _pendingAiFlushes.remove(controller);
+      }
+    });
+  }
+
+  void _disposeOwnedAiControllerWhenIdle(
+    AiAssistantSettingsController controller,
+  ) {
+    final pending = _pendingAiFlushes.remove(controller);
+    if (pending == null || pending.isEmpty) {
+      if (!controller.isDisposed) {
+        controller.dispose();
+      }
+      return;
+    }
+    unawaited(
+      Future.wait<void>(
+        pending,
+      ).then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+        if (!controller.isDisposed) {
+          controller.dispose();
+        }
+      }),
+    );
   }
 
   void _onDensityFocusChanged() {
@@ -885,6 +980,16 @@ class _SettingsViewState extends State<SettingsView>
           label: 'Interaction & Behavior',
           icon: LucideIcons.mousePointerClick,
           builder: (context) => _buildInteractionSection(context, tokens),
+        ),
+        LyraSettingsSection<SettingsNavSection>(
+          id: SettingsNavSection.aiAssistant,
+          label: 'AI Assistant',
+          icon: LucideIcons.sparkles,
+          builder: (context) => SettingsAiSection(
+            tokens: tokens,
+            controller: _aiSettingsController,
+            onLeaveFlush: _trackAiControllerFlush,
+          ),
         ),
         LyraSettingsSection<SettingsNavSection>(
           id: SettingsNavSection.shortcuts,
