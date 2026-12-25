@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -87,6 +88,35 @@ class _RecordingSecretStore implements SecretStore {
 
   @override
   Future<void> deleteApiKey(String slot) => writeApiKey(slot, null);
+}
+
+class _ThrowingSecretStore implements SecretStore {
+  @override
+  Future<String?> readApiKey(
+    String slot, {
+    bool includeEnvFallback = true,
+  }) async {
+    throw const FileSystemException(
+      'Permission denied',
+      '/secret/ai_secrets.json',
+    );
+  }
+
+  @override
+  Future<void> writeApiKey(String slot, String? key) async {
+    throw const FileSystemException(
+      'Read-only file system',
+      '/secret/ai_secrets.json',
+    );
+  }
+
+  @override
+  Future<void> deleteApiKey(String slot) async {
+    throw const FileSystemException(
+      'Read-only file system',
+      '/secret/ai_secrets.json',
+    );
+  }
 }
 
 class _FakeParserService extends LlmMetadataParserService {
@@ -8622,6 +8652,977 @@ void main() {
             matching: find.text(storedPlaceholder),
           ),
           findsOneWidget,
+        );
+      },
+    );
+  });
+
+  group('SettingsAiSection extended lifecycle, validation, and security coverage', () {
+    final parsersToDispose = <_FakeParserService>[];
+
+    _FakeParserService createFakeParser() {
+      final parser = _FakeParserService();
+      parsersToDispose.add(parser);
+      return parser;
+    }
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+    });
+
+    tearDown(() {
+      for (final parser in parsersToDispose) {
+        parser.dispose();
+      }
+      parsersToDispose.clear();
+    });
+
+    testWidgets(
+      'quiet default starts disabled with privacy notice, toggling on reveals configuration, and connection test uses success token and clears on external update',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final prefs = InMemoryPreferencesService();
+        final parser = createFakeParser()
+          ..nextResult = const ConnectionTestResult(
+            ok: true,
+            message: 'Connected to Ollama (qwen2.5:7b-instruct).',
+          );
+        final controller = AiAssistantSettingsController(
+          secretStore: _RecordingSecretStore(),
+          parserService: parser,
+          persistToSharedPreferences: false,
+        );
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SettingsView(
+              preferencesService: prefs,
+              aiSettingsController: controller,
+              initialSection: SettingsNavSection.aiAssistant,
+            ),
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(controller.settings.enabled, isFalse);
+        expect(
+          find.byKey(const ValueKey('ai_privacy_notice_text')),
+          findsOneWidget,
+        );
+        expect(find.text('Parser Model'), findsNothing);
+        expect(find.text('Model Cost Registry'), findsNothing);
+
+        await tester.tap(
+          find.byKey(const ValueKey('ai_assistant_enable_switch')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(controller.settings.enabled, isTrue);
+        expect(find.text('Parser Model'), findsOneWidget);
+        expect(find.text('Triage / Decision Model (Optional)'), findsOneWidget);
+        expect(find.text('Adaptive Routing & Context'), findsOneWidget);
+        expect(find.text('Model Cost Registry'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('ai_routing_metrics_preview')),
+          findsOneWidget,
+        );
+
+        final testBtn = find
+            .byKey(const ValueKey('ai_parser_test_connection_btn'))
+            .first;
+        await tester.ensureVisible(testBtn);
+        await tester.tap(testBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Connected to Ollama'), findsOneWidget);
+        final tokens = deriveLyraThemeTokens(prefs.accentColor, true);
+        final checkIcon = tester.widget<Icon>(
+          find.byIcon(LucideIcons.circleCheck).first,
+        );
+        expect(checkIcon.color, equals(tokens.success));
+
+        // External settings update clears stale connection test result.
+        await controller.updateSettings(
+          controller.settings.copyWith(
+            parserEndpoint: controller.settings.parserEndpoint.copyWith(
+              modelId: 'llama3.2:3b',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Connected to Ollama'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'add custom model dialog rejects non-numeric and negative costs, renames model removing old key, and deletes after confirmation',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1100);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final prefs = InMemoryPreferencesService();
+        final controller = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(enabled: true),
+          secretStore: _RecordingSecretStore(),
+          parserService: createFakeParser(),
+          persistToSharedPreferences: false,
+        );
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SettingsView(
+              preferencesService: prefs,
+              aiSettingsController: controller,
+              initialSection: SettingsNavSection.aiAssistant,
+            ),
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final addBtn = find
+            .byKey(const ValueKey('ai_add_custom_model_btn'))
+            .first;
+        await tester.ensureVisible(addBtn);
+        await tester.tap(addBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_provider_input')).first,
+          'groq',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_id_input')).first,
+          'llama-3.3-70b',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_name_input')).first,
+          'Groq Llama 3.3',
+        );
+
+        // Non-negative decimal formatter rejects letters and minus signs.
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_input_cost')).first,
+          'abc',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_output_cost')).first,
+          '-1.5',
+        );
+        await tester.pump();
+        expect(
+          tester
+              .widget<EditableText>(_editableForKey('custom_model_input_cost'))
+              .controller
+              .text,
+          '0.00',
+        );
+        expect(
+          tester
+              .widget<EditableText>(_editableForKey('custom_model_output_cost'))
+              .controller
+              .text,
+          '0.00',
+        );
+
+        // Unparseable decimal input shows inline error and blocks saving.
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_input_cost')).first,
+          '.',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('custom_model_save_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('custom_model_error_text')),
+          findsOneWidget,
+        );
+        expect(
+          controller.costRegistry.findProfile('groq', 'llama-3.3-70b'),
+          isNull,
+        );
+
+        // Enter valid costs and save.
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_input_cost')).first,
+          '0.59',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_output_cost')).first,
+          '0.79',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('custom_model_save_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        final savedProfile = controller.costRegistry.findProfile(
+          'groq',
+          'llama-3.3-70b',
+        );
+        expect(savedProfile, isNotNull);
+        expect(savedProfile!.inputUsdPer1m, closeTo(0.59, 1e-9));
+        expect(savedProfile.outputUsdPer1m, closeTo(0.79, 1e-9));
+        expect(find.text('Groq Llama 3.3'), findsOneWidget);
+
+        // Renaming an existing custom model removes the old registry key.
+        final editBtn = find.byKey(
+          const ValueKey('edit_model_groq::llama-3.3-70b'),
+        );
+        await tester.ensureVisible(editBtn);
+        await tester.tap(editBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_id_input')).first,
+          'llama-3.3-70b-versatile',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('custom_model_save_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          controller.costRegistry.findProfile('groq', 'llama-3.3-70b'),
+          isNull,
+        );
+        final renamedProfile = controller.costRegistry.findProfile(
+          'groq',
+          'llama-3.3-70b-versatile',
+        );
+        expect(renamedProfile, isNotNull);
+        expect(renamedProfile!.inputUsdPer1m, closeTo(0.59, 1e-9));
+        expect(renamedProfile.outputUsdPer1m, closeTo(0.79, 1e-9));
+
+        // Delete renamed custom model through confirmation dialog.
+        final deleteBtn = find.byKey(
+          const ValueKey('delete_model_groq::llama-3.3-70b-versatile'),
+        );
+        await tester.ensureVisible(deleteBtn);
+        await tester.tap(deleteBtn);
+        await tester.pumpAndSettle();
+
+        final confirmBtn = find
+            .byKey(const ValueKey('confirm_delete_model_confirm_btn'))
+            .first;
+        expect(confirmBtn, findsOneWidget);
+        await tester.tap(confirmBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          controller.costRegistry.findProfile(
+            'groq',
+            'llama-3.3-70b-versatile',
+          ),
+          isNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'environment API key is never persisted to SecretStore and entered API keys never leak into SharedPreferences',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1100);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final secretStore = InMemorySecretStore(
+          environment: const <String, String>{
+            kLyraLlmApiKeyEnvVar: 'sk-env-only-secret',
+          },
+        );
+        final controller = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-4o-mini',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+          secretStore: secretStore,
+          parserService: createFakeParser(),
+          persistToSharedPreferences: true,
+        );
+        addTearDown(controller.dispose);
+
+        final prefs = InMemoryPreferencesService();
+        await tester.pumpWidget(
+          _wrapApp(
+            SettingsView(
+              preferencesService: prefs,
+              aiSettingsController: controller,
+              initialSection: SettingsNavSection.aiAssistant,
+            ),
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Environment fallback is active for runtime reads, never hydrated into
+        // the input field text, and never persisted into SecretStore slots.
+        expect(
+          await secretStore.readApiKey(
+            SecretStoreSlots.parserApiKey,
+            includeEnvFallback: true,
+          ),
+          equals('sk-env-only-secret'),
+        );
+        expect(
+          tester
+              .widget<EditableText>(_editableForKey('ai_parser_apikey_input'))
+              .controller
+              .text,
+          isEmpty,
+        );
+        expect(
+          find.textContaining('Using $kLyraLlmApiKeyEnvVar from environment'),
+          findsOneWidget,
+        );
+        expect(
+          await secretStore.readApiKey(
+            SecretStoreSlots.parserApiKey,
+            includeEnvFallback: false,
+          ),
+          isNull,
+        );
+
+        await _enterTextInKey(
+          tester,
+          'ai_parser_apikey_input',
+          'sk-user-entered-secret',
+        );
+        await tester.pump(const Duration(milliseconds: 550));
+        await tester.pumpAndSettle();
+
+        expect(
+          await secretStore.readApiKey(
+            SecretStoreSlots.parserApiKey,
+            includeEnvFallback: false,
+          ),
+          equals('sk-user-entered-secret'),
+        );
+
+        // Trigger a real SharedPreferences persistence write and assert that
+        // the serialized settings payload never contains any API key value.
+        await controller.updateSettings(
+          controller.settings.copyWith(maxTotalCalls: 42),
+        );
+        final sp = await SharedPreferences.getInstance();
+        expect(sp.getKeys(), isNotEmpty);
+        expect(
+          sp.getString(AiAssistantSettingsController.storageKey),
+          isNotNull,
+        );
+        for (final key in sp.getKeys()) {
+          final val = sp.get(key)?.toString() ?? '';
+          expect(val.contains('sk-user-entered-secret'), isFalse);
+          expect(val.contains('sk-env-only-secret'), isFalse);
+        }
+      },
+    );
+
+    testWidgets(
+      'disposing controller during in-flight load is safe and load reconciles manual cost ratio into cost registry',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1100);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        SharedPreferences.setMockInitialValues(<String, Object>{
+          AiAssistantSettingsController.storageKey:
+              '{"enabled":true,"manualCostRatioOverride":0.33,"manualBypassThresholdOverride":0.71}',
+        });
+
+        // Disposing while load() is in flight must not throw.
+        final disposedController = AiAssistantSettingsController(
+          secretStore: _RecordingSecretStore(),
+          parserService: createFakeParser(),
+          persistToSharedPreferences: true,
+        );
+        final loadFuture = disposedController.load();
+        disposedController.dispose();
+        await loadFuture;
+        expect(disposedController.isDisposed, isTrue);
+        expect(disposedController.settings.enabled, isFalse);
+
+        // Fresh load() reconciles manualCostRatioOverride into costRegistry.
+        final controller = AiAssistantSettingsController(
+          secretStore: _RecordingSecretStore(),
+          parserService: createFakeParser(),
+          persistToSharedPreferences: true,
+        );
+        addTearDown(controller.dispose);
+        await controller.load();
+
+        expect(
+          controller.costRegistry.manualCostRatioOverride,
+          closeTo(0.33, 1e-9),
+        );
+
+        final prefs = InMemoryPreferencesService();
+        await tester.pumpWidget(
+          _wrapApp(
+            SettingsView(
+              preferencesService: prefs,
+              aiSettingsController: controller,
+              initialSection: SettingsNavSection.aiAssistant,
+            ),
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('0.33'), findsOneWidget);
+        expect(find.text('0.71'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'throwing SecretStore surfaces inline hydration errors, keeps Test Connection unwedged, aborts dirty-key tests with zero calls, and disposes cleanly',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final parser = createFakeParser();
+        final controller = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: true,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-4o-mini',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+            triageEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-4o-mini',
+              secretSlot: SecretStoreSlots.triageApiKey,
+            ),
+          ),
+          secretStore: _ThrowingSecretStore(),
+          parserService: parser,
+          persistToSharedPreferences: false,
+        );
+        addTearDown(controller.dispose);
+
+        final prefs = InMemoryPreferencesService();
+        await tester.pumpWidget(
+          _wrapApp(
+            SettingsView(
+              preferencesService: prefs,
+              aiSettingsController: controller,
+              initialSection: SettingsNavSection.aiAssistant,
+            ),
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('ai_parser_secret_error_text')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('ai_triage_secret_error_text')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('/secret/ai_secrets.json'), findsNothing);
+        expect(find.textContaining('Permission denied'), findsNothing);
+        expect(find.textContaining('Read-only file system'), findsNothing);
+
+        // Parser Test Connection must reset out of 'Testing…' and report read error.
+        final parserTestBtn = find
+            .byKey(const ValueKey('ai_parser_test_connection_btn'))
+            .first;
+        await tester.ensureVisible(parserTestBtn);
+        await tester.tap(parserTestBtn);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Testing…'), findsNothing);
+        expect(
+          find.textContaining(
+            'Unable to read Parser API key from local secret storage',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('/secret/ai_secrets.json'), findsNothing);
+        expect(find.textContaining('Permission denied'), findsNothing);
+        expect(parser.testConnectionCalls, 0);
+
+        // Triage Test Connection must also reset cleanly and report read error.
+        final triageTestBtn = find
+            .byKey(const ValueKey('ai_triage_test_connection_btn'))
+            .first;
+        await tester.ensureVisible(triageTestBtn);
+        await tester.tap(triageTestBtn);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Testing…'), findsNothing);
+        expect(
+          find.textContaining(
+            'Unable to read Triage API key from local secret storage',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('/secret/ai_secrets.json'), findsNothing);
+        expect(find.textContaining('Permission denied'), findsNothing);
+        expect(parser.testConnectionCalls, 0);
+
+        // Entering a dirty key and tapping Test Connection aborts before HTTP call.
+        await _enterTextInKey(tester, 'ai_parser_apikey_input', 'sk-fail-save');
+        await tester.ensureVisible(parserTestBtn);
+        await tester.tap(parserTestBtn);
+        await tester.pumpAndSettle();
+
+        expect(parser.testConnectionCalls, 0);
+        expect(find.textContaining('Connection test aborted'), findsOneWidget);
+        expect(find.textContaining('/secret/ai_secrets.json'), findsNothing);
+        expect(find.textContaining('Read-only file system'), findsNothing);
+
+        // Disposing with a pending dirty write must not throw.
+        await _enterTextInKey(
+          tester,
+          'ai_parser_apikey_input',
+          'sk-will-fail-to-write',
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'swapping controller while Parser API key is focused and revealed avoids build-phase FlutterError, clears, unfocuses, re-obscures, and never leaks key',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1100);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final secretStoreA = _RecordingSecretStore(<String, String>{
+          SecretStoreSlots.parserApiKey: 'sk-controller-a-secret',
+        });
+        final secretStoreB = _RecordingSecretStore();
+
+        final controllerA = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-4o',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+          secretStore: secretStoreA,
+          parserService: createFakeParser(),
+          persistToSharedPreferences: false,
+        );
+        final controllerB = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.deepseek.com/v1',
+              modelId: 'deepseek-chat',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+          secretStore: secretStoreB,
+          parserService: createFakeParser(),
+          persistToSharedPreferences: false,
+        );
+        addTearDown(() {
+          controllerA.dispose();
+          controllerB.dispose();
+        });
+
+        final controllerNotifier = ValueNotifier<AiAssistantSettingsController>(
+          controllerA,
+        );
+        addTearDown(controllerNotifier.dispose);
+
+        final prefs = InMemoryPreferencesService();
+        final tokens = deriveLyraThemeTokens(prefs.accentColor, true);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            ValueListenableBuilder<AiAssistantSettingsController>(
+              valueListenable: controllerNotifier,
+              builder: (context, ctrl, _) => SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: SettingsAiSection(tokens: tokens, controller: ctrl),
+              ),
+            ),
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final parserKeyInput = find
+            .byKey(const ValueKey('ai_parser_apikey_input'))
+            .first;
+        await tester.ensureVisible(parserKeyInput);
+
+        EditableText parserEditable() => tester.widget<EditableText>(
+          _editableForKey('ai_parser_apikey_input'),
+        );
+
+        expect(parserEditable().controller.text, 'sk-controller-a-secret');
+        expect(parserEditable().obscureText, isTrue);
+
+        // Focus the API key field and reveal it.
+        await tester.tap(parserKeyInput);
+        await tester.pumpAndSettle();
+        final revealBtn = find.descendant(
+          of: parserKeyInput,
+          matching: find.byType(Icon),
+        );
+        await tester.tap(revealBtn.first);
+        await tester.pumpAndSettle();
+
+        expect(parserEditable().focusNode.hasFocus, isTrue);
+        expect(parserEditable().obscureText, isFalse);
+
+        // Swap to controllerB while focused and revealed; immediate frame must not throw build-phase FlutterError.
+        controllerNotifier.value = controllerB;
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(parserEditable().controller.text, isEmpty);
+        expect(parserEditable().obscureText, isTrue);
+        expect(parserEditable().focusNode.hasFocus, isFalse);
+        expect(
+          tester
+              .widget<EditableText>(_editableForKey('ai_parser_baseurl_input'))
+              .controller
+              .text,
+          'https://api.deepseek.com/v1',
+        );
+        expect(
+          tester
+              .widget<EditableText>(_editableForKey('ai_parser_model_input'))
+              .controller
+              .text,
+          'deepseek-chat',
+        );
+        expect(secretStoreB[SecretStoreSlots.parserApiKey], isNull);
+        expect(
+          secretStoreA[SecretStoreSlots.parserApiKey],
+          'sk-controller-a-secret',
+        );
+      },
+    );
+
+    testWidgets(
+      'swapping controller while Add Custom Model dialog is open ignores stale dialog result',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1100);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final controllerA = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(enabled: true),
+          secretStore: _RecordingSecretStore(),
+          parserService: createFakeParser(),
+          persistToSharedPreferences: false,
+        );
+        final controllerB = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(enabled: true),
+          secretStore: _RecordingSecretStore(),
+          parserService: createFakeParser(),
+          persistToSharedPreferences: false,
+        );
+        addTearDown(() {
+          controllerA.dispose();
+          controllerB.dispose();
+        });
+
+        final controllerNotifier = ValueNotifier<AiAssistantSettingsController>(
+          controllerA,
+        );
+        addTearDown(controllerNotifier.dispose);
+
+        final prefs = InMemoryPreferencesService();
+        final tokens = deriveLyraThemeTokens(prefs.accentColor, true);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            ValueListenableBuilder<AiAssistantSettingsController>(
+              valueListenable: controllerNotifier,
+              builder: (context, ctrl, _) => SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: SettingsAiSection(controller: ctrl, tokens: tokens),
+              ),
+            ),
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final addBtn = find
+            .byKey(const ValueKey('ai_add_custom_model_btn'))
+            .first;
+        await tester.ensureVisible(addBtn);
+        await tester.tap(addBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_provider_input')).first,
+          'groq',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_id_input')).first,
+          'stale-model-1',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_name_input')).first,
+          'Stale Model',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_input_cost')).first,
+          '0.5',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('custom_model_output_cost')).first,
+          '1.0',
+        );
+        await tester.pump();
+
+        // Swap controller while the dialog is still open.
+        controllerNotifier.value = controllerB;
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('custom_model_save_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        // Confirm the dialog actually submitted and closed (not blocked by validation).
+        expect(
+          find.byKey(const ValueKey('custom_model_error_text')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('custom_model_save_btn')),
+          findsNothing,
+        );
+
+        expect(
+          controllerA.costRegistry.allProfiles.where(
+            (m) => m.modelId == 'stale-model-1',
+          ),
+          isEmpty,
+        );
+        expect(
+          controllerB.costRegistry.allProfiles.where(
+            (m) => m.modelId == 'stale-model-1',
+          ),
+          isEmpty,
+        );
+      },
+    );
+
+    testWidgets(
+      'SettingsView.didUpdateWidget swaps cleanly across owned and external controllers without disposing external instances',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final prefs = InMemoryPreferencesService();
+        final ownedControllers = <AiAssistantSettingsController>[];
+        final controllerA = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(enabled: true),
+          secretStore: _RecordingSecretStore(),
+          parserService: createFakeParser(),
+          persistToSharedPreferences: false,
+        );
+        final controllerB = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(enabled: false),
+          secretStore: _RecordingSecretStore(),
+          parserService: createFakeParser(),
+          persistToSharedPreferences: false,
+        );
+        addTearDown(() {
+          controllerA.dispose();
+          controllerB.dispose();
+        });
+
+        final controllerNotifier =
+            ValueNotifier<AiAssistantSettingsController?>(null);
+        addTearDown(controllerNotifier.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            ValueListenableBuilder<AiAssistantSettingsController?>(
+              valueListenable: controllerNotifier,
+              builder: (context, ctrl, _) => SettingsView(
+                preferencesService: prefs,
+                aiSettingsController: ctrl,
+                aiSettingsControllerFactory: () {
+                  final created = AiAssistantSettingsController(
+                    secretStore: _RecordingSecretStore(),
+                    parserService: createFakeParser(),
+                    persistToSharedPreferences: false,
+                  );
+                  ownedControllers.add(created);
+                  return created;
+                },
+                initialSection: SettingsNavSection.aiAssistant,
+              ),
+            ),
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(ownedControllers, hasLength(1));
+        expect(find.text('Parser Model'), findsNothing);
+
+        // 1. Owned (null) -> external controllerA (enabled: true)
+        controllerNotifier.value = controllerA;
+        await tester.pumpAndSettle();
+        expect(ownedControllers.first.isDisposed, isTrue);
+        expect(find.text('Parser Model'), findsOneWidget);
+
+        // 2. External controllerA -> external controllerB (enabled: false)
+        controllerNotifier.value = controllerB;
+        await tester.pumpAndSettle();
+        expect(find.text('Parser Model'), findsNothing);
+        expect(controllerA.isDisposed, isFalse);
+        await controllerA.updateSettings(
+          controllerA.settings.copyWith(enabled: false),
+        );
+        expect(controllerA.settings.enabled, isFalse);
+
+        // 3. External controllerB -> new owned controller (null)
+        controllerNotifier.value = null;
+        await tester.pumpAndSettle();
+        expect(ownedControllers, hasLength(2));
+        expect(controllerB.isDisposed, isFalse);
+        await controllerB.updateSettings(
+          controllerB.settings.copyWith(enabled: true),
+        );
+        expect(controllerB.settings.enabled, isTrue);
+
+        // 4. Unmount disposes second owned controller cleanly.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(ownedControllers.last.isDisposed, isTrue);
+      },
+    );
+
+    testWidgets(
+      'renders full SettingsView on 760px tablet viewport without overflow and keeps invalid manual override draft on focus gain until blur',
+      (tester) async {
+        tester.view.physicalSize = const Size(760, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final prefs = InMemoryPreferencesService();
+        final controller = AiAssistantSettingsController(
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: true,
+            manualCostRatioOverride: 0.50,
+            manualBypassThresholdOverride: 0.80,
+          ),
+          secretStore: _RecordingSecretStore(),
+          parserService: createFakeParser(),
+          persistToSharedPreferences: false,
+        );
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SettingsView(
+              preferencesService: prefs,
+              aiSettingsController: controller,
+              initialSection: SettingsNavSection.aiAssistant,
+            ),
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final ratioFinder = find
+            .byKey(const ValueKey('ai_manual_ratio_input'))
+            .first;
+        final thresholdFinder = find
+            .byKey(const ValueKey('ai_manual_threshold_input'))
+            .first;
+        await tester.ensureVisible(ratioFinder);
+        await tester.pumpAndSettle();
+
+        // Focus ratio input and type an invalid value; it must remain visible while focused.
+        await tester.tap(ratioFinder);
+        await tester.pump();
+        await tester.enterText(
+          _editableForKey('ai_manual_ratio_input'),
+          '999999',
+        );
+        await tester.pump();
+        expect(
+          tester
+              .widget<EditableText>(_editableForKey('ai_manual_ratio_input'))
+              .controller
+              .text,
+          '999999',
+        );
+        expect(
+          controller.settings.manualCostRatioOverride,
+          closeTo(0.50, 1e-9),
+        );
+        expect(
+          find.byKey(const ValueKey('ai_manual_ratio_error_text')),
+          findsOneWidget,
+        );
+
+        // Moving focus to threshold field blurs ratio input and reverts it to the persisted value.
+        await tester.ensureVisible(thresholdFinder);
+        await tester.tap(thresholdFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('ai_manual_ratio_error_text')),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<EditableText>(_editableForKey('ai_manual_ratio_input'))
+              .controller
+              .text,
+          '0.50',
+        );
+        expect(
+          tester
+              .widget<EditableText>(
+                _editableForKey('ai_manual_threshold_input'),
+              )
+              .focusNode
+              .hasFocus,
+          isTrue,
         );
       },
     );
