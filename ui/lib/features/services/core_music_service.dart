@@ -1005,7 +1005,7 @@ class CoreMusicService implements MusicService, ArtistGovernanceService {
     String joinArtists(List<TrackArtistCredit> credits) {
       final performerNames = credits
           .where((c) {
-            final role = c.role.trim();
+            final role = c.role.trim().toLowerCase();
             return role.isEmpty || role == 'main' || role == 'featured';
           })
           .map((c) => c.name.trim())

@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -20,9 +21,15 @@ import 'package:ui/features/models/asset.dart';
 import 'package:ui/features/models/audio.dart';
 import 'package:ui/features/models/image_asset.dart';
 import 'package:ui/features/models/source_data.dart';
+import 'package:ui/core/models/waveform_data.dart';
+import 'package:ui/features/models/album.dart';
+import 'package:ui/features/models/artist.dart';
+import 'package:ui/features/models/tag.dart';
 import 'package:ui/features/models/track.dart';
+import 'package:ui/features/models/work.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/player/views/components/waveform_scrubber.dart';
+import 'package:ui/features/player/views/now_playing_view.dart';
 import 'package:ui/core/bridge/mock_lyra_bridge.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
@@ -37,9 +44,11 @@ Widget _buildAudioInspectorTestWidget({
   VoidCallback? onClose,
   void Function(String newPcmHash)? onActiveAudioChanged,
   void Function(Track updatedTrack)? onTrackUpdated,
+  VoidCallback? onTrackArtistsUpdated,
   void Function(Track updatedTrack, String? albumId)? onTrackUpdatedForAlbum,
   ValueNotifier<ThemeMode>? themeNotifier,
   double? width,
+  int catalogRevision = 0,
 }) {
   final themeModeNotifier =
       themeNotifier ?? ValueNotifier<ThemeMode>(ThemeMode.dark);
@@ -84,8 +93,10 @@ Widget _buildAudioInspectorTestWidget({
                         onClose: onClose ?? () {},
                         onActiveAudioChanged: onActiveAudioChanged,
                         onTrackUpdated: onTrackUpdated,
+                        onTrackArtistsUpdated: onTrackArtistsUpdated,
                         onTrackUpdatedForAlbum: onTrackUpdatedForAlbum,
                         width: width,
+                        catalogRevision: catalogRevision,
                       ),
                     ],
                   );
@@ -268,11 +279,37 @@ void main() {
       expect(visualSize.width, equals(24.0));
       expect(visualSize.height, equals(24.0));
 
-      // Tap copy button
+      // Mock platform clipboard so LyraCopyButton._handleCopy completes in VM tests
+      var clipboardCalled = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              clipboardCalled = true;
+              return null;
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      // Scroll into view and tap copy button
+      await tester.ensureVisible(copyButtonFinder);
+      await tester.pumpAndSettle();
       await tester.tap(copyButtonFinder);
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
 
-      // Verify sizes remain 100% identical during animation and in copied state
+      // Verify tap wrote to clipboard, toggled copied state, and preserved sizes
+      expect(clipboardCalled, isTrue);
+      expect(
+        find.descendant(
+          of: copyButtonFinder,
+          matching: find.byIcon(LucideIcons.check),
+        ),
+        findsOneWidget,
+      );
       expect(tester.getSize(copyButtonFinder), equals(initialButtonSize));
       expect(tester.getSize(rowFinder), equals(initialRowSize));
 
@@ -3501,6 +3538,10 @@ void main() {
             .first;
         await tester.enterText(artistInput, 'Different Artist');
         await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('inspector_add_artist_button')).first,
+        );
+        await tester.pumpAndSettle();
 
         saveBtn = tester.widget<LyraButton>(saveBtnFinder);
         expect(saveBtn.onPressed, isNotNull);
@@ -3936,6 +3977,300 @@ void main() {
         expect(callbackTrack?.discNumber, 2);
       },
     );
+
+    testWidgets(
+      'catalogRevision change during editing refreshes autocomplete artists and aliases',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final bridge = MockLyraBridge();
+        addTearDown(bridge.dispose);
+        final service = CoreMusicService(bridge: bridge);
+        addTearDown(service.dispose);
+        final track = (await service.getTracks()).first;
+        final themeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
+        addTearDown(themeNotifier.dispose);
+
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(
+            track: track,
+            musicService: service,
+            themeNotifier: themeNotifier,
+            catalogRevision: 0,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter edit mode (seeds initial autocomplete suggestions)
+        await tester.tap(find.byKey(const Key('inspector_edit_button')).first);
+        await tester.pumpAndSettle();
+
+        // Mutate catalog externally while inspector stays in edit mode
+        final mergedArtist = await service.createArtist(name: 'Sora Amamiya');
+        await service.addArtistAlias(
+          artistId: mergedArtist.id,
+          aliasName: 'Ten-chan',
+          source: 'manual',
+        );
+
+        // Bump catalogRevision -> must re-fetch autocomplete candidates
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(
+            track: track,
+            musicService: service,
+            themeNotifier: themeNotifier,
+            catalogRevision: 1,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final artistInput = find
+            .byKey(const Key('inspector_edit_artist_input'))
+            .first;
+        await tester.ensureVisible(artistInput);
+        await tester.tap(artistInput);
+        await tester.pumpAndSettle();
+        await tester.enterText(artistInput, 'Ten-chan');
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(
+            Key('inspector_artist_alias_option_${mergedArtist.id}_Ten-chan'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'NowPlayingView forwards catalogRevision to embedded AudioInspectorContent',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final bridge = MockLyraBridge();
+        addTearDown(bridge.dispose);
+        final service = CoreMusicService(bridge: bridge);
+        addTearDown(service.dispose);
+        final track = (await service.getTracks()).first;
+        final playback = PlaybackQueueController(bridge: bridge);
+        addTearDown(playback.dispose);
+        final themeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
+        addTearDown(themeNotifier.dispose);
+
+        Widget buildNowPlaying(int revision) {
+          final tokens = LyraThemeTokens.dark();
+          return ShadApp(
+            home: ShadTheme(
+              data: ShadThemeData(
+                brightness: Brightness.dark,
+                colorScheme: const ShadZincColorScheme.dark(),
+              ),
+              child: LyraDesignSystemScope(
+                factory: const ShadcnFactory(),
+                tokens: tokens,
+                themeModeNotifier: themeNotifier,
+                child: Scaffold(
+                  body: NowPlayingView(
+                    track: track,
+                    playbackController: playback,
+                    musicService: service,
+                    onCollapse: () {},
+                    initialTabIndex: 2,
+                    catalogRevision: revision,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildNowPlaying(3));
+        await tester.pumpAndSettle();
+
+        final inspectorBefore = tester.widget<AudioInspectorContent>(
+          find.byType(AudioInspectorContent),
+        );
+        expect(inspectorBefore.catalogRevision, equals(3));
+
+        await tester.pumpWidget(buildNowPlaying(7));
+        await tester.pumpAndSettle();
+
+        final inspectorAfter = tester.widget<AudioInspectorContent>(
+          find.byType(AudioInspectorContent),
+        );
+        expect(inspectorAfter.catalogRevision, equals(7));
+      },
+    );
+
+    testWidgets(
+      'PartialTrackUpdateException reconciles persistedTrack, artists callback, and error banner',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const track = Track(
+          id: 'trk-001',
+          title: 'Hotel California',
+          artistName: 'The Eagles',
+        );
+        final persisted = track.copyWith(title: 'Partially Persisted Title');
+        final service = _PartialFailureTrackUpdateMusicService(
+          persistedTrack: persisted,
+          artistsSynced: true,
+        );
+        addTearDown(service.dispose);
+        final themeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
+        addTearDown(themeNotifier.dispose);
+
+        Track? updatedTrackCallback;
+        int artistsUpdatedCalls = 0;
+
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(
+            track: track,
+            musicService: service,
+            themeNotifier: themeNotifier,
+            onTrackUpdated: (t) => updatedTrackCallback = t,
+            onTrackArtistsUpdated: () => artistsUpdatedCalls++,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Edit'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('inspector_edit_title_input')).first,
+          'Partially Persisted Title',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('inspector_save_button')).first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Confirm & Save'));
+        await tester.pumpAndSettle();
+
+        expect(updatedTrackCallback?.title, 'Partially Persisted Title');
+        expect(artistsUpdatedCalls, 1);
+        final errorBanner = find.byKey(
+          const Key('inspector_save_error_banner'),
+        );
+        expect(errorBanner, findsOneWidget);
+        expect(
+          find.descendant(
+            of: errorBanner,
+            matching: find.textContaining(
+              'Track metadata saved, but updating relations failed',
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: errorBanner,
+            matching: find.textContaining('AddTrackAlbum failed'),
+          ),
+          findsOneWidget,
+        );
+        // Must remain in edit mode so the user can retry.
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is LyraButton && w.key == const Key('inspector_save_button'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is LyraInput &&
+                w.key == const Key('inspector_edit_title_input'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'PartialTrackUpdateException with artistsSynced false skips artist callback while reconciling persistedTrack',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const track = Track(
+          id: 'trk-002',
+          title: 'Initial Title',
+          artistName: 'Initial Artist',
+        );
+        final persisted = track.copyWith(title: 'Persisted Without Artists');
+        final service = _PartialFailureTrackUpdateMusicService(
+          persistedTrack: persisted,
+          artistsSynced: false,
+        );
+        addTearDown(service.dispose);
+        final themeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
+        addTearDown(themeNotifier.dispose);
+
+        Track? updatedTrackCallback;
+        int artistsUpdatedCalls = 0;
+
+        await tester.pumpWidget(
+          _buildAudioInspectorTestWidget(
+            track: track,
+            musicService: service,
+            themeNotifier: themeNotifier,
+            onTrackUpdated: (t) => updatedTrackCallback = t,
+            onTrackArtistsUpdated: () => artistsUpdatedCalls++,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Edit'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('inspector_edit_title_input')).first,
+          'Persisted Without Artists',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('inspector_save_button')).first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        await tester.tap(find.widgetWithText(LyraButton, 'Confirm & Save'));
+        await tester.pumpAndSettle();
+
+        expect(updatedTrackCallback?.title, 'Persisted Without Artists');
+        expect(artistsUpdatedCalls, 0);
+        final errorBanner = find.byKey(
+          const Key('inspector_save_error_banner'),
+        );
+        expect(errorBanner, findsOneWidget);
+        expect(
+          find.descendant(
+            of: errorBanner,
+            matching: find.textContaining('AddTrackAlbum failed'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is LyraButton && w.key == const Key('inspector_save_button'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }
 
@@ -4153,5 +4488,88 @@ class _DomainTopologyMockMusicService extends CoreMusicService {
       return masterAudio.assets.first;
     }
     return super.getAsset(fileHash);
+  }
+}
+
+/// Lightweight MusicService stub for testing [PartialTrackUpdateException]
+/// reconciliation without depending on [MockLyraBridge].
+class _PartialFailureTrackUpdateMusicService implements MusicService {
+  final Track persistedTrack;
+  final bool artistsSynced;
+  final ValueNotifier<int> _coverRevision = ValueNotifier<int>(0);
+
+  _PartialFailureTrackUpdateMusicService({
+    required this.persistedTrack,
+    required this.artistsSynced,
+  });
+
+  void dispose() => _coverRevision.dispose();
+
+  @override
+  ValueNotifier<int> get coverRevision => _coverRevision;
+
+  @override
+  Future<List<Artist>> getArtists({String? query}) async => const [];
+
+  @override
+  Future<List<Album>> getAlbums({String? query}) async => const [];
+
+  @override
+  Future<List<Work>> getWorks({String? query}) async => const [];
+
+  @override
+  Future<List<Tag>> getTags() async => const [];
+
+  @override
+  Future<List<Tag>> getEntityTags(
+    String entityId, {
+    String? entityType,
+  }) async => const [];
+
+  @override
+  Future<ImageAsset?> getTrackCover(String trackId) async => null;
+
+  @override
+  Future<List<ImageAsset>> getEntityImages(
+    String entityId, {
+    String? role,
+  }) async => const [];
+
+  @override
+  Future<WaveformData> getWaveform(
+    String trackIdOrPcmHash, {
+    int points = 120,
+  }) async => WaveformData(pcmHash: trackIdOrPcmHash, points: const []);
+
+  @override
+  Future<Track> updateTrack(
+    Track track, {
+    bool clearWork = false,
+    bool syncAlbumRelation = true,
+    bool syncArtistRelation = true,
+    String? targetAlbumId,
+    int? previousTrackNumber,
+    int? previousDiscNumber,
+  }) async {
+    throw PartialTrackUpdateException(
+      persistedTrack: persistedTrack,
+      artistsSynced: artistsSynced,
+      cause: Exception('AddTrackAlbum failed'),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    final name = invocation.memberName.toString();
+    if (name.contains('getTrackAudioVersions') ||
+        name.contains('getTrackAlbums')) {
+      return Future.value(const <Never>[]);
+    }
+    if (name.contains('getAudio') ||
+        name.contains('getAsset') ||
+        name.contains('getTrackLyrics')) {
+      return Future.value(null);
+    }
+    return super.noSuchMethod(invocation);
   }
 }

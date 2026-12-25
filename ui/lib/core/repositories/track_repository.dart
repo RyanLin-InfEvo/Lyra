@@ -85,7 +85,7 @@ class LibraryTrackItem {
     if (!hasExplicitArtistName && artists.isNotEmpty) {
       final performerNames = artists
           .where((a) {
-            final role = a.role?.trim();
+            final role = a.role?.trim().toLowerCase();
             return role == null ||
                 role.isEmpty ||
                 role == 'main' ||
