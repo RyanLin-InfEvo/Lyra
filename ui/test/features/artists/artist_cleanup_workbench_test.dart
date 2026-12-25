@@ -1923,5 +1923,252 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'awaits onLibraryMutated before getArtists() after merge and shows scanning indicator during Retry without empty-state flash',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const dupA = Artist(id: 'art_1', name: 'Daft Punk', role: 'Artist');
+        const dupB = Artist(id: 'art_2', name: 'Daft-Punk', role: 'Artist');
+        const compound = Artist(
+          id: 'art_3',
+          name: 'Queen; David Bowie',
+          role: 'Artist',
+        );
+
+        final reportedErrors = <FlutterErrorDetails>[];
+
+        final events = <String>[];
+        var failGetArtists = true;
+        Completer<List<Artist>>? retryGetArtistsCompleter;
+        final mutatedCompleter = Completer<void>();
+
+        final service = _FakeCleanupMusicService()
+          ..onMergeArtist =
+              ({
+                required targetArtistId,
+                required sourceArtistIds,
+                required recordSourceNamesAsAliases,
+                required preferTargetRoleOnConflict,
+              }) async {
+                events.add('mergeArtist');
+                return MergeArtistResult(
+                  targetArtistId: targetArtistId,
+                  mergedSourceArtistIds: sourceArtistIds,
+                  migratedTrackCount: 2,
+                );
+              }
+          ..onGetArtists = () {
+            events.add('getArtists');
+            if (failGetArtists) {
+              return Future<List<Artist>>.error(
+                Exception('Backend unavailable'),
+              );
+            }
+            if (retryGetArtistsCompleter != null) {
+              return retryGetArtistsCompleter.future;
+            }
+            return Future<List<Artist>>.value(const <Artist>[dupA, compound]);
+          };
+
+        await tester.pumpWidget(
+          _wrapWorkbench(
+            ArtistCleanupWorkbench(
+              artists: const <Artist>[dupA, dupB, compound],
+              musicService: service,
+              onLibraryMutated: () async {
+                events.add('onLibraryMutated:start');
+                await mutatedCompleter.future;
+                events.add('onLibraryMutated:end');
+              },
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        const dupActionKey = Key('cleanup_action_dup:5:art_1:5:art_2');
+        const compoundActionKey = Key('cleanup_action_compound:art_3');
+        expect(find.byKey(dupActionKey).first, findsOneWidget);
+        expect(find.byKey(compoundActionKey).first, findsOneWidget);
+
+        await tester.tap(find.byKey(dupActionKey).first);
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('merge_artist_submit_btn')).first,
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // onLibraryMutated must be awaited before getArtists() is invoked.
+        expect(events, contains('onLibraryMutated:start'));
+        expect(events, isNot(contains('getArtists')));
+
+        final prevOnError = FlutterError.onError;
+        FlutterError.onError = reportedErrors.add;
+        try {
+          mutatedCompleter.complete();
+          await tester.pumpAndSettle();
+        } finally {
+          FlutterError.onError = prevOnError;
+        }
+
+        expect(
+          events.indexOf('onLibraryMutated:end'),
+          lessThan(events.indexOf('getArtists')),
+        );
+        expect(
+          find.byKey(const Key('artist_cleanup_refresh_error')),
+          findsOneWidget,
+        );
+        expect(
+          reportedErrors.any(
+            (d) => d.exception.toString().contains('Backend unavailable'),
+          ),
+          isTrue,
+        );
+        expect(
+          find.byKey(const Key('artist_cleanup_retry_btn')).first,
+          findsOneWidget,
+        );
+        expect(find.byKey(compoundActionKey), findsNothing);
+        expect(find.byKey(dupActionKey), findsNothing);
+
+        // Retry reloads catalog directly; while getArtists() is pending,
+        // scanning indicator must show without flashing the empty state.
+        failGetArtists = false;
+        retryGetArtistsCompleter = Completer<List<Artist>>();
+        await tester.tap(
+          find.byKey(const Key('artist_cleanup_retry_btn')).first,
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const Key('artist_cleanup_scanning_indicator')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('artist_cleanup_empty_text')),
+          findsNothing,
+        );
+
+        retryGetArtistsCompleter.complete(const <Artist>[dupA, compound]);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('artist_cleanup_refresh_error')),
+          findsNothing,
+        );
+        expect(find.byKey(compoundActionKey).first, findsOneWidget);
+        expect(find.byKey(dupActionKey), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'double-tapping SplitArtistDialog close within 50ms in stacked showArtistGovernanceDialog route keeps ArtistCleanupWorkbench mounted',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const compoundArtist = Artist(
+          id: 'art_m10_compound',
+          name: 'Yorushika; Suis',
+          role: 'Artist',
+        );
+        final service = _FakeCleanupMusicService();
+
+        await tester.pumpWidget(
+          _wrapWorkbench(
+            Builder(
+              builder: (ctx) => Center(
+                child: GestureDetector(
+                  key: const Key('m10_open_workbench_btn'),
+                  onTap: () {
+                    unawaited(
+                      showArtistGovernanceDialog(
+                        context: ctx,
+                        barrierDismissible: false,
+                        barrierLabel: 'Clean Up Artists',
+                        builder: (dialogCtx, closeDialog) =>
+                            ArtistCleanupWorkbench(
+                              artists: const <Artist>[compoundArtist],
+                              musicService: service,
+                              onClose: closeDialog,
+                            ),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Workbench'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('m10_open_workbench_btn')));
+        await tester.pumpAndSettle();
+        expect(find.byType(ArtistCleanupWorkbench), findsOneWidget);
+
+        await tester.tap(
+          find
+              .byKey(const Key('cleanup_action_compound:art_m10_compound'))
+              .first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(SplitArtistDialog), findsOneWidget);
+
+        final closeBtn = find.byKey(const Key('split_artist_cancel_btn')).first;
+        await tester.tap(closeBtn);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(closeBtn, warnIfMissed: false);
+        final exitingDialog = tester.widget<SplitArtistDialog>(
+          find.byType(SplitArtistDialog),
+        );
+        exitingDialog.onClose();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SplitArtistDialog), findsNothing);
+        expect(find.byType(ArtistCleanupWorkbench), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'omits Flexible inside LyraButton.outline cleanup action buttons on narrow viewport',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final service = _FakeCleanupMusicService();
+
+        await tester.pumpWidget(
+          _wrapWorkbench(
+            ArtistCleanupWorkbench(
+              artists: const <Artist>[
+                Artist(id: 'c1', name: 'Yorushika feat. Suis', role: 'Artist'),
+                Artist(id: 'c2', name: 'Yorushika', role: 'Artist'),
+              ],
+              musicService: service,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final actionBtn = find
+            .byKey(const Key('cleanup_action_compound:c1'))
+            .first;
+        expect(actionBtn, findsOneWidget);
+        expect(
+          find.descendant(of: actionBtn, matching: find.byType(Flexible)),
+          findsNothing,
+        );
+      },
+    );
   });
 }

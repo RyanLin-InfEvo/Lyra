@@ -9,6 +9,7 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
+import 'package:ui/design_system/widgets/lyra_button.dart';
 import 'package:ui/features/artists/merge_artist_dialog.dart';
 import 'package:ui/features/models/artist.dart';
 import 'package:ui/features/models/artist_governance.dart';
@@ -97,6 +98,7 @@ Widget _wrapDialog(
 }) {
   final isDark = themeMode == ThemeMode.dark;
   final themeModeNotifier = ValueNotifier<ThemeMode>(themeMode);
+  addTearDown(themeModeNotifier.dispose);
   final tokens = isDark ? LyraThemeTokens.dark() : LyraThemeTokens.light();
   return LyraDesignSystemScope(
     factory: const ShadcnFactory(),
@@ -991,6 +993,235 @@ void main() {
 
         expect(find.byKey(const Key('merge_artist_dialog')), findsNothing);
         expect(service.previewCallCount, 1);
+      },
+    );
+
+    testWidgets(
+      'switching target artist to a failing preview clears stale counts, shows error, and disables submit',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final service = _FakeMergeMusicService()
+          ..onPreview =
+              ({
+                required targetArtistId,
+                required sourceArtistIds,
+                required recordSourceNamesAsAliases,
+                required preferTargetRoleOnConflict,
+              }) async {
+                if (targetArtistId == artistB.id) {
+                  throw Exception('Preview RPC failed for ${artistB.id}');
+                }
+                return const MergeArtistPreview(
+                  migratedTrackCount: 12,
+                  mergedImageCount: 3,
+                  mergedTagCount: 4,
+                  mergedTextCount: 1,
+                  aliasesToAdd: <String>['Aimer (JP)'],
+                );
+              };
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            MergeArtistDialog(
+              selectedArtists: const <Artist>[artistA, artistB],
+              musicService: service,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('12'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('merge_artist_target_select')).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(artistB.name).last);
+        await tester.pumpAndSettle();
+
+        expect(find.text('12'), findsNothing);
+        expect(
+          find.textContaining('Preview RPC failed for ${artistB.id}'),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('merge_artist_submit_btn')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(service.mergeCallCount, 0);
+      },
+    );
+
+    testWidgets(
+      'shows skipped source-name aliases notice when recordSourceNamesAsAliases is false and no transferred aliases remain',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        bool? lastPreviewRecordAliases;
+        final service = _FakeMergeMusicService()
+          ..onPreview =
+              ({
+                required targetArtistId,
+                required sourceArtistIds,
+                required recordSourceNamesAsAliases,
+                required preferTargetRoleOnConflict,
+              }) async {
+                lastPreviewRecordAliases = recordSourceNamesAsAliases;
+                return MergeArtistPreview(
+                  migratedTrackCount: 4,
+                  aliasesToAdd: recordSourceNamesAsAliases
+                      ? const <String>['Aimer (JP)']
+                      : const <String>[],
+                );
+              };
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            MergeArtistDialog(
+              selectedArtists: const <Artist>[artistA, artistB],
+              musicService: service,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(lastPreviewRecordAliases, isTrue);
+        expect(find.text('Aliases to add: Aimer (JP)'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('merge_artist_record_aliases_checkbox')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(lastPreviewRecordAliases, isFalse);
+        expect(
+          find.text('Source artist names will not be recorded as aliases.'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('PopScope blocks pop while merge submission is in flight', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final mergeCompleter = Completer<MergeArtistResult>();
+      final service = _FakeMergeMusicService()
+        ..onMerge =
+            ({
+              required targetArtistId,
+              required sourceArtistIds,
+              required recordSourceNamesAsAliases,
+              required preferTargetRoleOnConflict,
+            }) => mergeCompleter.future;
+
+      await tester.pumpWidget(
+        _wrapDialog(
+          MergeArtistDialog(
+            selectedArtists: const <Artist>[artistA, artistB],
+            musicService: service,
+            onClose: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final popScopeBefore = tester.widget<PopScope>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('merge_artist_dialog')),
+              matching: find.byType(PopScope),
+            )
+            .first,
+      );
+      expect(popScopeBefore.canPop, isTrue);
+
+      await tester.tap(find.byKey(const Key('merge_artist_submit_btn')).first);
+      await tester.pump();
+
+      final popScopeDuring = tester.widget<PopScope>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('merge_artist_dialog')),
+              matching: find.byType(PopScope),
+            )
+            .first,
+      );
+      expect(popScopeDuring.canPop, isFalse);
+
+      mergeCompleter.complete(
+        const MergeArtistResult(
+          targetArtistId: 'a1',
+          mergedSourceArtistIds: <String>['a2'],
+          migratedTrackCount: 3,
+        ),
+      );
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+      'realigns target artist and refreshes preview in didUpdateWidget when active target is removed',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final previewTargets = <String>[];
+        final previewSources = <List<String>>[];
+        final service = _FakeMergeMusicService()
+          ..onPreview =
+              ({
+                required targetArtistId,
+                required sourceArtistIds,
+                required recordSourceNamesAsAliases,
+                required preferTargetRoleOnConflict,
+              }) async {
+                previewTargets.add(targetArtistId);
+                previewSources.add(List<String>.from(sourceArtistIds));
+                return const MergeArtistPreview(migratedTrackCount: 2);
+              };
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            MergeArtistDialog(
+              selectedArtists: const <Artist>[artistA, artistB],
+              musicService: service,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(previewTargets, <String>[artistA.id]);
+        expect(previewSources.last, <String>[artistB.id]);
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            MergeArtistDialog(
+              selectedArtists: const <Artist>[artistB, artistC],
+              musicService: service,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(previewTargets, <String>[artistA.id, artistB.id]);
+        expect(previewSources.last, <String>[artistC.id]);
       },
     );
   });

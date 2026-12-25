@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,10 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
+import 'package:ui/design_system/widgets/lyra_button.dart';
+import 'package:ui/design_system/widgets/lyra_checkbox.dart';
+import 'package:ui/design_system/widgets/lyra_input.dart';
+import 'package:ui/design_system/widgets/lyra_select.dart';
 import 'package:ui/features/artists/split_artist_dialog.dart';
 import 'package:ui/features/metadata_engine/adaptive_triage_router.dart';
 import 'package:ui/features/metadata_engine/ai_assistant_settings.dart';
@@ -129,6 +134,7 @@ Widget _wrapDialog(
 }) {
   final isDark = themeMode == ThemeMode.dark;
   final themeModeNotifier = ValueNotifier<ThemeMode>(themeMode);
+  addTearDown(themeModeNotifier.dispose);
   final tokens = isDark ? LyraThemeTokens.dark() : LyraThemeTokens.light();
   return LyraDesignSystemScope(
     factory: const ShadcnFactory(),
@@ -1590,7 +1596,787 @@ void main() {
         expect(service.getTracksCallCount, 1);
       },
     );
+
+    testWidgets(
+      'pre-populates deterministic Tier 0 targets and resolves known alias seed to canonical artistId',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        // 1. Compound semicolon name pre-populates 2 main rows.
+        const compound = Artist(id: 'art_comp', name: 'Yorushika; Suis');
+        final service1 = _FakeSplitMusicService();
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: compound,
+              musicService: service1,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('split_artist_target_row_0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('split_artist_target_row_1')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('split_artist_submit_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(service1.splitCallCount, 1);
+        expect(service1.lastTargets?.length, 2);
+        expect(service1.lastTargets?[0].name, 'Yorushika');
+        expect(service1.lastTargets?[0].role, 'main');
+        expect(service1.lastTargets?[1].name, 'Suis');
+        expect(service1.lastTargets?[1].role, 'main');
+
+        // 2. Known alias resolves on initial Tier 0 seed to canonical artistId and auto-records alias.
+        const canonical = Artist(id: 'art_canon', name: 'Yorushika');
+        const aliasArtist = Artist(id: 'art_alias', name: 'ヨルシカ');
+        final service2 = _FakeSplitMusicService();
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: aliasArtist,
+              allArtists: const <Artist>[canonical, aliasArtist],
+              aliasesByAlias: const <String, List<String>>{
+                'ヨルシカ': <String>['Yorushika'],
+              },
+              musicService: service2,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Yorushika'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('split_artist_submit_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(service2.splitCallCount, 1);
+        expect(service2.lastTargets?.single.artistId, 'art_canon');
+        expect(service2.lastTargets?.single.name, isNull);
+        expect(service2.lastAliases?.single.artistId, 'art_canon');
+        expect(service2.lastAliases?.single.canonicalArtistName, isNull);
+        expect(service2.lastAliases?.single.aliasName, 'ヨルシカ');
+      },
+    );
+
+    testWidgets(
+      'disposing dialog during slow readApiKey does not invoke parser or throw',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final slowSecrets = _SlowSecretStore();
+        var transportCalls = 0;
+        final parser = LlmMetadataParserService(
+          transport: _StubLlmHttpTransport((uri, headers, body, token) async {
+            transportCalls++;
+            return const LlmHttpResponse(statusCode: 200, body: '{}');
+          }),
+        );
+        addTearDown(parser.dispose);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: slowSecrets,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-4o-mini',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: compoundSource,
+              musicService: _FakeSplitMusicService(),
+              aiSettingsController: settingsCtrl,
+              parserService: parser,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('split_artist_ai_suggest_btn')).first,
+        );
+        await tester.pump();
+        expect(slowSecrets.readCount, 1);
+
+        await tester.pumpWidget(_wrapDialog(const SizedBox.shrink()));
+        slowSecrets.completer.complete('sk-late');
+        await tester.pumpAndSettle();
+
+        expect(transportCalls, 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'skips readApiKey for local LLM provider before invoking parser',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final slowSecrets = _SlowSecretStore();
+        var transportCalls = 0;
+        final parser = LlmMetadataParserService(
+          transport: _StubLlmHttpTransport((uri, headers, body, token) async {
+            transportCalls++;
+            return LlmHttpResponse(
+              statusCode: 200,
+              body: jsonEncode(<String, dynamic>{
+                'choices': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'message': <String, dynamic>{
+                      'content': jsonEncode(<String, dynamic>{
+                        'items': <Map<String, dynamic>>[
+                          <String, dynamic>{
+                            'item_id': 't0',
+                            'artists': <Map<String, dynamic>>[
+                              <String, dynamic>{
+                                'name': 'Aimer (Canonical)',
+                                'role': 'main',
+                              },
+                              <String, dynamic>{
+                                'name': 'chelly (EGOIST)',
+                                'role': 'featured',
+                              },
+                            ],
+                          },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              }),
+            );
+          }),
+        );
+        addTearDown(parser.dispose);
+
+        final localSettingsCtrl = AiAssistantSettingsController(
+          secretStore: slowSecrets,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: true),
+        );
+        addTearDown(localSettingsCtrl.dispose);
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: compoundSource,
+              musicService: _FakeSplitMusicService(),
+              aiSettingsController: localSettingsCtrl,
+              parserService: parser,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('split_artist_ai_suggest_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(slowSecrets.readCount, 0);
+        expect(transportCalls, 1);
+        expect(find.text('Aimer (Canonical)'), findsOneWidget);
+        expect(find.text('chelly (EGOIST)'), findsOneWidget);
+        expect(
+          find.byKey(const Key('split_artist_error_banner')),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'blocks AI suggest while tracks are loading and disables row controls during AI suggest and submit',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final tracksCompleter = Completer<List<Track>>();
+        final aiCompleter = Completer<List<ProposedArtistCredit>>();
+        final submitCompleter = Completer<SplitArtistResult>();
+        var aiCalls = 0;
+
+        final service = _FakeSplitMusicService();
+        service.onGetArtistTracks = (_) => tracksCompleter.future;
+        service.onSplitArtist =
+            ({
+              required sourceArtistId,
+              required targets,
+              aliasesToRecord,
+              required deleteSourceIfEmpty,
+              trackIds,
+            }) => submitCompleter.future;
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: const Artist(id: 'src-1', name: 'Aimer; chelly'),
+              allArtists: const <Artist>[compoundSource, aimer, chelly],
+              musicService: service,
+              customAiSuggester: (artist, tracks) {
+                aiCalls++;
+                return aiCompleter.future;
+              },
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // 1. While tracks are loading, AI suggest cannot trigger.
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('split_artist_ai_suggest_btn')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(aiCalls, 0);
+
+        tracksCompleter.complete(const <Track>[
+          Track(id: 'tr_1', title: 'Track 1', albumTitle: 'Album A'),
+        ]);
+        await tester.pumpAndSettle();
+
+        // 2. During AI suggest, all row controls and add/remove buttons are locked.
+        await tester.tap(
+          find.byKey(const Key('split_artist_ai_suggest_btn')).first,
+        );
+        await tester.pump();
+        expect(aiCalls, 1);
+
+        expect(
+          tester
+              .widget<LyraInput>(
+                find.byKey(const Key('split_artist_target_name_0')).first,
+              )
+              .enabled,
+          isFalse,
+        );
+        expect(
+          tester
+              .widget<LyraSelect<String>>(
+                find.byKey(const Key('split_artist_target_role_0')).first,
+              )
+              .enabled,
+          isFalse,
+        );
+        expect(
+          tester
+              .widget<LyraCheckbox>(
+                find.ancestor(
+                  of: find.byKey(const Key('split_artist_alias_checkbox_0')),
+                  matching: find.byType(LyraCheckbox),
+                ),
+              )
+              .enabled,
+          isFalse,
+        );
+        expect(
+          tester
+              .widget<LyraCheckbox>(
+                find.ancestor(
+                  of: find.byKey(
+                    const Key('split_artist_delete_source_checkbox'),
+                  ),
+                  matching: find.byType(LyraCheckbox),
+                ),
+              )
+              .enabled,
+          isFalse,
+        );
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('split_artist_add_target_btn')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('split_artist_remove_target_0')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          find.byKey(const Key('split_artist_target_row_1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('split_artist_target_row_2')),
+          findsNothing,
+        );
+
+        aiCompleter.complete(const <ProposedArtistCredit>[
+          ProposedArtistCredit(name: 'Aimer', role: ArtistCreditRole.main),
+          ProposedArtistCredit(name: 'chelly', role: ArtistCreditRole.featured),
+        ]);
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<LyraInput>(
+                find.byKey(const Key('split_artist_target_name_0')).first,
+              )
+              .enabled,
+          isTrue,
+        );
+
+        // 3. During submit, all row controls are locked again.
+        await tester.tap(
+          find.byKey(const Key('split_artist_submit_btn')).first,
+        );
+        await tester.pump();
+
+        expect(
+          tester
+              .widget<LyraInput>(
+                find.byKey(const Key('split_artist_target_name_0')).first,
+              )
+              .enabled,
+          isFalse,
+        );
+        expect(
+          tester
+              .widget<LyraSelect<String>>(
+                find.byKey(const Key('split_artist_target_role_0')).first,
+              )
+              .enabled,
+          isFalse,
+        );
+        expect(
+          tester
+              .widget<LyraCheckbox>(
+                find.ancestor(
+                  of: find.byKey(const Key('split_artist_alias_checkbox_0')),
+                  matching: find.byType(LyraCheckbox),
+                ),
+              )
+              .enabled,
+          isFalse,
+        );
+        expect(
+          tester
+              .widget<LyraCheckbox>(
+                find.ancestor(
+                  of: find.byKey(
+                    const Key('split_artist_delete_source_checkbox'),
+                  ),
+                  matching: find.byType(LyraCheckbox),
+                ),
+              )
+              .enabled,
+          isFalse,
+        );
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('split_artist_add_target_btn')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('split_artist_remove_target_0')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+
+        submitCompleter.complete(
+          const SplitArtistResult(
+            sourceArtistId: 'src-1',
+            sourceDeleted: true,
+            affectedTrackCount: 1,
+            targetArtistIds: <String>['a-aimer', 'a-chelly'],
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('PopScope blocks pop while split submission is in flight', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final submitCompleter = Completer<SplitArtistResult>();
+      final service = _FakeSplitMusicService()
+        ..onSplitArtist =
+            ({
+              required sourceArtistId,
+              required targets,
+              aliasesToRecord,
+              required deleteSourceIfEmpty,
+              trackIds,
+            }) => submitCompleter.future;
+
+      await tester.pumpWidget(
+        _wrapDialog(
+          SplitArtistDialog(
+            sourceArtist: const Artist(id: 'src-1', name: 'Aimer; chelly'),
+            musicService: service,
+            onClose: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final popScopeBefore = tester.widget<PopScope>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('split_artist_dialog')),
+              matching: find.byType(PopScope),
+            )
+            .first,
+      );
+      expect(popScopeBefore.canPop, isTrue);
+
+      await tester.tap(find.byKey(const Key('split_artist_submit_btn')).first);
+      await tester.pump();
+
+      final popScopeDuring = tester.widget<PopScope>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('split_artist_dialog')),
+              matching: find.byType(PopScope),
+            )
+            .first,
+      );
+      expect(popScopeDuring.canPop, isFalse);
+
+      submitCompleter.complete(
+        const SplitArtistResult(
+          sourceArtistId: 'src-1',
+          sourceDeleted: true,
+          affectedTrackCount: 1,
+          targetArtistIds: <String>['t1', 't2'],
+        ),
+      );
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+      'defers controller disposal cleanly when removing a focused row and replacing rows via AI suggest',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: const Artist(id: 'src-1', name: 'Aimer; chelly'),
+              allArtists: const <Artist>[compoundSource, aimer, chelly],
+              musicService: _FakeSplitMusicService(),
+              customAiSuggester: (_, _) async => const <ProposedArtistCredit>[
+                ProposedArtistCredit(name: 'Alpha Canonical'),
+                ProposedArtistCredit(name: 'Beta Canonical'),
+              ],
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('split_artist_target_name_0')).first,
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('split_artist_remove_target_0')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(
+          find.byKey(const Key('split_artist_ai_suggest_btn')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Alpha Canonical'), findsOneWidget);
+        expect(find.text('Beta Canonical'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'blocks cross-row alias-to-canonical duplicate, blocks self-split alias, and discards stale getArtistTracks across didUpdateWidget',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const source1 = Artist(id: 'src_1', name: 'Joe Hisaishi; Guest');
+        const source2 = Artist(id: 'src_2', name: 'Ryuichi Sakamoto');
+        const canonical = Artist(id: 'art_canon', name: 'Joe Hisaishi');
+
+        final firstTracksCompleter = Completer<List<Track>>();
+        final secondTracksCompleter = Completer<List<Track>>();
+        final service = _FakeSplitMusicService()
+          ..onGetArtistTracks = (artistId) {
+            if (artistId == source1.id) return firstTracksCompleter.future;
+            return secondTracksCompleter.future;
+          };
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: source1,
+              allArtists: const <Artist>[source1, source2, canonical],
+              aliasesByAlias: const <String, List<String>>{
+                '久石譲': <String>['Joe Hisaishi'],
+              },
+              musicService: service,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Swap sourceArtist while source1 tracks are still in flight.
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: source2,
+              allArtists: const <Artist>[source1, source2, canonical],
+              aliasesByAlias: const <String, List<String>>{
+                '久石譲': <String>['Joe Hisaishi'],
+                'prof. sakamoto': <String>['Ryuichi Sakamoto'],
+              },
+              musicService: service,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        secondTracksCompleter.complete(const <Track>[
+          Track(id: 't_src2', title: 'Merry Christmas Mr. Lawrence'),
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.text('Affected Tracks (1)'), findsOneWidget);
+
+        firstTracksCompleter.complete(const <Track>[
+          Track(id: 't_stale_1', title: 'Stale 1'),
+          Track(id: 't_stale_2', title: 'Stale 2'),
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.text('Affected Tracks (1)'), findsOneWidget);
+
+        // 1. Self-split alias block: "Prof. Sakamoto" resolves to source2.id.
+        await tester.enterText(
+          find.byKey(const Key('split_artist_target_name_0')).first,
+          'Prof. Sakamoto',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('split_artist_submit_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(service.splitCallCount, 0);
+        expect(
+          find.textContaining('is an alias of source artist'),
+          findsOneWidget,
+        );
+
+        // 2. Cross-row alias-to-canonical duplicate block: 'Joe Hisaishi' + '久石譲'.
+        await tester.enterText(
+          find.byKey(const Key('split_artist_target_name_0')).first,
+          'Joe Hisaishi',
+        );
+        await tester.tap(
+          find.byKey(const Key('split_artist_add_target_btn')).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('split_artist_target_name_1')).first,
+          '久石譲',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('split_artist_submit_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(service.splitCallCount, 0);
+        expect(find.textContaining('Duplicate target artist'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'discards stale AI suggestion or error after sourceArtist swap without clearing active _isSuggestingAi',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final service = _FakeSplitMusicService();
+        final req1 = Completer<List<ProposedArtistCredit>>();
+        final req2 = Completer<List<ProposedArtistCredit>>();
+        final req3 = Completer<List<ProposedArtistCredit>>();
+        var callCount = 0;
+
+        Future<List<ProposedArtistCredit>> suggester(
+          Artist artist,
+          List<Track> tracks,
+        ) {
+          callCount++;
+          if (callCount == 1) return req1.future;
+          if (callCount == 2) return req2.future;
+          return req3.future;
+        }
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: compoundSource,
+              allArtists: const <Artist>[compoundSource, otherSource],
+              musicService: service,
+              customAiSuggester: suggester,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('split_artist_ai_suggest_btn')).first,
+        );
+        await tester.pump();
+        expect(callCount, 1);
+        expect(find.text('Suggesting...'), findsOneWidget);
+
+        // Swap sourceArtist while req1 is in flight.
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: otherSource,
+              allArtists: const <Artist>[compoundSource, otherSource],
+              musicService: service,
+              customAiSuggester: suggester,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Suggest with AI'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('split_artist_ai_suggest_btn')).first,
+        );
+        await tester.pump();
+        expect(callCount, 2);
+        expect(find.text('Suggesting...'), findsOneWidget);
+
+        // Completing stale req1 must not apply targets or clear Suggesting... for req2.
+        req1.complete(const <ProposedArtistCredit>[
+          ProposedArtistCredit(name: 'Stale Artist One'),
+        ]);
+        await tester.pump();
+        expect(find.text('Stale Artist One'), findsNothing);
+        expect(find.text('Suggesting...'), findsOneWidget);
+
+        req2.complete(const <ProposedArtistCredit>[
+          ProposedArtistCredit(name: 'Fresh Artist Two'),
+          ProposedArtistCredit(
+            name: 'Fresh Guest B',
+            role: ArtistCreditRole.featured,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.text('Fresh Artist Two'), findsOneWidget);
+        expect(find.text('Fresh Guest B'), findsOneWidget);
+        expect(find.text('Suggest with AI'), findsOneWidget);
+
+        // Stale req3 error after swapping back must be ignored.
+        await tester.tap(
+          find.byKey(const Key('split_artist_ai_suggest_btn')).first,
+        );
+        await tester.pump();
+        expect(callCount, 3);
+
+        await tester.pumpWidget(
+          _wrapDialog(
+            SplitArtistDialog(
+              sourceArtist: compoundSource,
+              allArtists: const <Artist>[compoundSource, otherSource],
+              musicService: service,
+              customAiSuggester: suggester,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        req3.completeError(Exception('Stale AI failure should be ignored'));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Stale AI failure should be ignored'),
+          findsNothing,
+        );
+      },
+    );
   });
+}
+
+class _SlowSecretStore implements SecretStore {
+  final Completer<String?> completer = Completer<String?>();
+  int readCount = 0;
+
+  @override
+  Future<String?> readApiKey(String slot, {bool includeEnvFallback = true}) {
+    readCount++;
+    return completer.future;
+  }
+
+  @override
+  Future<void> writeApiKey(String slot, String? key) async {}
+
+  @override
+  Future<void> deleteApiKey(String slot) async {}
 }
 
 class _SplitHostHarness extends StatefulWidget {

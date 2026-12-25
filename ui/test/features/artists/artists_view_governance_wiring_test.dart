@@ -172,6 +172,7 @@ Widget _wrapArtistsView(
   ThemeMode themeMode = ThemeMode.dark,
   double textScaleFactor = 1.0,
   ValueNotifier<ThemeMode>? themeModeNotifier,
+  LyraPerformanceConfig performance = const LyraPerformanceConfig.high(),
 }) {
   final isDark = themeMode == ThemeMode.dark;
   final effectiveNotifier =
@@ -200,6 +201,7 @@ Widget _wrapArtistsView(
           factory: const ShadcnFactory(),
           tokens: tokens,
           themeModeNotifier: effectiveNotifier,
+          performance: performance,
           child: Scaffold(body: child),
         ),
       ),
@@ -1296,6 +1298,81 @@ void main() {
         await tester.tap(find.text('Split / Normalize Artist...'));
         await tester.pumpAndSettle();
         expect(customSplitNames, <String>['Empty Id; Artist']);
+      },
+    );
+
+    testWidgets(
+      'batch Merge Artists toolbar container respects UiShadowQuality.off',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const artists = <Artist>[
+          Artist(id: 'a1', name: 'Artist One', role: 'Artist'),
+          Artist(id: 'a2', name: 'Artist Two', role: 'Artist'),
+        ];
+        final service = _FakeArtistsViewMusicService();
+        addTearDown(service.dispose);
+
+        BoxDecoration findMergeToolbarDecoration() {
+          final mergeBtn = find
+              .byKey(const Key('batch_merge_artists_button'))
+              .first;
+          expect(mergeBtn, findsOneWidget);
+          final mergeContainer = find
+              .ancestor(of: mergeBtn, matching: find.byType(Container))
+              .evaluate()
+              .map((el) => el.widget as Container)
+              .firstWhere(
+                (c) =>
+                    c.decoration is BoxDecoration &&
+                    (c.decoration! as BoxDecoration).border != null,
+              );
+          return mergeContainer.decoration! as BoxDecoration;
+        }
+
+        await tester.pumpWidget(
+          _wrapArtistsView(
+            ArtistsView(
+              artists: artists,
+              musicService: service,
+              onArtistSelected: (_) {},
+              onBatchMergeArtists: (_) {},
+            ),
+            themeMode: ThemeMode.light,
+            performance: const LyraPerformanceConfig.high(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        try {
+          await tester.tap(find.text('Artist One').first);
+        } finally {
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        }
+        await tester.pumpAndSettle();
+
+        expect(findMergeToolbarDecoration().boxShadow, isNotEmpty);
+
+        await tester.pumpWidget(
+          _wrapArtistsView(
+            ArtistsView(
+              artists: artists,
+              musicService: service,
+              onArtistSelected: (_) {},
+              onBatchMergeArtists: (_) {},
+            ),
+            themeMode: ThemeMode.light,
+            performance: const LyraPerformanceConfig(
+              shadowQuality: UiShadowQuality.off,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(findMergeToolbarDecoration().boxShadow, isEmpty);
       },
     );
   });
