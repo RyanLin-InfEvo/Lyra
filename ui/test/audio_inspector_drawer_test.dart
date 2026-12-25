@@ -420,6 +420,8 @@ void main() {
           find.byKey(const Key('inspector_edit_title_input')).first,
           'Hotel California (2026 Master)',
         );
+        await tester.tap(find.byKey(const Key('inspector_artist_remove_0')));
+        await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const Key('inspector_edit_artist_input')).first,
           'The Eagles Remastered',
@@ -609,8 +611,13 @@ void main() {
         await tester.tap(milesOption.first);
         await tester.pumpAndSettle();
 
-        // Verify the input has updated to 'Miles Davis'
-        expect(find.widgetWithText(LyraInput, 'Miles Davis'), findsOneWidget);
+        // Verify 'Miles Davis' was added as an artist chip row
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('inspector_artist_name_1')))
+              .data,
+          equals('Miles Davis'),
+        );
       },
     );
 
@@ -651,8 +658,13 @@ void main() {
         await tester.tap(createOption);
         await tester.pumpAndSettle();
 
-        // Verify the input retains 'Radiohead'
-        expect(find.widgetWithText(LyraInput, 'Radiohead'), findsOneWidget);
+        // Verify 'Radiohead' was added as an artist chip row
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('inspector_artist_name_1')))
+              .data,
+          equals('Radiohead'),
+        );
       },
     );
 
@@ -2798,7 +2810,9 @@ void main() {
         await tester.tap(find.widgetWithText(LyraButton, 'Edit'));
         await tester.pumpAndSettle();
 
-        // Clear artist and album fields to empty / whitespace
+        // Remove existing artist chip and enter whitespace / empty values
+        await tester.tap(find.byKey(const Key('inspector_artist_remove_0')));
+        await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const Key('inspector_edit_artist_input')).first,
           '   ',
@@ -3663,7 +3677,10 @@ void main() {
           const Key('inspector_edit_disc_number_input'),
         );
         expect(discFinder, findsAtLeastNWidgets(1));
-        expect(tester.widget<LyraInput>(discFinder.first).controller?.text, '2');
+        expect(
+          tester.widget<LyraInput>(discFinder.first).controller?.text,
+          '2',
+        );
 
         // Reject invalid disc number (< 1) without opening confirmation dialog.
         await tester.enterText(discFinder.first, '0');

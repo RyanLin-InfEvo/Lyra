@@ -107,8 +107,11 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
   @override
   void didUpdateWidget(covariant LyraSelect<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.enabled && !widget.enabled) {
-      _close();
+    if (oldWidget.enabled && !widget.enabled && _overlayController.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || widget.enabled) return;
+        _close(restoreFocus: false);
+      });
     }
   }
 
@@ -214,6 +217,7 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
                 maxHeight: effectiveMaxHeight,
                 tokens: tokens,
                 onSelect: (val) {
+                  if (!widget.enabled) return;
                   widget.onChanged?.call(val);
                   _close();
                 },

@@ -9,6 +9,7 @@ import 'package:shadcn_ui/shadcn_ui.dart' show ShadContextMenuItem, ShadTheme;
 import '../../core/bridge/lyra_bridge.dart'
     show LyraBridgeException, formatBridgeError;
 import '../../core/models/waveform_data.dart';
+import '../../core/utils/unicode_normalizer.dart';
 import '../../design_system/contracts/lyra_contracts.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
@@ -26,6 +27,8 @@ import '../common/dialogs/dialogs.dart';
 import '../common/entity_context_menu.dart'
     show LyraPopupMenuButton, buildContextMenuDivider;
 import '../models/album.dart';
+import '../models/artist.dart';
+import '../models/artist_governance.dart';
 import '../models/asset.dart';
 import '../models/audio.dart';
 import '../models/audio_asset_selector.dart';
@@ -41,6 +44,7 @@ import 'audio_asset_list_section.dart' show kLyraSingleLineControlCharPattern;
 import 'audio_family_link_dialog.dart';
 import 'audio_version_compare_dialog.dart';
 import 'inspector_autocomplete_field.dart';
+import 'inspector_multi_artist_editor.dart';
 import 'inspector_common_widgets.dart';
 import 'inspector_image_preview.dart';
 import 'inspector_metadata_diff_dialog.dart';
@@ -63,6 +67,9 @@ class AudioInspectorDrawer extends StatelessWidget {
   final void Function(Track updatedTrack)? onTrackUpdated;
   final void Function(Track updatedTrack, String? albumId)?
   onTrackUpdatedForAlbum;
+  final VoidCallback? onTrackArtistsUpdated;
+  final ValueChanged<Set<String>>? onTrackArtistsUpdatedWithIds;
+  final int catalogRevision;
   final ValueChanged<String>? onOpenWork;
   final ValueChanged<Work>? onWorkCreated;
   final VoidCallback? onTagsChanged;
@@ -95,6 +102,9 @@ class AudioInspectorDrawer extends StatelessWidget {
     this.onActiveAudioSelected,
     this.onTrackUpdated,
     this.onTrackUpdatedForAlbum,
+    this.onTrackArtistsUpdated,
+    this.onTrackArtistsUpdatedWithIds,
+    this.catalogRevision = 0,
     this.onOpenWork,
     this.onWorkCreated,
     this.onTagsChanged,
@@ -148,6 +158,9 @@ class AudioInspectorDrawer extends StatelessWidget {
                   onActiveAudioSelected: onActiveAudioSelected,
                   onTrackUpdated: onTrackUpdated,
                   onTrackUpdatedForAlbum: onTrackUpdatedForAlbum,
+                  onTrackArtistsUpdated: onTrackArtistsUpdated,
+                  onTrackArtistsUpdatedWithIds: onTrackArtistsUpdatedWithIds,
+                  catalogRevision: catalogRevision,
                   onOpenWork: onOpenWork,
                   onWorkCreated: onWorkCreated,
                   onTagsChanged: onTagsChanged,
@@ -246,6 +259,9 @@ class AudioInspectorContent extends StatefulWidget {
   final void Function(Track updatedTrack)? onTrackUpdated;
   final void Function(Track updatedTrack, String? albumId)?
   onTrackUpdatedForAlbum;
+  final VoidCallback? onTrackArtistsUpdated;
+  final ValueChanged<Set<String>>? onTrackArtistsUpdatedWithIds;
+  final int catalogRevision;
   final ValueChanged<String>? onOpenWork;
   final ValueChanged<Work>? onWorkCreated;
   final VoidCallback? onTagsChanged;
@@ -272,6 +288,9 @@ class AudioInspectorContent extends StatefulWidget {
     this.onActiveAudioSelected,
     this.onTrackUpdated,
     this.onTrackUpdatedForAlbum,
+    this.onTrackArtistsUpdated,
+    this.onTrackArtistsUpdatedWithIds,
+    this.catalogRevision = 0,
     this.onOpenWork,
     this.onWorkCreated,
     this.onTagsChanged,
@@ -325,7 +344,6 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final track = _track;
     if (track == null) return false;
     final title = _titleController.text.trim();
-    final artist = _artistController.text.trim();
     final album = _albumController.text.trim();
     final work = _workController.text.trim();
     final year = _yearController.text.trim();
@@ -337,7 +355,6 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final isrc = _isrcController.text.trim();
 
     final origTitle = (track.title ?? '').trim();
-    final origArtist = (track.artistName ?? '').trim();
     final origAlbum = (track.albumTitle ?? '').trim();
     final origWork = (track.workTitle ?? '').trim();
     final origYear = (track.recordingYear?.toString() ?? '').trim();
@@ -349,8 +366,11 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final origIswc = (track.iswc ?? '').trim();
     final origIsrc = (track.isrc ?? '').trim();
 
+    final pendingArtist = _inspectPendingArtistInput();
+    final effectiveArtists = _effectiveDraftTrackArtistsWithPendingInput();
     return title != origTitle ||
-        artist != origArtist ||
+        pendingArtist.validationError != null ||
+        _areTrackArtistsDifferent(effectiveArtists, _originalTrackArtists) ||
         album != origAlbum ||
         work != origWork ||
         year != origYear ||
@@ -365,12 +385,395 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     if (mounted) setState(() {});
   }
 
+  void _onArtistInputChanged() {
+    _validationErrors.remove('artists');
+    _onFormFieldChanged();
+  }
+
   late final FocusNode _artistFocusNode;
   late final FocusNode _albumFocusNode;
   late final FocusNode _workFocusNode;
 
-  List<String> _availableArtists = [];
+  List<Artist> _availableArtistEntities = const [];
+  List<ArtistAlias> _availableArtistAliases = const [];
+  List<TrackArtistCredit> _originalTrackArtists = const [];
+  List<TrackArtistCredit> _draftTrackArtists = const [];
+  bool _isLoadingTrackArtists = false;
+  bool _trackArtistsFromFallback = false;
+  bool _catalogRevisionChangedWhileBusy = false;
+  int _trackArtistsCallId = 0;
+  int _autocompleteCallId = 0;
   List<String> _availableAlbums = [];
+
+  String _normalizeArtistRole(String role) {
+    final normalized = role.trim().toLowerCase();
+    return ArtistRoleConstants.isValidRole(normalized) ? normalized : 'main';
+  }
+
+  bool _areTrackArtistsDifferent(
+    List<TrackArtistCredit> draft,
+    List<TrackArtistCredit> original,
+  ) {
+    if (draft.length != original.length) return true;
+    for (var i = 0; i < draft.length; i++) {
+      final a = draft[i];
+      final b = original[i];
+      if (a.artistId.trim() != b.artistId.trim() ||
+          a.name.trim() != b.name.trim() ||
+          _normalizeArtistRole(a.role) != _normalizeArtistRole(b.role)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool get _areTrackArtistsDirty =>
+      _areTrackArtistsDifferent(_draftTrackArtists, _originalTrackArtists);
+
+  String? _joinedArtistNames(List<TrackArtistCredit> list) {
+    final primary = <String>[];
+    final all = <String>[];
+    for (final credit in list) {
+      final name = credit.name.trim();
+      if (name.isEmpty) continue;
+      all.add(name);
+      final role = credit.role.trim().toLowerCase();
+      if (role.isEmpty || role == 'main' || role == 'featured') {
+        primary.add(name);
+      }
+    }
+    final projected = primary.isNotEmpty ? primary : all;
+    return projected.isEmpty ? null : projected.join(', ');
+  }
+
+  String _formatTrackArtistsForDiff(
+    List<TrackArtistCredit> list, {
+    bool includeIds = false,
+  }) {
+    if (list.isEmpty) return '';
+    if (!includeIds) {
+      if (list.length == 1 && _normalizeArtistRole(list.first.role) == 'main') {
+        return list.first.name.trim();
+      }
+      return list
+          .map(
+            (a) =>
+                '${a.name.trim()} (${ArtistRoleConstants.labelOf(_normalizeArtistRole(a.role))})',
+          )
+          .join(', ');
+    }
+    String formatIdTag(TrackArtistCredit credit) {
+      final id = credit.artistId.trim();
+      return id.isEmpty ? '[new]' : '[#$id]';
+    }
+
+    if (list.length == 1 && _normalizeArtistRole(list.first.role) == 'main') {
+      return '${list.first.name.trim()} ${formatIdTag(list.first)}';
+    }
+    return list
+        .map(
+          (a) =>
+              '${a.name.trim()} (${ArtistRoleConstants.labelOf(_normalizeArtistRole(a.role))}) ${formatIdTag(a)}',
+        )
+        .join(', ');
+  }
+
+  String _formatTrackArtistsForSummary(Track track) {
+    if (_originalTrackArtists.isNotEmpty) {
+      final indexed = _originalTrackArtists.indexed.toList()
+        ..sort((a, b) {
+          final posA = a.$2.position;
+          final posB = b.$2.position;
+          if (posA != null && posB != null) {
+            final cmp = posA.compareTo(posB);
+            if (cmp != 0) return cmp;
+          } else if (posA != null) {
+            return -1;
+          } else if (posB != null) {
+            return 1;
+          }
+          return a.$1.compareTo(b.$1);
+        });
+      final parts = <String>[];
+      for (final (_, credit) in indexed) {
+        final name = credit.name.trim();
+        if (name.isEmpty) continue;
+        final role = credit.role.trim().toLowerCase();
+        if (role.isEmpty || role == 'main') {
+          parts.add(name);
+        } else {
+          parts.add('$name (${ArtistRoleConstants.labelOf(role)})');
+        }
+      }
+      if (parts.isNotEmpty) {
+        return parts.join(', ');
+      }
+    }
+    return track.artist.isNotEmpty ? track.artist : 'Unknown Artist';
+  }
+
+  List<TrackArtistCredit> _fallbackCreditsFromTrack(Track? track) {
+    final raw = (track?.artistName ?? '').trim();
+    if (raw.isEmpty) return const [];
+    return [
+      TrackArtistCredit(artistId: '', name: raw, role: 'main', position: 0),
+    ];
+  }
+
+  Future<void> _loadTrackArtists({
+    bool resetDraft = true,
+    bool suppressSetState = false,
+  }) async {
+    final callId = ++_trackArtistsCallId;
+    final track = _track;
+    final service = widget.musicService;
+    if (track == null || track.id.trim().isEmpty || service == null) {
+      final trackArtistSummary = (track?.artistName?.trim().isEmpty ?? true)
+          ? null
+          : track!.artistName!.trim();
+      final preserveStructured =
+          track != null &&
+          !_trackArtistsFromFallback &&
+          _originalTrackArtists.isNotEmpty &&
+          _joinedArtistNames(_originalTrackArtists) == trackArtistSummary;
+      final fallback = preserveStructured
+          ? List<TrackArtistCredit>.from(_originalTrackArtists)
+          : _fallbackCreditsFromTrack(track);
+      void applyFallback() {
+        final wasDirty = _areTrackArtistsDirty;
+        _originalTrackArtists = fallback;
+        _trackArtistsFromFallback = !preserveStructured;
+        if (resetDraft && !wasDirty) {
+          _draftTrackArtists = List<TrackArtistCredit>.from(fallback);
+        } else if (resetDraft && !_isEditing) {
+          _draftTrackArtists = List<TrackArtistCredit>.from(fallback);
+        }
+        _isLoadingTrackArtists = false;
+      }
+
+      if (suppressSetState) {
+        applyFallback();
+      } else if (mounted) {
+        setState(applyFallback);
+      }
+      return;
+    }
+
+    if (suppressSetState) {
+      _isLoadingTrackArtists = true;
+    } else if (mounted) {
+      setState(() => _isLoadingTrackArtists = true);
+    }
+    try {
+      final fetched = await service.getTrackArtists(track.id);
+      if (!mounted || callId != _trackArtistsCallId || _track?.id != track.id) {
+        return;
+      }
+      final loadedFromService =
+          fetched.isNotEmpty || service is ArtistGovernanceService;
+      final trackArtistSummary = (track.artistName?.trim().isEmpty ?? true)
+          ? null
+          : track.artistName!.trim();
+      final preserveStructured =
+          !loadedFromService &&
+          !_trackArtistsFromFallback &&
+          _originalTrackArtists.isNotEmpty &&
+          _joinedArtistNames(_originalTrackArtists) == trackArtistSummary;
+      final resolved = loadedFromService
+          ? fetched
+          : preserveStructured
+          ? List<TrackArtistCredit>.from(_originalTrackArtists)
+          : _fallbackCreditsFromTrack(track);
+      setState(() {
+        final wasDirty = _areTrackArtistsDirty;
+        final wasFromFallback = _trackArtistsFromFallback;
+        final previousOriginal = _originalTrackArtists;
+        _originalTrackArtists = resolved;
+        _trackArtistsFromFallback = !loadedFromService && !preserveStructured;
+        if (resetDraft || !wasDirty) {
+          _draftTrackArtists = List<TrackArtistCredit>.from(resolved);
+        } else if (wasFromFallback && loadedFromService) {
+          // Backfill resolved artist IDs onto still-present fallback items
+          // without restoring user-deleted credits, overwriting role edits,
+          // duplicating homonym artist IDs, or disrupting user ordering. If a
+          // still-present synthetic joined fallback represents multiple
+          // resolved credits, expand only that slot in-place.
+          final fallbackNames = previousOriginal
+              .where((c) => c.artistId.trim().isEmpty)
+              .map((c) => normalizeArtistName(c.name))
+              .toSet();
+          final resolvedIdsByName = <String, List<String>>{};
+          for (final credit in resolved) {
+            final id = credit.artistId.trim();
+            final key = normalizeArtistName(credit.name);
+            if (id.isNotEmpty && key.isNotEmpty) {
+              resolvedIdsByName.putIfAbsent(key, () => <String>[]).add(id);
+            }
+          }
+          final claimedIds = <String>{
+            for (final draft in _draftTrackArtists)
+              if (draft.artistId.trim().isNotEmpty) draft.artistId.trim(),
+          };
+          final merged = <TrackArtistCredit>[];
+
+          bool isRepresentedElsewhere(
+            TrackArtistCredit candidate,
+            TrackArtistCredit currentDraft,
+          ) {
+            final candidateId = candidate.artistId.trim();
+            final candidateKey = normalizeArtistName(candidate.name);
+            if (candidateId.isNotEmpty && claimedIds.contains(candidateId)) {
+              return true;
+            }
+            bool matchesOther(TrackArtistCredit other) {
+              final otherId = other.artistId.trim();
+              if (candidateId.isNotEmpty && otherId.isNotEmpty) {
+                return otherId == candidateId;
+              }
+              return candidateKey.isNotEmpty &&
+                  normalizeArtistName(other.name) == candidateKey;
+            }
+
+            if (merged.any(matchesOther)) return true;
+            return _draftTrackArtists.any(
+              (other) => !identical(other, currentDraft) && matchesOther(other),
+            );
+          }
+
+          for (final draft in _draftTrackArtists) {
+            final draftKey = normalizeArtistName(draft.name);
+            if (draft.artistId.trim().isEmpty) {
+              String? matchedId;
+              final candidates = resolvedIdsByName[draftKey];
+              if (candidates != null) {
+                for (final candidateId in candidates) {
+                  if (claimedIds.add(candidateId)) {
+                    matchedId = candidateId;
+                    break;
+                  }
+                }
+              }
+              if (matchedId != null) {
+                merged.add(draft.copyWith(artistId: matchedId));
+                if (fallbackNames.contains(draftKey) && resolved.isNotEmpty) {
+                  for (final credit in resolved) {
+                    if (isRepresentedElsewhere(credit, draft)) continue;
+                    final creditId = credit.artistId.trim();
+                    if (creditId.isNotEmpty) claimedIds.add(creditId);
+                    merged.add(credit);
+                  }
+                }
+                continue;
+              }
+              if (fallbackNames.contains(draftKey) && resolved.isNotEmpty) {
+                for (final credit in resolved) {
+                  if (isRepresentedElsewhere(credit, draft)) continue;
+                  final creditId = credit.artistId.trim();
+                  if (creditId.isNotEmpty) claimedIds.add(creditId);
+                  merged.add(credit);
+                }
+                continue;
+              }
+            }
+            merged.add(draft);
+          }
+          _draftTrackArtists = [
+            for (var i = 0; i < merged.length; i++)
+              merged[i].copyWith(position: i),
+          ];
+        } else if (loadedFromService) {
+          // Reconcile stale artist IDs that existed in previousOriginal but
+          // disappeared from resolved (e.g. deleted by an external merge or
+          // split while editing): remap to an unclaimed matching normalized
+          // name in resolved if available, otherwise clear the stale artistId
+          // so saving resolves cleanly by name instead of failing
+          // track.set_artists with ArtistNotFound.
+          final previousOriginalIds = <String>{
+            for (final c in previousOriginal)
+              if (c.artistId.trim().isNotEmpty) c.artistId.trim(),
+          };
+          final resolvedIds = <String>{
+            for (final c in resolved)
+              if (c.artistId.trim().isNotEmpty) c.artistId.trim(),
+          };
+          final resolvedIdsByName = <String, List<String>>{};
+          for (final credit in resolved) {
+            final id = credit.artistId.trim();
+            final key = normalizeArtistName(credit.name);
+            if (id.isNotEmpty && key.isNotEmpty) {
+              resolvedIdsByName.putIfAbsent(key, () => <String>[]).add(id);
+            }
+          }
+          final claimedIds = <String>{
+            for (final draft in _draftTrackArtists)
+              if (draft.artistId.trim().isNotEmpty &&
+                  (!previousOriginalIds.contains(draft.artistId.trim()) ||
+                      resolvedIds.contains(draft.artistId.trim())))
+                draft.artistId.trim(),
+          };
+          var changed = false;
+          final reconciled = <TrackArtistCredit>[];
+          for (final draft in _draftTrackArtists) {
+            final id = draft.artistId.trim();
+            if (id.isNotEmpty &&
+                previousOriginalIds.contains(id) &&
+                !resolvedIds.contains(id)) {
+              String? remappedId;
+              final candidates =
+                  resolvedIdsByName[normalizeArtistName(draft.name)];
+              if (candidates != null) {
+                for (final candidateId in candidates) {
+                  if (claimedIds.add(candidateId)) {
+                    remappedId = candidateId;
+                    break;
+                  }
+                }
+              }
+              if (remappedId != null) {
+                reconciled.add(draft.copyWith(artistId: remappedId));
+              } else {
+                reconciled.add(draft.copyWith(artistId: ''));
+              }
+              changed = true;
+            } else {
+              reconciled.add(draft);
+            }
+          }
+          if (changed) {
+            _draftTrackArtists = [
+              for (var i = 0; i < reconciled.length; i++)
+                reconciled[i].copyWith(position: i),
+            ];
+          }
+        }
+        _isLoadingTrackArtists = false;
+      });
+    } catch (_) {
+      if (!mounted || callId != _trackArtistsCallId || _track?.id != track.id) {
+        return;
+      }
+      final trackArtistSummary = (track.artistName?.trim().isEmpty ?? true)
+          ? null
+          : track.artistName!.trim();
+      final preserveStructured =
+          !_trackArtistsFromFallback &&
+          _originalTrackArtists.isNotEmpty &&
+          _joinedArtistNames(_originalTrackArtists) == trackArtistSummary;
+      final fallback = preserveStructured
+          ? List<TrackArtistCredit>.from(_originalTrackArtists)
+          : _fallbackCreditsFromTrack(track);
+      setState(() {
+        final wasDirty = _areTrackArtistsDirty;
+        _originalTrackArtists = fallback;
+        _trackArtistsFromFallback = !preserveStructured;
+        if (resetDraft || !wasDirty) {
+          _draftTrackArtists = List<TrackArtistCredit>.from(fallback);
+        }
+        _isLoadingTrackArtists = false;
+      });
+    }
+  }
+
   List<Album> _availableAlbumEntities = [];
   List<Work> _availableWorks = [];
 
@@ -433,7 +836,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     _titleController = TextEditingController()
       ..addListener(_onFormFieldChanged);
     _artistController = TextEditingController()
-      ..addListener(_onFormFieldChanged);
+      ..addListener(_onArtistInputChanged);
     _albumController = TextEditingController()
       ..addListener(_onFormFieldChanged);
     _workController = TextEditingController()..addListener(_onFormFieldChanged);
@@ -466,6 +869,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       _loadWaveform();
     }
     _loadTrackTags();
+    _loadTrackArtists(suppressSetState: true);
   }
 
   void _onPlaybackStateChanged() {
@@ -483,7 +887,13 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
   void _syncControllersFromTrack(Track? track) {
     _titleController.text = track?.title ?? '';
-    _artistController.text = track?.artistName ?? '';
+    _artistController.clear();
+    if (_originalTrackArtists.isEmpty && _draftTrackArtists.isEmpty) {
+      final fallback = _fallbackCreditsFromTrack(track);
+      _originalTrackArtists = fallback;
+      _draftTrackArtists = List<TrackArtistCredit>.from(fallback);
+      _trackArtistsFromFallback = true;
+    }
     _albumController.text = track?.albumTitle ?? '';
     _workController.text = track?.workTitle ?? '';
     _yearController.text = track?.recordingYear?.toString() ?? '';
@@ -514,9 +924,11 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final assetChanged = oldWidget.asset?.fileHash != widget.asset?.fileHash;
     final trackDataChanged = oldWidget.track != widget.track;
     final serviceChanged = oldWidget.musicService != widget.musicService;
+    final catalogRevisionChanged =
+        oldWidget.catalogRevision != widget.catalogRevision;
 
-    if (serviceChanged) {
-      _fetchAutocompleteSuggestions();
+    if (serviceChanged || catalogRevisionChanged) {
+      _fetchAutocompleteSuggestions(suppressSetState: true);
     }
 
     if (trackChanged ||
@@ -539,6 +951,10 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         _switchAudioErrorMessage = null;
         _validationErrors.clear();
         _trackTags = const [];
+        _originalTrackArtists = const [];
+        _draftTrackArtists = const [];
+        _trackArtistsFromFallback = false;
+        _catalogRevisionChangedWhileBusy = false;
       }
       // State Caching / Continuity:
       // Avoid needlessly clearing _audioVersions if the inspected audio entity hasn't changed.
@@ -567,10 +983,24 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
       _fetchDetails();
       _loadWaveform();
       _loadTrackTags();
+      _loadTrackArtists(resetDraft: !_isEditing, suppressSetState: true);
     } else if (trackDataChanged) {
       _track = widget.track;
       if (!_isEditing) {
         _syncControllersFromTrack(_track);
+        _loadTrackArtists(resetDraft: true, suppressSetState: true);
+      } else if (catalogRevisionChanged) {
+        if (_isSaving || _isConfirming) {
+          _catalogRevisionChangedWhileBusy = true;
+        } else {
+          _loadTrackArtists(resetDraft: false, suppressSetState: true);
+        }
+      }
+    } else if (catalogRevisionChanged) {
+      if (_isSaving || _isConfirming) {
+        _catalogRevisionChangedWhileBusy = true;
+      } else {
+        _loadTrackArtists(resetDraft: !_isEditing, suppressSetState: true);
       }
     }
   }
@@ -580,7 +1010,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     widget.preferencesService?.removeListener(_onPreferencesChanged);
     widget.playbackController?.removeListener(_onPlaybackStateChanged);
     _titleController.removeListener(_onFormFieldChanged);
-    _artistController.removeListener(_onFormFieldChanged);
+    _artistController.removeListener(_onArtistInputChanged);
     _albumController.removeListener(_onFormFieldChanged);
     _workController.removeListener(_onFormFieldChanged);
     _yearController.removeListener(_onFormFieldChanged);
@@ -764,33 +1194,72 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                 _isEditing = false;
               }
             });
-            widget.onTrackUpdated?.call(updatedTrack);
-            widget.onTrackUpdatedForAlbum?.call(updatedTrack, null);
+            _notifyTrackUpdated(updatedTrack, null);
           },
         ),
       ),
     );
   }
 
-  Future<void> _fetchAutocompleteSuggestions() async {
+  void _notifyTrackUpdated(Track updatedTrack, String? albumId) {
+    if (widget.onTrackUpdatedForAlbum != null) {
+      widget.onTrackUpdatedForAlbum!.call(updatedTrack, albumId);
+    } else {
+      widget.onTrackUpdated?.call(updatedTrack);
+    }
+  }
+
+  void _notifyTrackArtistsUpdated(Set<String> affectedArtistIds) {
+    if (widget.onTrackArtistsUpdatedWithIds != null) {
+      widget.onTrackArtistsUpdatedWithIds!.call(
+        Set<String>.unmodifiable(affectedArtistIds),
+      );
+    } else {
+      widget.onTrackArtistsUpdated?.call();
+    }
+  }
+
+  Future<void> _fetchAutocompleteSuggestions({
+    bool suppressSetState = false,
+  }) async {
+    final callId = ++_autocompleteCallId;
     final service = widget.musicService;
-    if (service == null) return;
+    if (service == null) {
+      void clearSuggestions() {
+        _availableArtistEntities = const [];
+        _availableArtistAliases = const [];
+        _availableAlbumEntities = [];
+        _availableAlbums = [];
+        _availableWorks = [];
+        _availableWorkTitles = [];
+      }
+
+      if (suppressSetState) {
+        clearSuggestions();
+      } else if (mounted) {
+        setState(clearSuggestions);
+      }
+      return;
+    }
     try {
       final artists = await service.getArtists();
+      List<ArtistAlias> aliases = const [];
+      try {
+        aliases = await service.listArtistAliases();
+      } catch (_) {}
       final albums = await service.getAlbums();
       List<Work> works = const [];
       try {
         works = await service.getWorks();
       } catch (_) {}
-      if (!mounted) return;
+      if (!mounted ||
+          callId != _autocompleteCallId ||
+          widget.musicService != service) {
+        return;
+      }
       setState(() {
-        _availableArtists =
-            artists
-                .map((a) => a.displayName)
-                .where((s) => s.trim().isNotEmpty)
-                .toSet()
-                .toList()
-              ..sort();
+        _availableArtistEntities = artists;
+        _availableArtistAliases = aliases;
         _availableAlbumEntities = albums;
         _availableAlbums =
             albums
@@ -813,6 +1282,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
 
   void _startEditing() {
     _syncControllersFromTrack(_track);
+    _draftTrackArtists = List<TrackArtistCredit>.from(_originalTrackArtists);
+    _loadTrackArtists(resetDraft: false);
     _fetchAutocompleteSuggestions();
     setState(() {
       _validationErrors.clear();
@@ -826,7 +1297,9 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     if (_artistFocusNode.hasFocus) _artistFocusNode.unfocus();
     if (_albumFocusNode.hasFocus) _albumFocusNode.unfocus();
     if (_workFocusNode.hasFocus) _workFocusNode.unfocus();
+    _artistController.clear();
     setState(() {
+      _draftTrackArtists = List<TrackArtistCredit>.from(_originalTrackArtists);
       _validationErrors.clear();
       _saveErrorMessage = null;
       _isEditing = false;
@@ -849,6 +1322,16 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     final title = _titleController.text.trim();
     if (title.isEmpty) {
       errors['title'] = 'Title cannot be empty';
+    }
+
+    final pendingArtist = _inspectPendingArtistInput();
+    if (pendingArtist.validationError != null) {
+      errors['artists'] = pendingArtist.validationError!;
+    } else if (_draftTrackArtists.any(
+      (c) => kLyraSingleLineControlCharPattern.hasMatch(c.name.trim()),
+    )) {
+      errors['artists'] =
+          'Artist name cannot contain control characters or line breaks';
     }
 
     final iswc = _iswcController.text.trim();
@@ -897,6 +1380,24 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
   List<InspectorFieldDiff> _computeFieldDiffs() {
     if (_track == null) return [];
 
+    final effectiveDraftArtists = _effectiveDraftTrackArtistsWithPendingInput();
+    final artistsDirty = _areTrackArtistsDifferent(
+      effectiveDraftArtists,
+      _originalTrackArtists,
+    );
+    var oldArtistsDiff = _formatTrackArtistsForDiff(_originalTrackArtists);
+    var newArtistsDiff = _formatTrackArtistsForDiff(effectiveDraftArtists);
+    if (artistsDirty && oldArtistsDiff == newArtistsDiff) {
+      oldArtistsDiff = _formatTrackArtistsForDiff(
+        _originalTrackArtists,
+        includeIds: true,
+      );
+      newArtistsDiff = _formatTrackArtistsForDiff(
+        effectiveDraftArtists,
+        includeIds: true,
+      );
+    }
+
     final List<InspectorFieldDiff> diffs = [
       InspectorFieldDiff(
         label: 'Title',
@@ -904,9 +1405,9 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         newValue: _titleController.text.trim(),
       ),
       InspectorFieldDiff(
-        label: 'Artist',
-        oldValue: _track!.artistName,
-        newValue: _artistController.text.trim(),
+        label: 'Artists',
+        oldValue: oldArtistsDiff,
+        newValue: newArtistsDiff,
       ),
       InspectorFieldDiff(
         label: 'Album',
@@ -954,11 +1455,128 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     return diffs.where((d) => d.isChanged).toList();
   }
 
+  ({TrackArtistCredit? pendingCredit, String? validationError})
+  _inspectPendingArtistInput() {
+    final raw = _artistController.text.trim();
+    if (raw.isEmpty) {
+      return (pendingCredit: null, validationError: null);
+    }
+    if (kLyraSingleLineControlCharPattern.hasMatch(raw)) {
+      return (
+        pendingCredit: null,
+        validationError:
+            'Artist name cannot contain control characters or line breaks',
+      );
+    }
+    final normalizedRaw = normalizeArtistName(raw);
+    if (normalizedRaw.isEmpty) {
+      return (pendingCredit: null, validationError: null);
+    }
+
+    var resolvedId = '';
+    var resolvedName = raw;
+
+    final exactArtists = _availableArtistEntities.where((a) {
+      final name = a.name.trim();
+      return name.isNotEmpty && normalizeArtistName(name) == normalizedRaw;
+    }).toList();
+    if (exactArtists.length > 1) {
+      return (
+        pendingCredit: null,
+        validationError:
+            'Multiple artists match "$raw" — select one from the suggestions',
+      );
+    }
+    if (exactArtists.length == 1) {
+      resolvedId = exactArtists.first.id.trim();
+      resolvedName = exactArtists.first.name.trim();
+    } else {
+      final matchingAliases = _availableArtistAliases
+          .where((a) => normalizeArtistName(a.aliasName) == normalizedRaw)
+          .toList();
+      if (matchingAliases.isNotEmpty) {
+        final resolvedTargets =
+            <String, ({String artistId, String canonical})>{};
+        for (final alias in matchingAliases) {
+          final aliasArtistId = alias.artistId.trim();
+          final canonical = alias.artistName.trim().isNotEmpty
+              ? alias.artistName.trim()
+              : (_availableArtistEntities
+                        .where((a) => a.id.trim() == aliasArtistId)
+                        .firstOrNull
+                        ?.name
+                        .trim() ??
+                    '');
+          if (canonical.isEmpty) continue;
+          final targetKey = aliasArtistId.isNotEmpty
+              ? 'id:$aliasArtistId'
+              : 'name:${normalizeArtistName(canonical)}';
+          resolvedTargets.putIfAbsent(
+            targetKey,
+            () => (artistId: aliasArtistId, canonical: canonical),
+          );
+        }
+        if (resolvedTargets.length > 1) {
+          return (
+            pendingCredit: null,
+            validationError:
+                'Alias "$raw" matches multiple artists — select one from the suggestions',
+          );
+        }
+        if (resolvedTargets.length == 1) {
+          final target = resolvedTargets.values.first;
+          resolvedId = target.artistId;
+          resolvedName = target.canonical;
+        }
+      }
+    }
+
+    final normalizedResolved = normalizeArtistName(resolvedName);
+    final alreadyPresent = _draftTrackArtists.any((existing) {
+      final existingId = existing.artistId.trim();
+      if (resolvedId.isNotEmpty && existingId.isNotEmpty) {
+        return existingId == resolvedId;
+      }
+      return normalizeArtistName(existing.name) == normalizedResolved;
+    });
+
+    if (alreadyPresent) {
+      return (pendingCredit: null, validationError: null);
+    }
+
+    return (
+      pendingCredit: TrackArtistCredit(
+        artistId: resolvedId,
+        name: resolvedName,
+        role: 'main',
+        position: _draftTrackArtists.length,
+      ),
+      validationError: null,
+    );
+  }
+
+  List<TrackArtistCredit> _effectiveDraftTrackArtistsWithPendingInput() {
+    final pending = _inspectPendingArtistInput();
+    if (pending.pendingCredit == null) {
+      return _draftTrackArtists;
+    }
+
+    final next = [..._draftTrackArtists, pending.pendingCredit!];
+    return [
+      for (var i = 0; i < next.length; i++) next[i].copyWith(position: i),
+    ];
+  }
+
   Future<void> _saveEditing() async {
-    if (_isSaving || _isConfirming) return;
+    if (_isSaving || _isConfirming || _isLoadingTrackArtists) return;
 
     final targetTrack = _track;
     if (targetTrack == null) return;
+    final service = widget.musicService;
+
+    if (!_isDirty) {
+      return;
+    }
 
     if (!_validateFields()) {
       return;
@@ -1011,10 +1629,10 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     } catch (_) {
       confirmed = false;
     } finally {
-      if (mounted) {
+      if (mounted && _track?.id == targetTrack.id) {
         setState(() {
           _isConfirming = false;
-          if (confirmed == true && _track?.id == targetTrack.id) {
+          if (confirmed == true) {
             _isSaving = true;
           }
         });
@@ -1022,7 +1640,50 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     }
 
     if (confirmed != true || !mounted || _track?.id != targetTrack.id) {
+      if (mounted &&
+          _track?.id == targetTrack.id &&
+          _catalogRevisionChangedWhileBusy) {
+        _catalogRevisionChangedWhileBusy = false;
+        _loadTrackArtists(resetDraft: !_isEditing);
+      }
       return;
+    }
+
+    // Re-validate pending artist input after the async confirmation boundary
+    // in case autocomplete suggestions refreshed with a newly colliding homonym
+    // or ambiguous alias while the diff dialog was open.
+    final pendingAfterConfirm = _inspectPendingArtistInput();
+    if (pendingAfterConfirm.validationError != null) {
+      final shouldReload = _catalogRevisionChangedWhileBusy;
+      _catalogRevisionChangedWhileBusy = false;
+      setState(() {
+        _isSaving = false;
+        _validationErrors = {
+          ..._validationErrors,
+          'artists': pendingAfterConfirm.validationError!,
+        };
+      });
+      if (shouldReload) {
+        _loadTrackArtists(resetDraft: !_isEditing);
+      }
+      return;
+    }
+
+    // Invalidate any in-flight _loadTrackArtists so stale pre-save responses
+    // cannot overwrite the state we are about to persist.
+    ++_trackArtistsCallId;
+    _isLoadingTrackArtists = false;
+
+    if (pendingAfterConfirm.pendingCredit != null) {
+      final next = [..._draftTrackArtists, pendingAfterConfirm.pendingCredit!];
+      setState(() {
+        _draftTrackArtists = [
+          for (var i = 0; i < next.length; i++) next[i].copyWith(position: i),
+        ];
+        _artistController.clear();
+      });
+    } else if (_artistController.text.isNotEmpty) {
+      _artistController.clear();
     }
 
     final liveTrack =
@@ -1060,6 +1721,14 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     if (_albumFocusNode.hasFocus) _albumFocusNode.unfocus();
     if (_workFocusNode.hasFocus) _workFocusNode.unfocus();
 
+    Track? persistedTrack;
+    String? partialFailureMessage;
+    bool rpcPhaseComplete = false;
+    var artistsUpdated = false;
+    final affectedArtistIds = <String>{};
+    String? partialEditedAlbumId;
+    var draftArtistsSnapshot = List<TrackArtistCredit>.of(_draftTrackArtists);
+
     try {
       String? resolvedWorkId = liveTrack.workId;
       String? resolvedWorkTitle = liveTrack.workTitle;
@@ -1070,7 +1739,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           resolvedWorkId = null;
           resolvedWorkTitle = null;
           clearWork = liveTrack.workId != null && liveTrack.workId!.isNotEmpty;
-        } else if (widget.musicService != null) {
+        } else if (service != null) {
           Work? matched;
           for (final w in _availableWorks) {
             if (w.title.trim().toLowerCase() == newWorkTitle.toLowerCase()) {
@@ -1079,7 +1748,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             }
           }
           if (matched == null) {
-            final latestWorks = await widget.musicService!.getWorks();
+            final latestWorks = await service.getWorks();
             for (final w in latestWorks) {
               if (w.title.trim().toLowerCase() == newWorkTitle.toLowerCase()) {
                 matched = w;
@@ -1088,9 +1757,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
             }
           }
           if (matched == null) {
-            final created = await widget.musicService!.createWork(
-              title: newWorkTitle,
-            );
+            final created = await service.createWork(title: newWorkTitle);
             matched = created;
             widget.onWorkCreated?.call(created);
             if (mounted && !_availableWorks.any((w) => w.id == created.id)) {
@@ -1122,7 +1789,10 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         musicbrainzId: liveTrack.musicbrainzId,
         spotifyId: liveTrack.spotifyId,
         ytmId: liveTrack.ytmId,
-        artistName: normalize(_artistController.text),
+        artistName:
+            (_areTrackArtistsDirty && service is ArtistGovernanceService)
+            ? liveTrack.artistName
+            : _joinedArtistNames(_draftTrackArtists),
         albumTitle: normalize(_albumController.text),
         format: liveTrack.format,
         sampleRate: liveTrack.sampleRate,
@@ -1149,14 +1819,37 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           hasAlbumForDisc &&
           !(trackNumChanged && parsedTrackNumber == null);
 
+      partialEditedAlbumId = !albumChanged ? targetAlbumId : null;
+      final shouldSyncArtists = _areTrackArtistsDirty;
+      final originalArtistsSnapshot = List<TrackArtistCredit>.of(
+        _originalTrackArtists,
+      );
+      draftArtistsSnapshot = [
+        for (var i = 0; i < _draftTrackArtists.length; i++)
+          _draftTrackArtists[i].copyWith(
+            role: _normalizeArtistRole(_draftTrackArtists[i].role),
+            position: i,
+          ),
+      ];
+      affectedArtistIds.addAll([
+        for (final credit in originalArtistsSnapshot)
+          if (credit.artistId.trim().isNotEmpty) credit.artistId.trim(),
+        for (final credit in draftArtistsSnapshot)
+          if (credit.artistId.trim().isNotEmpty) credit.artistId.trim(),
+      ]);
+      final artistInputs = [
+        for (var i = 0; i < draftArtistsSnapshot.length; i++)
+          draftArtistsSnapshot[i].toInput(positionOverride: i),
+      ];
       Track savedTrack = updatedTrack;
       const minFeedbackDuration = Duration(milliseconds: 350);
-      if (widget.musicService != null) {
+      if (service != null) {
         final results = await Future.wait([
-          widget.musicService!.updateTrack(
+          service.updateTrack(
             updatedTrack,
             clearWork: clearWork,
             syncAlbumRelation: !deferAlbumRelationSync,
+            syncArtistRelation: service is! ArtistGovernanceService,
             targetAlbumId: clearingTrackNumberOnSameAlbum
                 ? targetAlbumId
                 : null,
@@ -1170,6 +1863,54 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           Future.delayed(minFeedbackDuration),
         ]);
         savedTrack = results.first as Track;
+        persistedTrack = savedTrack;
+        if (shouldSyncArtists && service is ArtistGovernanceService) {
+          try {
+            final persistedArtists = await service.setTrackArtists(
+              liveTrack.id,
+              artistInputs,
+            );
+            artistsUpdated = true;
+            for (final credit in persistedArtists) {
+              if (credit.artistId.trim().isNotEmpty) {
+                affectedArtistIds.add(credit.artistId.trim());
+              }
+            }
+            final persistedNames = _joinedArtistNames(persistedArtists);
+            savedTrack = savedTrack.copyWith(
+              artistName: persistedNames,
+              clearArtistName: persistedNames == null,
+            );
+            persistedTrack = savedTrack;
+            if (mounted && _track?.id == targetTrack.id) {
+              ++_trackArtistsCallId;
+              _originalTrackArtists = persistedArtists;
+              _draftTrackArtists = List<TrackArtistCredit>.from(
+                persistedArtists,
+              );
+              _trackArtistsFromFallback = false;
+            }
+          } catch (e) {
+            partialFailureMessage =
+                'Track metadata saved, but updating artists failed: $e';
+            rethrow;
+          }
+        } else if (shouldSyncArtists) {
+          artistsUpdated = true;
+          final persistedNames = _joinedArtistNames(draftArtistsSnapshot);
+          savedTrack = savedTrack.copyWith(
+            artistName: persistedNames,
+            clearArtistName: persistedNames == null,
+          );
+          persistedTrack = savedTrack;
+          if (mounted && _track?.id == targetTrack.id) {
+            _originalTrackArtists = draftArtistsSnapshot;
+            _draftTrackArtists = List<TrackArtistCredit>.from(
+              draftArtistsSnapshot,
+            );
+            _trackArtistsFromFallback = false;
+          }
+        }
         final sendPosition = trackNumChanged && parsedTrackNumber != null;
         final discNeedsSync =
             hasAlbumForDisc &&
@@ -1177,13 +1918,19 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                 ((trackNumChanged || albumChanged) &&
                     parsedDiscNumber != savedTrack.discNumber));
         if (targetAlbumId != null && (sendPosition || discNeedsSync)) {
-          await widget.musicService!.updateTrackAlbum(
-            liveTrack.id,
-            targetAlbumId,
-            position: sendPosition ? parsedTrackNumber : null,
-            discNumber: discNeedsSync ? parsedDiscNumber : null,
-            clearDiscNumber: discNeedsSync && parsedDiscNumber == null,
-          );
+          try {
+            await service.updateTrackAlbum(
+              liveTrack.id,
+              targetAlbumId,
+              position: sendPosition ? parsedTrackNumber : null,
+              discNumber: discNeedsSync ? parsedDiscNumber : null,
+              clearDiscNumber: discNeedsSync && parsedDiscNumber == null,
+            );
+          } catch (e) {
+            partialFailureMessage =
+                'Track metadata saved, but updating album failed: $e';
+            rethrow;
+          }
         }
         if (!albumChanged && hasAlbumForDisc) {
           savedTrack = savedTrack.copyWith(
@@ -1201,40 +1948,101 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         }
       } else {
         await Future.delayed(minFeedbackDuration);
-      }
-
-      if (!mounted || _track?.id != targetTrack.id) {
-        return;
+        if (shouldSyncArtists) {
+          artistsUpdated = true;
+          final persistedNames = _joinedArtistNames(draftArtistsSnapshot);
+          savedTrack = savedTrack.copyWith(
+            artistName: persistedNames,
+            clearArtistName: persistedNames == null,
+          );
+          if (mounted && _track?.id == targetTrack.id) {
+            _originalTrackArtists = draftArtistsSnapshot;
+            _draftTrackArtists = List<TrackArtistCredit>.from(
+              draftArtistsSnapshot,
+            );
+            _trackArtistsFromFallback = false;
+          }
+        }
       }
 
       final editedAlbumId = !albumChanged ? targetAlbumId : null;
-      widget.onTrackUpdated?.call(savedTrack);
-      widget.onTrackUpdatedForAlbum?.call(savedTrack, editedAlbumId);
+      rpcPhaseComplete = true;
 
-      FocusScope.of(context).unfocus();
-      if (_artistFocusNode.hasFocus) _artistFocusNode.unfocus();
-      if (_albumFocusNode.hasFocus) _albumFocusNode.unfocus();
-      if (_workFocusNode.hasFocus) _workFocusNode.unfocus();
-
-      setState(() {
-        _track = savedTrack;
-        _validationErrors.clear();
-        _saveErrorMessage = null;
-        _isEditing = false;
-      });
-    } catch (e) {
-      // If updating track or listener notification fails, do NOT pretend it succeeded.
-      // Do NOT set _isEditing = false so user does not lose unsaved input.
       if (mounted && _track?.id == targetTrack.id) {
+        FocusScope.of(context).unfocus();
+        if (_artistFocusNode.hasFocus) _artistFocusNode.unfocus();
+        if (_albumFocusNode.hasFocus) _albumFocusNode.unfocus();
+        if (_workFocusNode.hasFocus) _workFocusNode.unfocus();
+
+        setState(() {
+          _track = savedTrack;
+          _validationErrors.clear();
+          _saveErrorMessage = null;
+          _isEditing = false;
+        });
+      }
+
+      try {
+        _notifyTrackUpdated(savedTrack, editedAlbumId);
+      } catch (_) {}
+      if (artistsUpdated) {
+        try {
+          _notifyTrackArtistsUpdated(affectedArtistIds);
+        } catch (_) {}
+      }
+    } catch (e) {
+      var partialArtistsSynced = false;
+      if (e is PartialTrackUpdateException) {
+        persistedTrack ??= e.persistedTrack;
+        if (e.artistsSynced) {
+          artistsUpdated = true;
+          partialArtistsSynced = true;
+        }
+        partialFailureMessage ??=
+            'Track metadata saved, but updating relations failed: ${e.cause}';
+      }
+      // If UpdateTrack succeeded before a subsequent RPC (SetTrackArtists or
+      // Track_Album) failed, sync _track and notify parent callbacks so the
+      // Inspector does not display stale pre-update fields, while staying in
+      // edit mode so the user can retry the failed step.
+      if (persistedTrack != null && !rpcPhaseComplete) {
+        final syncedTrack = persistedTrack;
+        if (mounted && _track?.id == targetTrack.id) {
+          setState(() {
+            _track = syncedTrack;
+            if (partialArtistsSynced) {
+              _originalTrackArtists = draftArtistsSnapshot;
+              _draftTrackArtists = List<TrackArtistCredit>.from(
+                draftArtistsSnapshot,
+              );
+              _trackArtistsFromFallback = false;
+            }
+            _saveErrorMessage = partialFailureMessage ?? e.toString();
+          });
+        }
+        try {
+          _notifyTrackUpdated(syncedTrack, partialEditedAlbumId);
+        } catch (_) {}
+        if (artistsUpdated) {
+          try {
+            _notifyTrackArtistsUpdated(affectedArtistIds);
+          } catch (_) {}
+        }
+      } else if (mounted && _track?.id == targetTrack.id) {
         setState(() {
           _saveErrorMessage = e.toString();
         });
       }
     } finally {
       if (mounted && _track?.id == targetTrack.id) {
+        final shouldReloadAfterSave = _catalogRevisionChangedWhileBusy;
+        _catalogRevisionChangedWhileBusy = false;
         setState(() {
           _isSaving = false;
         });
+        if (shouldReloadAfterSave) {
+          _loadTrackArtists(resetDraft: !_isEditing);
+        }
       }
     }
   }
@@ -2664,8 +3472,11 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                             'inspector_edit_metadata_form',
                           ),
                           child: FocusScope(
-                            canRequestFocus: !_isSaving,
-                            child: _buildEditMetadataForm(tokens),
+                            canRequestFocus: !_isSaving && !_isConfirming,
+                            child: AbsorbPointer(
+                              absorbing: _isSaving || _isConfirming,
+                              child: _buildEditMetadataForm(tokens),
+                            ),
                           ),
                         )
                       : KeyedSubtree(
@@ -2872,7 +3683,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
         ],
         const SizedBox(height: LyraSpacing.sm),
         Text(
-          'ARTIST',
+          'ARTISTS',
           style: LyraTypography.small(tokens).copyWith(
             fontWeight: FontWeight.bold,
             color: tokens.textMuted,
@@ -2880,15 +3691,34 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
           ),
         ),
         const SizedBox(height: 4.0),
-        InspectorMetadataAutocompleteField(
-          inputKey: const Key('inspector_edit_artist_input'),
-          controller: _artistController,
-          focusNode: _artistFocusNode,
-          placeholder: 'Artist',
-          suggestions: _availableArtists,
-          itemIcon: LucideIcons.user,
+        InspectorMultiArtistEditor(
+          artists: _draftTrackArtists,
+          availableArtists: _availableArtistEntities,
+          availableAliases: _availableArtistAliases,
+          inputController: _artistController,
+          inputFocusNode: _artistFocusNode,
           tokens: tokens,
+          isLoading: _isLoadingTrackArtists,
+          enabled: !_isSaving && !_isConfirming,
+          onChanged: (updated) {
+            setState(() {
+              _validationErrors.remove('artists');
+              _draftTrackArtists = updated;
+            });
+          },
         ),
+        if (_validationErrors.containsKey('artists')) ...[
+          const SizedBox(height: 4.0),
+          Text(
+            _validationErrors['artists']!,
+            key: const Key('inspector_edit_artists_error'),
+            style: LyraTypography.small(tokens).copyWith(
+              color: tokens.destructive,
+              fontSize: 11.0,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
         const SizedBox(height: LyraSpacing.sm),
         Text(
           'ALBUM',
@@ -3215,7 +4045,11 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
               child: LyraButton.primary(
                 key: const Key('inspector_save_button'),
                 size: LyraButtonSize.sm,
-                onPressed: (_isSaving || _isConfirming || !_isDirty)
+                onPressed:
+                    (_isSaving ||
+                        _isConfirming ||
+                        _isLoadingTrackArtists ||
+                        !_isDirty)
                     ? null
                     : _saveEditing,
                 leading: (_isSaving || _isConfirming)
@@ -3266,6 +4100,7 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
     }
     return LyraTooltip(
       message: 'Edit Cover',
+      excludeFromSemantics: true,
       child: Semantics(
         button: true,
         label: 'Edit Cover',
@@ -3318,10 +4153,8 @@ class _AudioInspectorContentState extends State<AudioInspectorContent> {
                     ),
                     Text(
                       track.album.isNotEmpty
-                          ? '${track.artist.isNotEmpty ? track.artist : "Unknown Artist"} • ${track.album}'
-                          : (track.artist.isNotEmpty
-                                ? track.artist
-                                : 'Unknown Artist'),
+                          ? '${_formatTrackArtistsForSummary(track)} • ${track.album}'
+                          : _formatTrackArtistsForSummary(track),
                       style: LyraTypography.small(
                         tokens,
                       ).copyWith(color: tokens.textMuted, fontSize: 12.5),

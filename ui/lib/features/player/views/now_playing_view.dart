@@ -47,7 +47,12 @@ class NowPlayingView extends StatefulWidget {
   final ValueChanged<int>? onTabSelected;
   final void Function(Track track)? onAddToPlaylist;
   final void Function(Track track)? onInspectAudio;
+  final String? albumId;
   final void Function(Track updatedTrack)? onTrackUpdated;
+  final void Function(Track updatedTrack, String? albumId)?
+  onTrackUpdatedForAlbum;
+  final VoidCallback? onTrackArtistsUpdated;
+  final ValueChanged<Set<String>>? onTrackArtistsUpdatedWithIds;
   final void Function(String newPcmHash)? onActiveAudioChanged;
   final void Function(Audio selectedAudio)? onActiveAudioSelected;
   final VoidCallback? onTagsChanged;
@@ -64,6 +69,7 @@ class NowPlayingView extends StatefulWidget {
   final ValueChanged<String>? onOpenWork;
   final ValueChanged<Work>? onWorkCreated;
   final int lyricsRevision;
+  final int catalogRevision;
 
   const NowPlayingView({
     super.key,
@@ -83,7 +89,11 @@ class NowPlayingView extends StatefulWidget {
     this.onTabSelected,
     this.onAddToPlaylist,
     this.onInspectAudio,
+    this.albumId,
     this.onTrackUpdated,
+    this.onTrackUpdatedForAlbum,
+    this.onTrackArtistsUpdated,
+    this.onTrackArtistsUpdatedWithIds,
     this.onActiveAudioChanged,
     this.onActiveAudioSelected,
     this.onTagsChanged,
@@ -100,6 +110,7 @@ class NowPlayingView extends StatefulWidget {
     this.onOpenWork,
     this.onWorkCreated,
     this.lyricsRevision = 0,
+    this.catalogRevision = 0,
   });
 
   @override
@@ -785,10 +796,17 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                     key: const ValueKey('inspector_tab'),
                     child: AudioInspectorContent(
                       track: widget.track,
+                      albumId: widget.albumId,
                       musicService: widget.musicService,
                       playbackController: widget.playbackController,
                       preferencesService: widget.preferencesService,
-                      onTrackUpdated: widget.onTrackUpdated,
+                      onTrackUpdated: widget.onTrackUpdatedForAlbum != null
+                          ? null
+                          : widget.onTrackUpdated,
+                      onTrackUpdatedForAlbum: widget.onTrackUpdatedForAlbum,
+                      onTrackArtistsUpdated: widget.onTrackArtistsUpdated,
+                      onTrackArtistsUpdatedWithIds:
+                          widget.onTrackArtistsUpdatedWithIds,
                       onOpenWork: widget.onOpenWork,
                       onWorkCreated: widget.onWorkCreated,
                       onActiveAudioChanged: widget.onActiveAudioChanged,
@@ -800,6 +818,7 @@ class _NowPlayingViewState extends State<NowPlayingView> {
                       onAudioFamilyPcmsChanged: widget.onAudioFamilyPcmsChanged,
                       onAssetDeleted: widget.onAssetDeleted,
                       onDeleteTrack: widget.onDeleteTrack,
+                      catalogRevision: widget.catalogRevision,
                     ),
                   ),
           ),
