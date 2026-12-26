@@ -6,7 +6,7 @@ import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/demo_lyra_bridge.dart';
 import 'package:ui/design_system/contracts/lyra_contracts.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
@@ -30,6 +30,61 @@ import 'package:ui/features/settings/services/preferences_service.dart';
 import 'package:ui/features/shell/player_bar.dart';
 import 'package:ui/features/tracks/tracks_view.dart'
     show TrackColumn, TrackCoverThumbnail;
+
+import 'helpers/stub_lyra_bridge.dart';
+
+const _sampleLrcLyrics = '''
+[00:00.00]Hotel California (Live on MTV 1994) - Eagles
+[00:04.00]Soundwaves drifting through the digital sea
+[00:10.00]Every frequency aligning in place
+[00:16.00]Melodies echoing across cyberspace
+[00:22.00]Bit-perfect playback, crystal clear
+[00:28.00]Feel the rhythm in your soul
+[00:34.00]Let the music take control
+[00:40.00]Lyra audio engine in harmony''';
+
+const _sampleLyricsRecords = <Map<String, dynamic>>[
+  {
+    'text_hash': 'hash_sample_lrc',
+    'file_hash': 'file_sample_lrc',
+    'role': 'lyrics',
+    'format': 'lrc',
+    'language': 'en',
+  },
+];
+
+Future<StubLyraBridge> _createLyricsStubBridge({
+  List<Map<String, dynamic>>? entityTexts,
+  Map<String, dynamic> Function(Map<String, dynamic> params)? onGetText,
+}) async {
+  final bridge = StubLyraBridge.permissive();
+  await bridge.initialize();
+  addTearDown(bridge.dispose);
+  bridge.onCommand('text.get_entity_texts', (_) {
+    return {
+      'code': 200,
+      'status': 'success',
+      'data': entityTexts ?? <dynamic>[],
+    };
+  });
+  if (onGetText != null) {
+    bridge.onCommand('text.get', onGetText);
+  }
+  return bridge;
+}
+
+Map<String, dynamic> _sampleLyricsResponse(Map<String, dynamic> _) => {
+  'code': 200,
+  'status': 'success',
+  'data': {
+    'text_hash': 'hash_sample_lrc',
+    'file_hash': 'file_sample_lrc',
+    'role': 'lyrics',
+    'format': 'lrc',
+    'language': 'en',
+    'content': _sampleLrcLyrics,
+  },
+};
 
 Widget _buildNowPlayingTest({
   required PlaybackQueueController playbackController,
@@ -1250,9 +1305,10 @@ void main() {
 
   group('NowPlayingView - Tab Switching to Lyrics', () {
     testWidgets('switches between Up Next and Lyrics tabs', (tester) async {
-      final bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
-      addTearDown(bridge.dispose);
+      final bridge = await _createLyricsStubBridge(
+        entityTexts: _sampleLyricsRecords,
+        onGetText: _sampleLyricsResponse,
+      );
       final service = CoreMusicService(bridge: bridge);
       final controller = PlaybackQueueController(autoStartTimer: false);
       addTearDown(controller.dispose);
@@ -2479,12 +2535,7 @@ void main() {
     testWidgets(
       'NowPlayingView shows LyricsTab empty state (no fake fallback) when Core has no lyrics',
       (tester) async {
-        final bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
-        addTearDown(bridge.dispose);
-        bridge.registerMockHandler('text.get_entity_texts', (_) {
-          return {'code': 200, 'status': 'success', 'data': <dynamic>[]};
-        });
+        final bridge = await _createLyricsStubBridge(entityTexts: const []);
         final service = CoreMusicService(bridge: bridge);
         final controller = PlaybackQueueController(autoStartTimer: false);
         addTearDown(controller.dispose);
@@ -2512,11 +2563,12 @@ void main() {
     );
 
     testWidgets(
-      'NowPlayingView loads and parses LRC lyrics from CoreMusicService + MockLyraBridge',
+      'NowPlayingView loads and parses LRC lyrics from CoreMusicService + StubLyraBridge',
       (tester) async {
-        final bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
-        addTearDown(bridge.dispose);
+        final bridge = await _createLyricsStubBridge(
+          entityTexts: _sampleLyricsRecords,
+          onGetText: _sampleLyricsResponse,
+        );
         final service = CoreMusicService(bridge: bridge);
         final controller = PlaybackQueueController(autoStartTimer: false);
         addTearDown(controller.dispose);
@@ -2546,8 +2598,8 @@ void main() {
     testWidgets(
       'NowPlayingView forwards onTrackUpdated from embedded AudioInspectorContent',
       (tester) async {
-        final bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = DemoLyraBridge();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
         final service = CoreMusicService(bridge: bridge);
         final tracks = await service.getTracks();
@@ -2604,53 +2656,46 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        final bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
-        addTearDown(bridge.dispose);
-        bridge.registerMockHandler('text.get_entity_texts', (_) {
-          return {
-            'code': 200,
-            'status': 'success',
-            'data': [
-              {
-                'text_hash': 'hash_broken_lrc',
-                'file_hash': 'file_1',
-                'role': 'lyrics',
-                'format': 'lrc',
-                'language': 'ja',
-              },
-              {
-                'text_hash': 'hash_healthy_txt',
-                'file_hash': 'file_2',
-                'role': 'lyrics_translation',
-                'format': 'txt',
-                'language': 'en',
-              },
-            ],
-          };
-        });
-        bridge.registerMockHandler('text.get', (params) {
-          if (params['text_hash'] == 'hash_broken_lrc') {
-            return {
-              'code': 500,
-              'status': 'error',
-              'error_type': 'InternalError',
-              'message': 'Corrupt blob payload',
-            };
-          }
-          return {
-            'code': 200,
-            'status': 'success',
-            'data': {
+        final bridge = await _createLyricsStubBridge(
+          entityTexts: [
+            {
+              'text_hash': 'hash_broken_lrc',
+              'file_hash': 'file_1',
+              'role': 'lyrics',
+              'format': 'lrc',
+              'language': 'ja',
+            },
+            {
               'text_hash': 'hash_healthy_txt',
               'file_hash': 'file_2',
               'role': 'lyrics_translation',
               'format': 'txt',
               'language': 'en',
-              'content': '[Verse 1]\nHealthy fallback line',
             },
-          };
-        });
+          ],
+          onGetText: (params) {
+            if (params['text_hash'] == 'hash_broken_lrc') {
+              return {
+                'code': 500,
+                'status': 'error',
+                'error_type': 'InternalError',
+                'message': 'Corrupt blob payload',
+              };
+            }
+            return {
+              'code': 200,
+              'status': 'success',
+              'data': {
+                'text_hash': 'hash_healthy_txt',
+                'file_hash': 'file_2',
+                'role': 'lyrics_translation',
+                'format': 'txt',
+                'language': 'en',
+                'content': '[Verse 1]\nHealthy fallback line',
+              },
+            };
+          },
+        );
 
         final service = CoreMusicService(bridge: bridge);
         final controller = PlaybackQueueController(autoStartTimer: false);
@@ -2705,10 +2750,10 @@ void main() {
       'NowPlayingView skips redundant getTrackLyrics RPC when getEntityTexts succeeds empty',
       (tester) async {
         var getEntityTextsCalls = 0;
-        final bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = StubLyraBridge.permissive();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
-        bridge.registerMockHandler('text.get_entity_texts', (_) {
+        bridge.onCommand('text.get_entity_texts', (_) {
           getEntityTextsCalls++;
           return {'code': 200, 'status': 'success', 'data': <dynamic>[]};
         });

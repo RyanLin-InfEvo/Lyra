@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:ui/core/bridge/lyra_bridge.dart';
-import '../../helpers/_legacy_mock/mock_lyra_bridge.dart';
+import '../../helpers/stub_lyra_bridge.dart';
 import 'package:ui/design_system/contracts/lyra_contracts.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
@@ -16,12 +16,57 @@ import 'package:ui/design_system/widgets/lyra_checkbox.dart';
 import 'package:ui/design_system/widgets/lyra_copy_button.dart';
 import 'package:ui/design_system/widgets/lyra_switch.dart';
 import 'package:ui/design_system/widgets/lyra_toast.dart';
+import 'package:ui/features/audio/controllers/audio_device_controller.dart';
 import 'package:ui/features/audio/models/audio_device.dart';
 import 'package:ui/features/cas_pool/controllers/backend_settings_controller.dart';
 import 'package:ui/features/cas_pool/controllers/cas_controller.dart';
 import 'package:ui/features/cas_pool/models/engine_config.dart';
 import 'package:ui/features/cas_pool/widgets/backend_settings_tab.dart';
 import 'package:ui/features/cas_pool/widgets/engine_config_diff_dialog.dart';
+
+StubLyraBridge _createBackendSettingsStub() {
+  var config = EngineConfig.defaults();
+  final devices = AudioDeviceController.defaultInitialDevices
+      .map((d) => d.toJson())
+      .toList(growable: false);
+  final bridge = StubLyraBridge.permissive();
+  bridge.onCommands({
+    'system.get_config': (_) => {
+      'code': 200,
+      'status': 'success',
+      'data': config.toJson(),
+    },
+    'system.set_config': (params) {
+      final merged = config.toJson();
+      for (final entry in params.entries) {
+        final section = entry.key;
+        final patch = entry.value;
+        if (merged[section] is Map && patch is Map) {
+          merged[section] = {
+            ...Map<String, dynamic>.from(merged[section] as Map),
+            ...patch.map((k, v) => MapEntry(k.toString(), v)),
+          };
+        }
+      }
+      config = EngineConfig.fromJson(merged);
+      return {
+        'code': 200,
+        'status': 'success',
+        'message': 'Engine configuration updated successfully.',
+        'data': {...config.toJson(), 'success': true},
+      };
+    },
+    'audio.list_devices': (_) => {
+      'code': 200,
+      'status': 'success',
+      'data': {
+        'devices': devices,
+        'current_device_id': config.audio.outputDeviceId,
+      },
+    },
+  });
+  return bridge;
+}
 
 Widget _buildBackendSettingsTabTest({
   required BackendSettingsController controller,
@@ -246,11 +291,11 @@ void main() {
   });
 
   group('BackendSettingsController Unit Tests', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late BackendSettingsController controller;
 
     setUp(() {
-      bridge = MockLyraBridge();
+      bridge = _createBackendSettingsStub();
       controller = BackendSettingsController(bridge: bridge, autoLoad: false);
     });
 
@@ -456,7 +501,7 @@ void main() {
     test(
       'saveConfig() handles error response without code and retains isDirty',
       () async {
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.set_config',
           (payload) async => {
             'success': false,
@@ -479,7 +524,7 @@ void main() {
     test(
       'loadConfig() and saveConfig() extract structured Core error.message and sync canonical config on save',
       () async {
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.get_config',
           (payload) async => {
             'code': 400,
@@ -496,7 +541,7 @@ void main() {
           equals('Structured load error from Core'),
         );
 
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.set_config',
           (payload) async => {
             'code': 400,
@@ -515,7 +560,7 @@ void main() {
           equals('database.busy_timeout_ms must be at least 1000 ms'),
         );
 
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.set_config',
           (payload) async => {
             'code': 200,
@@ -551,7 +596,7 @@ void main() {
         final completer = Completer<Map<String, dynamic>>();
         final handlerStarted = Completer<void>();
         bool bridgeCalled = false;
-        bridge.registerMockHandler('system.set_config', (payload) {
+        bridge.onCommand('system.set_config', (payload) {
           bridgeCalled = true;
           if (!handlerStarted.isCompleted) {
             handlerStarted.complete();
@@ -577,7 +622,7 @@ void main() {
     test(
       'loadConfig() and saveConfig() extract clean message from LyraBridgeException (MEDIUM-1)',
       () async {
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.get_config',
           (payload) =>
               throw const LyraBridgeException('Core rejected load', code: 500),
@@ -586,7 +631,7 @@ void main() {
         expect(controller.errorMessage, equals('Core rejected load'));
         expect(controller.errorMessage, isNot(contains('LyraBridgeException')));
 
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.set_config',
           (payload) => throw const LyraBridgeException(
             'Fallback msg',
@@ -620,7 +665,7 @@ void main() {
         addTearDown(ctrl.dispose);
 
         // 1. Partial response omitting storage/audio/ingestion must not wipe storageRoot
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.set_config',
           (payload) async => {
             'code': 200,
@@ -643,7 +688,7 @@ void main() {
 
         // 2. Concurrent edit while saveConfig() is awaiting must not be clobbered
         final completer = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.set_config',
           (payload) => completer.future,
         );
@@ -676,7 +721,7 @@ void main() {
     test(
       'saveConfig() retains server-authoritative restart_required flag',
       () async {
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.set_config',
           (payload) async => {
             'code': 200,
@@ -701,7 +746,7 @@ void main() {
     test(
       'loadConfig() sets errorMessage and fails fast when bridge returns error code or status',
       () async {
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.get_config',
           (payload) async => {
             'code': 500,
@@ -722,7 +767,7 @@ void main() {
     test(
       'loadConfig() handles generic Map devicesData and devices with Map<dynamic, dynamic>',
       () async {
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.get_config',
           (payload) async => {
             'code': 200,
@@ -744,7 +789,7 @@ void main() {
           ],
         };
 
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'audio.list_devices',
           (payload) async => {
             'code': 200,
@@ -761,7 +806,7 @@ void main() {
     );
 
     test('setOutputDevice() does not clear isRestartPending', () async {
-      bridge.registerMockHandler(
+      bridge.onCommand(
         'system.set_config',
         (payload) async => {
           'code': 200,
@@ -794,7 +839,7 @@ void main() {
 
     test('loadConfig() does not operate after disposal', () async {
       final completer = Completer<Map<String, dynamic>>();
-      bridge.registerMockHandler(
+      bridge.onCommand(
         'system.get_config',
         (payload) => completer.future,
       );
@@ -825,11 +870,11 @@ void main() {
   });
 
   group('BackendSettingsTab Widget Tests', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late BackendSettingsController controller;
 
     setUp(() {
-      bridge = MockLyraBridge();
+      bridge = _createBackendSettingsStub();
       controller = BackendSettingsController(bridge: bridge, autoLoad: false);
     });
 
@@ -1490,7 +1535,7 @@ void main() {
         await tester.pumpAndSettle();
 
         controller.setBufferSize(512);
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.set_config',
           (payload) async => {
             'success': false,
@@ -1771,7 +1816,7 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
 
         // Simulate a saved config with server-side restart_required
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'system.set_config',
           (payload) async => {
             'code': 200,
@@ -2260,7 +2305,7 @@ void main() {
     );
 
     testWidgets(
-      'Saving buffer size change with default MockLyraBridge clears restart banner',
+      'Saving buffer size change with default stub bridge clears restart banner',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 1000);
         tester.view.devicePixelRatio = 1.0;

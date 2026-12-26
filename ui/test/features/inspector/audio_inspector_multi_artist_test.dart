@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/core/bridge/lyra_bridge.dart';
-import '../../helpers/_legacy_mock/mock_lyra_bridge.dart';
+import '../../helpers/stub_lyra_bridge.dart';
 import 'package:ui/core/repositories/track_repository.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
@@ -254,7 +254,7 @@ Widget _wrapDrawer({
 
 void main() {
   group('AudioInspectorDrawer Multi-Artist Editor', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late _TrackingGovernanceMusicService musicService;
     late Track track;
     late Artist primaryArtist;
@@ -262,7 +262,8 @@ void main() {
     late Artist thirdArtist;
 
     setUp(() async {
-      bridge = MockLyraBridge();
+      bridge = _createMultiArtistStubBridge();
+      await bridge.initialize();
       musicService = _TrackingGovernanceMusicService(bridge: bridge);
 
       final tracks = await musicService.getTracks();
@@ -1241,7 +1242,7 @@ void main() {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
-        final bridge = MockLyraBridge();
+        final bridge = _createMultiArtistStubBridge();
         addTearDown(bridge.dispose);
         await bridge.initialize();
         final musicService = _TrackingGovernanceMusicService(bridge: bridge);
@@ -2019,7 +2020,7 @@ void main() {
 
         // Part 2: Same-name different-ID replacement shows disambiguated diff & emits before U after IDs
         Set<String>? emittedIds;
-        final homonymBridge = MockLyraBridge();
+        final homonymBridge = _createMultiArtistStubBridge();
         addTearDown(homonymBridge.dispose);
         await homonymBridge.initialize();
         final homonymService = _TrackingGovernanceMusicService(
@@ -2127,7 +2128,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        final bridge = MockLyraBridge();
+        final bridge = _createMultiArtistStubBridge();
         addTearDown(bridge.dispose);
         await bridge.initialize();
         final service = _TrackingGovernanceMusicService(bridge: bridge);
@@ -2424,7 +2425,7 @@ void main() {
 }
 
 /// Lightweight in-memory [MusicService] + [ArtistGovernanceService] stub
-/// without any dependency on [MockLyraBridge].
+/// without any dependency on the legacy mock bridge.
 class _LightweightInspectorStubMusicService
     implements MusicService, ArtistGovernanceService {
   final ValueNotifier<int> _coverRevision = ValueNotifier<int>(0);
@@ -2532,7 +2533,7 @@ class _LightweightInspectorStubMusicService
 }
 
 /// Minimal [LyraBridge] stub exercising [CoreMusicService.updateTrack]
-/// artist-name hydration without [MockLyraBridge].
+/// artist-name hydration without the legacy mock bridge.
 class _StubJoinArtistsLyraBridge implements LyraBridge {
   final StreamController<Map<String, dynamic>> _events =
       StreamController<Map<String, dynamic>>.broadcast();
@@ -2612,4 +2613,246 @@ class _StubJoinArtistsLyraBridge implements LyraBridge {
   Future<void> dispose() async {
     await _events.close();
   }
+}
+
+StubLyraBridge _createMultiArtistStubBridge() {
+  final bridge = StubLyraBridge.permissive();
+  final tracks = <String, Map<String, dynamic>>{
+    'trk-001': {
+      'id': 'trk-001',
+      'pcm_hash':
+          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
+      'title': 'Hotel California (Live on MTV 1994)',
+      'duration': 432000,
+      'track_number': 6,
+      'disc_number': 1,
+      'genre': 'Classic Rock',
+      'artist_name': 'Eagles',
+      'album_title': 'Hell Freezes Over',
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'format': 'FLAC',
+    },
+    'trk-002': {
+      'id': 'trk-002',
+      'pcm_hash':
+          'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      'title': 'So What',
+      'duration': 562000,
+      'track_number': 1,
+      'disc_number': 1,
+      'genre': 'Modal Jazz',
+      'artist_name': 'Miles Davis',
+      'album_title': 'Kind of Blue',
+      'bit_depth': 24,
+      'sample_rate': 192000,
+      'format': 'FLAC',
+    },
+  };
+  final artists = <String, Map<String, dynamic>>{};
+  final aliases = <Map<String, dynamic>>[];
+  final trackArtists = <String, List<Map<String, dynamic>>>{};
+  var artistSeq = 0;
+  var aliasSeq = 0;
+
+  Map<String, dynamic> ok(Object? data) => {
+    'code': 200,
+    'status': 'success',
+    'data': data,
+  };
+
+  Map<String, dynamic> page(List<Map<String, dynamic>> items) => ok({
+    'items': items,
+    'total_count': items.length,
+    'offset': 0,
+    'limit': items.length,
+  });
+
+  String normalize(String raw) => raw.trim().toLowerCase();
+
+  Map<String, dynamic> insertArtist(String name, {String? role}) {
+    final id = 'art-${(++artistSeq).toString().padLeft(3, '0')}';
+    final record = <String, dynamic>{
+      'id': id,
+      'name': name.trim(),
+      'role': role ?? '',
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    artists[id] = record;
+    return record;
+  }
+
+  Map<String, dynamic> findOrCreateArtist(String name) {
+    final target = normalize(name);
+    for (final existing in artists.values) {
+      if (normalize(existing['name']?.toString() ?? '') == target) {
+        return existing;
+      }
+    }
+    return insertArtist(name);
+  }
+
+  String joinCredits(List<Map<String, dynamic>> credits) {
+    final performers = credits
+        .where((c) {
+          final role = (c['role']?.toString() ?? '').trim().toLowerCase();
+          return role.isEmpty || role == 'main' || role == 'featured';
+        })
+        .map((c) => (c['name']?.toString() ?? '').trim())
+        .where((n) => n.isNotEmpty)
+        .join(', ');
+    if (performers.isNotEmpty) return performers;
+    return credits
+        .map((c) => (c['name']?.toString() ?? '').trim())
+        .where((n) => n.isNotEmpty)
+        .join(', ');
+  }
+
+  bridge.onCommands({
+    'ListTracks': (_) =>
+        page(tracks.values.map(Map<String, dynamic>.from).toList()),
+    'GetTrack': (params) {
+      final id = params['id']?.toString() ?? '';
+      final track = tracks[id];
+      if (track == null) {
+        throw LyraBridgeException('Track not found: $id', code: 404);
+      }
+      return ok(Map<String, dynamic>.from(track));
+    },
+    'UpdateTrack': (params) {
+      final id = params['id']?.toString() ?? '';
+      final existing = tracks[id];
+      final updated = existing != null
+          ? Map<String, dynamic>.from(existing)
+          : <String, dynamic>{'id': id};
+      for (final entry in params.entries) {
+        if (entry.key == 'work_id' && entry.value == null) {
+          updated.remove('work_id');
+        } else if (entry.value != null) {
+          updated[entry.key] = entry.value;
+        }
+      }
+      if (existing != null) {
+        tracks[id] = updated;
+      }
+      return ok(Map<String, dynamic>.from(updated));
+    },
+    'ListArtists': (_) =>
+        page(artists.values.map(Map<String, dynamic>.from).toList()),
+    'GetArtist': (params) {
+      final id = params['id']?.toString() ?? '';
+      final artist = artists[id];
+      if (artist == null) {
+        throw LyraBridgeException('Artist not found: $id', code: 404);
+      }
+      return ok(Map<String, dynamic>.from(artist));
+    },
+    'GetArtistsByName': (params) {
+      final query = normalize(params['name']?.toString() ?? '');
+      final matches = artists.values
+          .where((a) => normalize(a['name']?.toString() ?? '').contains(query))
+          .map(Map<String, dynamic>.from)
+          .toList();
+      return ok(matches);
+    },
+    'CreateArtist': (params) {
+      final record = insertArtist(
+        params['name']?.toString() ?? '',
+        role: params['role']?.toString(),
+      );
+      return ok(Map<String, dynamic>.from(record));
+    },
+    'artist.list_aliases': (params) {
+      final artistId = params['artist_id']?.toString().trim() ?? '';
+      final filtered = artistId.isEmpty
+          ? aliases
+          : aliases.where((a) => a['artist_id'] == artistId);
+      return ok({'aliases': filtered.map(Map<String, dynamic>.from).toList()});
+    },
+    'artist.add_alias': (params) {
+      final artistId = params['artist_id']?.toString() ?? '';
+      final aliasName = (params['alias_name']?.toString() ?? '').trim();
+      final source = (params['source']?.toString() ?? '').trim();
+      final record = <String, dynamic>{
+        'id': 'alias-${(++aliasSeq).toString().padLeft(3, '0')}',
+        'artist_id': artistId,
+        'artist_name': artists[artistId]?['name'] ?? '',
+        'alias_name': aliasName,
+        'alias_normalized': normalize(aliasName),
+        'source': source.isEmpty ? 'manual' : source,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      aliases.add(record);
+      return ok(Map<String, dynamic>.from(record));
+    },
+    'track.get_artists': (params) {
+      final trackId = params['track_id']?.toString() ?? '';
+      final credits = trackArtists[trackId] ?? const <Map<String, dynamic>>[];
+      return ok({
+        'track_id': trackId,
+        'artists': credits.map(Map<String, dynamic>.from).toList(),
+      });
+    },
+    'track.set_artists': (params) {
+      final trackId = params['track_id']?.toString() ?? '';
+      final rawArtists = params['artists'];
+      final saved = <Map<String, dynamic>>[];
+      if (rawArtists is List) {
+        for (var i = 0; i < rawArtists.length; i++) {
+          final raw = rawArtists[i];
+          if (raw is! Map) continue;
+          final requestedId = raw['artist_id']?.toString().trim() ?? '';
+          final requestedName = raw['name']?.toString().trim() ?? '';
+          Map<String, dynamic>? artist;
+          if (requestedId.isNotEmpty && artists.containsKey(requestedId)) {
+            artist = artists[requestedId];
+          } else if (requestedName.isNotEmpty) {
+            artist = findOrCreateArtist(requestedName);
+          } else if (requestedId.isNotEmpty) {
+            artist = {'id': requestedId, 'name': requestedName};
+          }
+          if (artist == null) continue;
+          final rawRole = (raw['role']?.toString() ?? '').trim().toLowerCase();
+          final pos = (raw['position'] as num?)?.toInt() ?? i;
+          saved.add({
+            'artist_id': artist['id'],
+            'name': artist['name'],
+            'role': rawRole.isEmpty ? 'main' : rawRole,
+            'position': pos,
+          });
+        }
+      }
+      saved.sort(
+        (a, b) => (a['position'] as int).compareTo(b['position'] as int),
+      );
+      trackArtists[trackId] = saved;
+      final track = tracks[trackId];
+      if (track != null) {
+        final joined = joinCredits(saved);
+        if (joined.isEmpty) {
+          track.remove('artist_name');
+        } else {
+          track['artist_name'] = joined;
+        }
+      }
+      return ok({
+        'track_id': trackId,
+        'artists': saved.map(Map<String, dynamic>.from).toList(),
+      });
+    },
+    'GetTrackCover': (_) =>
+        throw const LyraBridgeException('Cover not found', code: 404),
+    'GetAudio': (_) =>
+        throw const LyraBridgeException('Audio not found', code: 404),
+    'GetAsset': (_) =>
+        throw const LyraBridgeException('Asset not found', code: 404),
+    'audio.get_waveform': (params) => ok({
+      'pcm_hash': (params['pcm_hash'] ?? params['track_id'] ?? '').toString(),
+      'points': 0,
+      'peaks': const <List<double>>[],
+      'rms': const <double>[],
+    }),
+  });
+
+  return bridge;
 }

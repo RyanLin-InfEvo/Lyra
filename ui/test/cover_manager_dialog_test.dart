@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -460,11 +460,11 @@ void main() {
   });
 
   group('CoverManagerDialog', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
 
     setUp(() async {
-      bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
+      bridge = StubLyraBridge.permissive();
+      await bridge.initialize();
     });
 
     tearDown(() async {

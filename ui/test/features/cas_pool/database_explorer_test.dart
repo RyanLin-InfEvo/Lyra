@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import '../../helpers/_legacy_mock/mock_lyra_bridge.dart';
+import '../../helpers/stub_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -829,15 +829,12 @@ void main() {
     test(
       'Calling maintenance operations while isBusy returns immediately without executing',
       () async {
-        final bridge = MockLyraBridge();
+        final bridge = StubLyraBridge.permissive();
         await bridge.initialize();
         addTearDown(bridge.dispose);
 
         final completer = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler(
-          'db.integrity_check',
-          (_) => completer.future,
-        );
+        bridge.onCommand('db.integrity_check', (_) => completer.future);
 
         final busyController = DatabaseExplorerController(bridge: bridge);
         addTearDown(busyController.dispose);

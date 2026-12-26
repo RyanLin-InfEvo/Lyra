@@ -30,7 +30,8 @@ import 'package:ui/features/models/work.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/player/views/components/waveform_scrubber.dart';
 import 'package:ui/features/player/views/now_playing_view.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 
@@ -137,7 +138,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final service = CoreMusicService(bridge: MockLyraBridge());
+      final service = CoreMusicService(bridge: _createInspectorStubBridge());
       final tracks = await service.getTracks();
       final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -220,7 +221,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    final service = CoreMusicService(bridge: MockLyraBridge());
+    final service = CoreMusicService(bridge: _createInspectorStubBridge());
     final tracks = await service.getTracks();
     final track = tracks.first;
     final themeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
@@ -249,7 +250,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final service = CoreMusicService(bridge: MockLyraBridge());
+      final service = CoreMusicService(bridge: _createInspectorStubBridge());
       final tracks = await service.getTracks();
       final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -355,7 +356,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -409,7 +410,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final casObjects = await service.getCasObjects();
         final asset = casObjects.first;
 
@@ -431,7 +432,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -552,7 +553,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -620,7 +621,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -665,7 +666,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -712,7 +713,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -764,7 +765,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -874,7 +875,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -935,7 +936,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final trackA = tracks.firstWhere((t) => t.id == 'trk-001');
         final trackB = tracks.firstWhere((t) => t.id == 'trk-002');
@@ -989,7 +990,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1028,7 +1029,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1093,7 +1094,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1131,7 +1132,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1181,7 +1182,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track1 = tracks.firstWhere((t) => t.id == 'trk-001');
         final track2 = tracks.firstWhere((t) => t.id == 'trk-002');
@@ -1223,7 +1224,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1270,7 +1271,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final initialTrack = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1338,7 +1339,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final imageAsset = Asset(
           fileHash: 'img-hash-001',
           mimeType: 'image/jpeg',
@@ -1380,7 +1381,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final imageAsset = Asset(
           fileHash: 'img-hash-001',
           mimeType: 'image/jpeg',
@@ -1414,7 +1415,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final imageAsset = Asset(
           fileHash: 'img-hash-001',
           mimeType: 'image/jpeg',
@@ -1573,7 +1574,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final imageAsset = Asset(
           fileHash: 'img-hash-001',
           mimeType: 'image/jpeg',
@@ -1740,7 +1741,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final textAsset = Asset(
           fileHash: 'txt-hash-001',
           mimeType: 'text/plain',
@@ -1777,7 +1778,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1803,7 +1804,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -1841,7 +1842,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track1 = tracks.firstWhere((t) => t.id == 'trk-001');
         final track2 = tracks.firstWhere((t) => t.id == 'trk-002');
@@ -2257,7 +2258,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2482,7 +2483,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2559,7 +2560,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2653,7 +2654,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2784,7 +2785,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2827,7 +2828,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -2928,7 +2929,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -3493,7 +3494,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createInspectorStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
 
@@ -3985,7 +3986,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        final bridge = MockLyraBridge();
+        final bridge = _createInspectorStubBridge();
         addTearDown(bridge.dispose);
         final service = CoreMusicService(bridge: bridge);
         addTearDown(service.dispose);
@@ -4051,7 +4052,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        final bridge = MockLyraBridge();
+        final bridge = _createInspectorStubBridge();
         addTearDown(bridge.dispose);
         final service = CoreMusicService(bridge: bridge);
         addTearDown(service.dispose);
@@ -4299,7 +4300,7 @@ class _RecordingTrackAlbumMusicService extends CoreMusicService {
   calls = [];
 
   _RecordingTrackAlbumMusicService({this.onUpdateTrack})
-    : super(bridge: MockLyraBridge());
+    : super(bridge: _createInspectorStubBridge());
 
   @override
   Future<Track> updateTrack(
@@ -4344,7 +4345,7 @@ class _CoverCountingMusicService extends CoreMusicService {
   final ImageAsset? Function(String trackId) onGetTrackCover;
 
   _CoverCountingMusicService({required this.onGetTrackCover})
-    : super(bridge: MockLyraBridge());
+    : super(bridge: _createInspectorStubBridge());
 
   @override
   Future<ImageAsset?> getTrackCover(String trackId) async {
@@ -4353,7 +4354,7 @@ class _CoverCountingMusicService extends CoreMusicService {
 }
 
 class _ControllableInspectorLoadingMusicService extends CoreMusicService {
-  _ControllableInspectorLoadingMusicService() : super(bridge: MockLyraBridge());
+  _ControllableInspectorLoadingMusicService() : super(bridge: _createInspectorStubBridge());
   Completer<Track>? updateTrackCompleter;
   Completer<void>? switchAudioCompleter;
   int switchAudioCallCount = 0;
@@ -4426,7 +4427,7 @@ class _DelayedAudioVersionsMusicService extends CoreMusicService {
   final Completer<List<Audio>> versionsCompleter;
 
   _DelayedAudioVersionsMusicService(this.versionsCompleter)
-    : super(bridge: MockLyraBridge());
+    : super(bridge: _createInspectorStubBridge());
 
   @override
   Future<List<Audio>> getAudioVersions(String pcmHash) =>
@@ -4438,7 +4439,7 @@ class _ControllableVersionMusicService extends CoreMusicService {
   final Map<String, Completer<SourceData?>> sourceCompleters = {};
 
   _ControllableVersionMusicService(this.versions)
-    : super(bridge: MockLyraBridge());
+    : super(bridge: _createInspectorStubBridge());
 
   @override
   Future<List<Audio>> getAudioVersions(String pcmHash) async => versions;
@@ -4463,7 +4464,7 @@ class _DomainTopologyMockMusicService extends CoreMusicService {
     required this.onGetAsset,
     required this.onGetAudioDetails,
     required this.masterAudio,
-  }) : super(bridge: MockLyraBridge());
+  }) : super(bridge: _createInspectorStubBridge());
 
   @override
   Future<List<Audio>> getAudioVersions(String pcmHash) async => versions;
@@ -4492,7 +4493,7 @@ class _DomainTopologyMockMusicService extends CoreMusicService {
 }
 
 /// Lightweight MusicService stub for testing [PartialTrackUpdateException]
-/// reconciliation without depending on [MockLyraBridge].
+/// reconciliation without depending on [StubLyraBridge].
 class _PartialFailureTrackUpdateMusicService implements MusicService {
   final Track persistedTrack;
   final bool artistsSynced;
@@ -4572,4 +4573,761 @@ class _PartialFailureTrackUpdateMusicService implements MusicService {
     }
     return super.noSuchMethod(invocation);
   }
+}
+
+StubLyraBridge _createInspectorStubBridge() {
+  const trk1Pcm =
+      '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069';
+  const trk1CdPcm =
+      '7f83b16500000000000000000000000000000000000000000000000000004416';
+  const trk1VinylPcm =
+      '7f83b16500000000000000000000000000000000000000000000000000019224';
+  const trk1Mp3Pcm =
+      '7f83b16500000000000000000000000000000000000000000000000000000320';
+  const trk1CdFile =
+      'cda1b2c3d4e5f60718293a4b5c6d7e8f0123456789abcdef0123456789abcdef';
+  const trk1VinylFile =
+      '9f8e7d6c5b4a39281701f2e3d4c5b6a70123456789abcdef0123456789abcdef';
+  const trk1Mp3File =
+      'b5a2c3d4e5f60718293a4b5c6d7e8f000123456789abcdef0123456789abcdef';
+  const trk2Pcm =
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+  final tracks = <Map<String, dynamic>>[
+    {
+      'id': 'trk-001',
+      'pcm_hash': trk1Pcm,
+      'work_id': 'wrk-003',
+      'title': 'Hotel California (Live on MTV 1994)',
+      'recording_year': 1994,
+      'recording_month': 4,
+      'recording_day': 25,
+      'recording_location': 'Warner Bros. Studios, Burbank',
+      'duration': 432000,
+      'isrc': 'USPR37600010',
+      'iswc': 'T-070.789.012-3',
+      'musicbrainz_id': '7203e05a-8b83-4903-b09e-7bd048a1c93a',
+      'ytm_id': null,
+      'spotify_id': null,
+      'track_number': 6,
+      'disc_number': 1,
+      'genre': 'Classic Rock',
+      'artist_name': 'Eagles',
+      'album_title': 'Hell Freezes Over',
+      'verified': true,
+    },
+    {
+      'id': 'trk-002',
+      'pcm_hash': trk2Pcm,
+      'work_id': 'wrk-002',
+      'title': 'So What',
+      'recording_year': 1959,
+      'recording_month': 3,
+      'recording_day': 2,
+      'recording_location': 'Columbia 30th Street Studio, NYC',
+      'duration': 562000,
+      'isrc': 'USSM15900001',
+      'iswc': 'T-070.123.456-7',
+      'musicbrainz_id': '8d264585-e11a-4c28-bb8e-b8d910b8cf89',
+      'ytm_id': null,
+      'spotify_id': null,
+      'track_number': 1,
+      'disc_number': 1,
+      'genre': 'Modal Jazz',
+      'artist_name': 'Miles Davis',
+      'album_title': 'Kind of Blue',
+      'verified': true,
+    },
+  ];
+
+  final artists = <Map<String, dynamic>>[
+    {
+      'id': 'art-001',
+      'name': 'Miles Davis',
+      'role': 'Composer / Trumpet',
+      'created_at': '2026-01-05T00:00:00.000Z',
+    },
+    {
+      'id': 'art-002',
+      'name': 'Eagles',
+      'role': 'Rock Band',
+      'created_at': '2026-01-08T00:00:00.000Z',
+    },
+  ];
+
+  final albums = <Map<String, dynamic>>[
+    {
+      'id': 'alb-001',
+      'title': 'Kind of Blue',
+      'artist_name': 'Miles Davis',
+      'release_year': 1959,
+      'total_tracks': 5,
+      'cover_art_hash': 'img-hash-001',
+      'cover_color': '#1E3A8A',
+      'format': 'FLAC 24/192',
+      'created_at': '2026-01-05T00:00:00.000Z',
+    },
+    {
+      'id': 'alb-002',
+      'title': 'Hell Freezes Over',
+      'artist_name': 'Eagles',
+      'release_year': 1994,
+      'total_tracks': 15,
+      'cover_art_hash': 'img-hash-002',
+      'cover_color': '#78350F',
+      'format': 'FLAC 24/96',
+      'created_at': '2026-01-08T00:00:00.000Z',
+    },
+  ];
+
+  final works = <Map<String, dynamic>>[
+    {
+      'id': 'wrk-002',
+      'title': 'So What',
+      'composer': 'Miles Davis',
+      'composition_start_year': 1959,
+      'composition_end_year': 1959,
+      'composition_date_text': '1959',
+      'iswc': 'T-070.123.456-7',
+    },
+    {
+      'id': 'wrk-003',
+      'title': 'Hotel California',
+      'composer': 'Don Felder, Don Henley, Glenn Frey',
+      'lyricist': 'Don Henley, Glenn Frey',
+      'composition_start_year': 1976,
+      'composition_end_year': 1976,
+      'composition_date_text': '1976',
+      'iswc': 'T-070.789.012-3',
+    },
+  ];
+
+  final tags = <Map<String, dynamic>>[
+    {
+      'id': 'tag-001',
+      'name': 'Audiophile',
+      'category': 'quality',
+      'created_at': '2026-01-03T00:00:00.000Z',
+    },
+    {
+      'id': 'tag-005',
+      'name': 'Live Recording',
+      'category': 'type',
+      'created_at': '2026-01-11T00:00:00.000Z',
+    },
+    {
+      'id': 'tag-006',
+      'name': 'Reference Master',
+      'category': 'quality',
+      'created_at': '2026-01-14T00:00:00.000Z',
+    },
+  ];
+
+  final entityTags = <String, List<String>>{
+    'trk-001': ['tag-001', 'tag-005', 'tag-006'],
+  };
+
+  final trackArtists = <String, List<Map<String, dynamic>>>{
+    'trk-001': [
+      {'artist_id': 'art-002', 'name': 'Eagles', 'role': 'main', 'position': 0},
+    ],
+    'trk-002': [
+      {
+        'artist_id': 'art-001',
+        'name': 'Miles Davis',
+        'role': 'main',
+        'position': 0,
+      },
+    ],
+  };
+
+  final trackAlbums = <String, List<Map<String, dynamic>>>{
+    'trk-001': [
+      {'album_id': 'alb-002', 'position': 6, 'disc_number': 1},
+    ],
+    'trk-002': [
+      {'album_id': 'alb-001', 'position': 1, 'disc_number': 1},
+    ],
+  };
+
+  final aliases = <Map<String, dynamic>>[];
+
+  final assets = <Map<String, dynamic>>[
+    {
+      'file_hash': trk1Pcm,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 156824912,
+      'created_at': '2026-01-15T10:30:00.000Z',
+      'verified': true,
+    },
+    {
+      'file_hash': trk1CdFile,
+      'mime_type': 'audio/wav',
+      'asset_type': 'audio',
+      'file_size': 76200000,
+      'created_at': '2026-01-20T11:15:00.000Z',
+      'verified': true,
+    },
+    {
+      'file_hash': trk1VinylFile,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 312000000,
+      'created_at': '2026-01-25T14:00:00.000Z',
+      'verified': true,
+    },
+    {
+      'file_hash': trk1Mp3File,
+      'mime_type': 'audio/mpeg',
+      'asset_type': 'audio',
+      'file_size': 17280000,
+      'created_at': '2026-01-28T16:00:00.000Z',
+      'verified': true,
+    },
+    {
+      'file_hash': trk2Pcm,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 382910400,
+      'created_at': '2026-01-16T14:20:00.000Z',
+      'verified': true,
+    },
+    {
+      'file_hash': 'img-hash-001',
+      'mime_type': 'image/jpeg',
+      'asset_type': 'image',
+      'file_size': 4200000,
+      'created_at': '2026-01-15T10:30:00.000Z',
+      'verified': true,
+    },
+  ];
+
+  final audios = <Map<String, dynamic>>[
+    {
+      'pcm_hash': trk1Pcm,
+      'parent_hash': '',
+      'quality_score': 99,
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'duration': 432.0,
+      'integrated_loudness': -14.2,
+      'true_peak': -0.5,
+    },
+    {
+      'pcm_hash': trk1CdPcm,
+      'parent_hash': trk1Pcm,
+      'quality_score': 92,
+      'bit_depth': 16,
+      'sample_rate': 44100,
+      'channels': 2,
+      'duration': 432.0,
+      'integrated_loudness': -14.0,
+      'true_peak': -0.1,
+    },
+    {
+      'pcm_hash': trk1VinylPcm,
+      'parent_hash': trk1Pcm,
+      'quality_score': 98,
+      'bit_depth': 24,
+      'sample_rate': 192000,
+      'channels': 2,
+      'duration': 432.1,
+      'integrated_loudness': -16.5,
+      'true_peak': -1.1,
+    },
+    {
+      'pcm_hash': trk1Mp3Pcm,
+      'parent_hash': trk1Pcm,
+      'quality_score': 78,
+      'bit_depth': 16,
+      'sample_rate': 44100,
+      'channels': 2,
+      'duration': 432.0,
+      'integrated_loudness': -13.8,
+      'true_peak': -0.2,
+    },
+    {
+      'pcm_hash': trk2Pcm,
+      'parent_hash': '',
+      'quality_score': 98,
+      'bit_depth': 24,
+      'sample_rate': 192000,
+      'channels': 2,
+      'duration': 562.0,
+      'integrated_loudness': -18.5,
+      'true_peak': -1.2,
+    },
+  ];
+
+  final audioAssetLinks = <String, List<String>>{
+    trk1Pcm: [trk1Pcm],
+    trk1CdPcm: [trk1CdFile],
+    trk1VinylPcm: [trk1VinylFile],
+    trk1Mp3Pcm: [trk1Mp3File],
+    trk2Pcm: [trk2Pcm],
+  };
+
+  final images = <Map<String, dynamic>>[
+    {
+      'image_hash': 'img-meta-001',
+      'file_hash': 'img-hash-001',
+      'width': 3000,
+      'height': 3000,
+      'dominant_color': '#1E3A8A',
+      'role': 'front',
+      'mime_type': 'image/jpeg',
+      'file_size': 4200000,
+      'color_format': '24-bit RGB',
+    },
+  ];
+
+  final sourceDataByAsset = <String, Map<String, dynamic>>{
+    trk1Pcm: {
+      'id': 'src-001',
+      'file_hash': trk1Pcm,
+      'source_type': 'cd_rip',
+      'original_path':
+          '/Volumes/MasterAudio/Eagles/HellFreezesOver/01_Hotel_California.flac',
+      'created_at': '2026-01-15T10:30:00.000Z',
+      'note':
+          'EAC Secure Mode (v1.6), AccurateRip confidence 28/28, Plextor Premium II',
+    },
+    trk1CdFile: {
+      'id': 'src-001-cd',
+      'file_hash': trk1CdFile,
+      'source_type': 'cd_rip',
+      'original_path':
+          '/Volumes/RedbookCD/Eagles/HellFreezesOver_CD/01_HotelCalifornia.wav',
+      'created_at': '2026-01-20T11:15:00.000Z',
+      'note':
+          'EAC Secure Mode (v1.6) AccurateRip confidence 28/28, Plextor Premium II CD-DA',
+    },
+    trk1VinylFile: {
+      'id': 'src-001-vinyl',
+      'file_hash': trk1VinylFile,
+      'source_type': 'vinyl_rip',
+      'original_path':
+          '/Volumes/VinylRip/Eagles/HellFreezesOver_LP/01_HotelCalifornia.flac',
+      'created_at': '2026-01-25T14:00:00.000Z',
+      'note':
+          'Technics SL-1200G + Audio-Technica ART9XI MC cartridge, RME ADI-2 Pro FS R 192kHz/24bit',
+    },
+    trk2Pcm: {
+      'id': 'src-002',
+      'file_hash': trk2Pcm,
+      'source_type': 'studio_master',
+      'original_path':
+          '/Volumes/StudioVault/MilesDavis/KindOfBlue_192k24b/01_SoWhat.flac',
+      'created_at': '2026-01-16T14:20:00.000Z',
+      'note':
+          'Columbia Legacy 192kHz/24bit Transfer from 3-track 1/2" original session tapes',
+    },
+  };
+
+  var nextId = 1;
+
+  Map<String, dynamic> ok(dynamic data) => {
+    'code': 200,
+    'status': 'success',
+    'data': data,
+  };
+
+  Map<String, dynamic> copy(Map<String, dynamic> m) =>
+      Map<String, dynamic>.from(m);
+
+  Map<String, dynamic> page(
+    List<Map<String, dynamic>> source,
+    Map<String, dynamic> params,
+    List<String> searchKeys,
+  ) {
+    final search = (params['search'] ?? '').toString().trim().toLowerCase();
+    final filtered = search.isEmpty
+        ? source
+        : source.where((item) {
+            return searchKeys.any(
+              (k) => (item[k] ?? '').toString().toLowerCase().contains(search),
+            );
+          }).toList();
+    final offset = (params['offset'] as num?)?.toInt() ?? 0;
+    final limit = (params['limit'] as num?)?.toInt() ?? 50;
+    final items = filtered.skip(offset).take(limit).map(copy).toList();
+    return ok({
+      'items': items,
+      'total_count': filtered.length,
+      'offset': offset,
+      'limit': limit,
+    });
+  }
+
+  Map<String, dynamic> hydrateTrack(Map<String, dynamic> track) {
+    final pcm = (track['pcm_hash'] ?? '').toString();
+    final audio = audios.where((a) => a['pcm_hash'] == pcm).firstOrNull;
+    if (audio == null) return copy(track);
+    final linkedHashes = audioAssetLinks[pcm] ?? const <String>[];
+    final asset = assets
+        .where((a) => linkedHashes.contains(a['file_hash']))
+        .firstOrNull;
+    final mime = (asset?['mime_type'] ?? '').toString().toLowerCase();
+    final format = switch (mime) {
+      'audio/flac' => 'FLAC',
+      'audio/wav' => 'WAV',
+      'audio/mpeg' => 'MP3',
+      _ => null,
+    };
+    return {
+      ...track,
+      'bit_depth': audio['bit_depth'],
+      'sample_rate': audio['sample_rate'],
+      'channels': audio['channels'],
+      'format': ?format,
+    };
+  }
+
+  Map<String, dynamic> hydrateAudio(Map<String, dynamic> audio) {
+    final pcm = audio['pcm_hash'] as String;
+    final linkedHashes = audioAssetLinks[pcm] ?? const <String>[];
+    final linkedAssets = assets
+        .where((a) => linkedHashes.contains(a['file_hash']))
+        .map(copy)
+        .toList();
+    return {...audio, 'assets': linkedAssets};
+  }
+
+  Map<String, dynamic>? findById(List<Map<String, dynamic>> list, String id) =>
+      list.where((item) => item['id'] == id).firstOrNull;
+
+  void syncTrackAlbumProjection(String trackId) {
+    final track = findById(tracks, trackId);
+    if (track == null) return;
+    final links = trackAlbums[trackId];
+    if (links == null || links.isEmpty) {
+      track['album_title'] = null;
+      track['track_number'] = null;
+      track['disc_number'] = null;
+      return;
+    }
+    final primary = links.first;
+    final album = findById(albums, primary['album_id']?.toString() ?? '');
+    track['album_title'] = album?['title'];
+    track['track_number'] = primary['position'];
+    track['disc_number'] = primary['disc_number'];
+  }
+
+  final stub = StubLyraBridge.permissive();
+  stub.onCommands({
+    'ListTracks': (p) => page(
+      tracks.map(hydrateTrack).toList(),
+      p,
+      const ['title', 'artist_name', 'album_title'],
+    ),
+    'GetTrack': (p) {
+      final t = findById(tracks, (p['id'] ?? '').toString());
+      if (t == null) {
+        throw const LyraBridgeException('Track not found', code: 404);
+      }
+      return ok(hydrateTrack(t));
+    },
+    'GetTracksByTitle': (p) {
+      final q = (p['title'] ?? '').toString().trim().toLowerCase();
+      return ok(
+        tracks
+            .where((t) => (t['title'] ?? '').toString().toLowerCase().contains(q))
+            .map(hydrateTrack)
+            .toList(),
+      );
+    },
+    'UpdateTrack': (p) {
+      final id = (p['id'] ?? '').toString();
+      final t = findById(tracks, id);
+      if (t == null) {
+        throw LyraBridgeException('Track not found: $id', code: 404);
+      }
+      for (final key in const [
+        'pcm_hash',
+        'work_id',
+        'title',
+        'recording_year',
+        'recording_month',
+        'recording_day',
+        'recording_location',
+        'duration',
+        'isrc',
+        'genre',
+        'track_number',
+        'disc_number',
+        'musicbrainz_id',
+        'spotify_id',
+        'ytm_id',
+      ]) {
+        if (p.containsKey(key) && (p[key] != null || key == 'work_id')) {
+          t[key] = p[key];
+        }
+      }
+      return ok(hydrateTrack(t));
+    },
+    'track.get_artists': (p) {
+      final trackId = (p['track_id'] ?? '').toString();
+      return ok({
+        'track_id': trackId,
+        'artists': (trackArtists[trackId] ?? const []).map(copy).toList(),
+      });
+    },
+    'track.set_artists': (p) {
+      final trackId = (p['track_id'] ?? '').toString();
+      final raw = p['artists'] as List? ?? const [];
+      final resolved = <Map<String, dynamic>>[];
+      for (var i = 0; i < raw.length; i++) {
+        final entry = Map<String, dynamic>.from(raw[i] as Map);
+        var artistId = (entry['artist_id'] ?? '').toString().trim();
+        var name = (entry['name'] ?? '').toString().trim();
+        Map<String, dynamic>? artist;
+        if (artistId.isNotEmpty) {
+          artist = findById(artists, artistId);
+        }
+        if (artist == null && name.isNotEmpty) {
+          artist = artists
+              .where(
+                (a) =>
+                    (a['name'] ?? '').toString().toLowerCase() ==
+                    name.toLowerCase(),
+              )
+              .firstOrNull;
+        }
+        if (artist == null && name.isNotEmpty) {
+          artist = {
+            'id': 'art-stub-${nextId++}',
+            'name': name,
+            'role': 'main',
+            'created_at': '2026-01-01T00:00:00.000Z',
+          };
+          artists.add(artist);
+        }
+        if (artist != null) {
+          resolved.add({
+            'artist_id': artist['id'],
+            'name': artist['name'],
+            'role': (entry['role'] ?? 'main').toString(),
+            'position': (entry['position'] as num?)?.toInt() ?? i,
+          });
+        }
+      }
+      trackArtists[trackId] = resolved;
+      final track = findById(tracks, trackId);
+      if (track != null) {
+        track['artist_name'] = resolved.isEmpty
+            ? null
+            : resolved.map((c) => c['name']).join(', ');
+      }
+      return ok({'track_id': trackId, 'artists': resolved.map(copy).toList()});
+    },
+    'ListArtists': (p) => page(artists, p, const ['name', 'role']),
+    'GetArtist': (p) {
+      final a = findById(artists, (p['id'] ?? '').toString());
+      if (a == null) {
+        throw const LyraBridgeException('Artist not found', code: 404);
+      }
+      return ok(copy(a));
+    },
+    'GetArtistsByName': (p) {
+      final q = (p['name'] ?? '').toString().trim().toLowerCase();
+      return ok(
+        artists
+            .where((a) => (a['name'] ?? '').toString().toLowerCase().contains(q))
+            .map(copy)
+            .toList(),
+      );
+    },
+    'CreateArtist': (p) {
+      final artist = <String, dynamic>{
+        'id': (p['id']?.toString().isNotEmpty == true)
+            ? p['id'].toString()
+            : 'art-stub-${nextId++}',
+        'name': (p['name'] ?? '').toString(),
+        'role': p['role'],
+        'created_at': '2026-01-01T00:00:00.000Z',
+      };
+      artists.add(artist);
+      return ok(copy(artist));
+    },
+    'artist.list_aliases': (p) {
+      final artistId = (p['artist_id'] ?? '').toString().trim();
+      final items = artistId.isEmpty
+          ? aliases
+          : aliases.where((a) => a['artist_id'] == artistId).toList();
+      return ok({'aliases': items.map(copy).toList()});
+    },
+    'artist.add_alias': (p) {
+      final artistId = (p['artist_id'] ?? '').toString();
+      final aliasName = (p['alias_name'] ?? '').toString();
+      final artist = findById(artists, artistId);
+      final alias = <String, dynamic>{
+        'id': 'alias-stub-${nextId++}',
+        'artist_id': artistId,
+        'artist_name': artist?['name'] ?? '',
+        'alias_name': aliasName,
+        'alias_normalized': aliasName.trim().toLowerCase(),
+        'source': (p['source'] ?? 'manual').toString(),
+        'created_at': '2026-01-01T00:00:00.000Z',
+      };
+      aliases.add(alias);
+      return ok(copy(alias));
+    },
+    'ListAlbums': (p) => page(albums, p, const ['title', 'artist_name']),
+    'GetAlbum': (p) {
+      final a = findById(albums, (p['id'] ?? '').toString());
+      if (a == null) {
+        throw const LyraBridgeException('Album not found', code: 404);
+      }
+      return ok(copy(a));
+    },
+    'GetAlbumsByTitle': (p) {
+      final q = (p['title'] ?? '').toString().trim().toLowerCase();
+      return ok(
+        albums
+            .where((a) => (a['title'] ?? '').toString().toLowerCase().contains(q))
+            .map(copy)
+            .toList(),
+      );
+    },
+    'CreateAlbum': (p) {
+      final album = <String, dynamic>{
+        'id': (p['id']?.toString().isNotEmpty == true)
+            ? p['id'].toString()
+            : 'alb-stub-${nextId++}',
+        'title': (p['title'] ?? '').toString(),
+        'artist_name': p['artist_name'],
+        'release_year': p['release_year'],
+        'created_at': '2026-01-01T00:00:00.000Z',
+      };
+      albums.add(album);
+      return ok(copy(album));
+    },
+    'AddTrackAlbum': (p) {
+      final trackId = (p['track_id'] ?? '').toString();
+      final albumId = (p['album_id'] ?? '').toString();
+      final links = trackAlbums.putIfAbsent(trackId, () => []);
+      links.removeWhere((l) => l['album_id'] == albumId);
+      links.add({
+        'album_id': albumId,
+        'position': p['position'],
+        'disc_number': p['disc_number'],
+      });
+      syncTrackAlbumProjection(trackId);
+      return ok({'track_id': trackId, 'album_id': albumId});
+    },
+    'UpdateTrackAlbum': (p) {
+      final trackId = (p['track_id'] ?? '').toString();
+      final albumId = (p['album_id'] ?? '').toString();
+      final links = trackAlbums[trackId];
+      final existing = links?.where((l) => l['album_id'] == albumId).firstOrNull;
+      if (existing == null) {
+        throw const LyraBridgeException('Track-Album link not found', code: 404);
+      }
+      if (p.containsKey('position')) existing['position'] = p['position'];
+      if (p.containsKey('disc_number')) {
+        existing['disc_number'] = p['disc_number'];
+      }
+      syncTrackAlbumProjection(trackId);
+      return ok({'track_id': trackId, 'album_id': albumId});
+    },
+    'RemoveTrackAlbum': (p) {
+      final trackId = (p['track_id'] ?? '').toString();
+      final albumId = (p['album_id'] ?? '').toString();
+      if (albumId.isEmpty) {
+        trackAlbums.remove(trackId);
+      } else {
+        trackAlbums[trackId]?.removeWhere((l) => l['album_id'] == albumId);
+      }
+      syncTrackAlbumProjection(trackId);
+      return ok({'track_id': trackId});
+    },
+    'ListWorks': (p) => page(works, p, const ['title', 'composer', 'iswc']),
+    'GetWork': (p) {
+      final w = findById(works, (p['id'] ?? '').toString());
+      if (w == null) {
+        throw const LyraBridgeException('Work not found', code: 404);
+      }
+      return ok(copy(w));
+    },
+    'GetWorksByTitle': (p) {
+      final q = (p['title'] ?? '').toString().trim().toLowerCase();
+      return ok(
+        works
+            .where((w) => (w['title'] ?? '').toString().toLowerCase().contains(q))
+            .map(copy)
+            .toList(),
+      );
+    },
+    'tag.list': (p) => page(tags, p, const ['name', 'category']),
+    'tag.get_entity_tags': (p) {
+      final entityId = (p['entity_id'] ?? '').toString();
+      final ids = entityTags[entityId] ?? const <String>[];
+      return ok(tags.where((t) => ids.contains(t['id'])).map(copy).toList());
+    },
+    'ListAssets': (p) =>
+        page(assets, p, const ['file_hash', 'mime_type', 'asset_type']),
+    'GetAsset': (p) {
+      final hash = (p['file_hash'] ?? '').toString();
+      final asset = assets.where((a) => a['file_hash'] == hash).firstOrNull;
+      if (asset == null) {
+        throw const LyraBridgeException('Asset not found', code: 404);
+      }
+      return ok(copy(asset));
+    },
+    'ListAudio': (p) => page(audios.map(hydrateAudio).toList(), p, const [
+      'pcm_hash',
+      'parent_hash',
+    ]),
+    'GetAudio': (p) {
+      final pcm = (p['pcm_hash'] ?? '').toString();
+      final audio = audios.where((a) => a['pcm_hash'] == pcm).firstOrNull;
+      if (audio == null) {
+        throw const LyraBridgeException('Audio not found', code: 404);
+      }
+      return ok(hydrateAudio(audio));
+    },
+    'GetAudioVersions': (p) {
+      var pcm = (p['pcm_hash'] ?? '').toString().trim();
+      if (pcm.isEmpty) {
+        final trackId = (p['track_id'] ?? '').toString().trim();
+        pcm = (findById(tracks, trackId)?['pcm_hash'] ?? '').toString();
+      }
+      final target = audios.where((a) => a['pcm_hash'] == pcm).firstOrNull;
+      if (target == null) {
+        return ok(<Map<String, dynamic>>[]);
+      }
+      final parent = (target['parent_hash'] ?? '').toString();
+      final root = parent.isEmpty ? pcm : parent;
+      final family = audios
+          .where((a) => a['pcm_hash'] == root || a['parent_hash'] == root)
+          .map(hydrateAudio)
+          .toList();
+      return ok(family);
+    },
+    'ListImages': (p) =>
+        page(images, p, const ['image_hash', 'file_hash', 'role']),
+    'GetTrackCover': (_) => ok(<String, dynamic>{}),
+    'GetAlbumCover': (_) => ok(<String, dynamic>{}),
+    'GetArtistCover': (_) => ok(<String, dynamic>{}),
+    'GetPlaylistCover': (_) => ok(<String, dynamic>{}),
+    'GetTagCover': (_) => ok(<String, dynamic>{}),
+    'GetWorkCover': (_) => ok(<String, dynamic>{}),
+    'source_data.get_by_asset': (p) {
+      final hash = (p['file_hash'] ?? '').toString();
+      return ok(copy(sourceDataByAsset[hash] ?? const <String, dynamic>{}));
+    },
+    'audio.get_waveform': (p) {
+      final pcm = (p['pcm_hash'] ?? p['track_id'] ?? '').toString();
+      final points = (p['points'] as num?)?.toInt() ?? 120;
+      return ok({
+        'pcm_hash': pcm,
+        'points': points,
+        'peaks': const <List<double>>[],
+        'rms': const <double>[],
+      });
+    },
+  });
+  return stub;
 }

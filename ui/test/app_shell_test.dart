@@ -41,8 +41,9 @@ import 'package:ui/features/models/track.dart';
 import 'package:ui/features/models/work.dart';
 import 'package:ui/features/playlists/playlist_detail_view.dart';
 import 'package:ui/features/playlists/playlists_view.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/features/models/track_probe.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/core/repositories/track_repository.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/services/core_music_service.dart';
@@ -60,7 +61,7 @@ import 'package:ui/features/works/works_view.dart';
 import 'package:ui/main.dart';
 
 class _TrackingPlaylistMusicService extends CoreMusicService {
-  _TrackingPlaylistMusicService() : super(bridge: MockLyraBridge());
+  _TrackingPlaylistMusicService() : super(bridge: _createAppShellStubBridge());
 
   final List<String> addedTrackIds = [];
 
@@ -73,7 +74,7 @@ class _TrackingPlaylistMusicService extends CoreMusicService {
 }
 
 class _MutableCatalogMusicService extends CoreMusicService {
-  _MutableCatalogMusicService() : super(bridge: MockLyraBridge());
+  _MutableCatalogMusicService() : super(bridge: _createAppShellStubBridge());
 
   final Set<String> removedAlbumIds = {};
   final List<Artist> extraArtists = [];
@@ -106,7 +107,7 @@ class _MutableCatalogMusicService extends CoreMusicService {
 }
 
 class _DuplicatePlaylistMusicService extends CoreMusicService {
-  _DuplicatePlaylistMusicService() : super(bridge: MockLyraBridge());
+  _DuplicatePlaylistMusicService() : super(bridge: _createAppShellStubBridge());
 
   final List<Playlist> _customPlaylists = [];
 
@@ -169,7 +170,8 @@ Widget _buildAppShellTest({
   final themeModeNotifier =
       themeNotifier ?? ValueNotifier<ThemeMode>(ThemeMode.dark);
   const factory = ShadcnFactory();
-  final musicService = service ?? CoreMusicService(bridge: MockLyraBridge());
+  final musicService =
+      service ?? CoreMusicService(bridge: _createAppShellStubBridge());
 
   return ShadApp(
     title: 'Lyra Test',
@@ -3064,7 +3066,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createAppShellStubBridge());
         await tester.pumpWidget(_buildAppShellTest(service: service));
         await tester.pumpAndSettle();
 
@@ -3515,7 +3517,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createAppShellStubBridge());
         final tracks = await service.getTracks();
         final track = tracks.firstWhere((t) => t.id == 'trk-001');
         final versions = await service.getAudioVersions(track.pcmHash);
@@ -3654,7 +3656,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final service = CoreMusicService(bridge: _createAppShellStubBridge());
         await tester.pumpWidget(_buildAppShellTest(service: service));
         await tester.pumpAndSettle();
 
@@ -3766,7 +3768,7 @@ void main() {
         expect(find.byType(TagsView), findsOneWidget);
 
         final tagsView = tester.widget<TagsView>(find.byType(TagsView));
-        // 'Audiophile' (tag-001) has 2 real Entity_Tag track links in MockLyraSeed, must NOT be 0!
+        // 'Audiophile' (tag-001) has 2 real Entity_Tag track links in the stub seed, must NOT be 0!
         expect(tagsView.tagTrackCounts['tag-001'], equals(2));
       },
     );
@@ -5034,7 +5036,7 @@ void main() {
           tester.view.devicePixelRatio = 1.0;
           addTearDown(tester.view.reset);
 
-          final bridge = MockLyraBridge();
+          final bridge = _createAppShellStubBridge();
           await bridge.initialize();
           addTearDown(bridge.dispose);
 
@@ -5540,7 +5542,7 @@ void main() {
           tester.view.devicePixelRatio = 1.0;
           addTearDown(tester.view.reset);
 
-          final bridge = MockLyraBridge();
+          final bridge = _createAppShellStubBridge();
           addTearDown(bridge.dispose);
           final service = CoreMusicService(bridge: bridge);
 
@@ -5738,7 +5740,7 @@ void main() {
           tester.view.devicePixelRatio = 1.0;
           addTearDown(tester.view.reset);
 
-          final bridge = MockLyraBridge();
+          final bridge = _createAppShellStubBridge();
           addTearDown(bridge.dispose);
           final service = CoreMusicService(bridge: bridge);
           final playbackController = PlaybackQueueController(bridge: bridge);
@@ -5903,7 +5905,7 @@ void main() {
           tester.view.devicePixelRatio = 1.0;
           addTearDown(tester.view.reset);
 
-          final bridge = MockLyraBridge();
+          final bridge = _createAppShellStubBridge();
           addTearDown(bridge.dispose);
           final service = CoreMusicService(bridge: bridge);
 
@@ -6013,7 +6015,7 @@ void main() {
           tester.view.devicePixelRatio = 1.0;
           addTearDown(tester.view.reset);
 
-          final bridge = MockLyraBridge();
+          final bridge = _createAppShellStubBridge();
           addTearDown(bridge.dispose);
           final service = _MultiArtistProjectionMusicService(bridge: bridge);
           final playbackController = PlaybackQueueController(bridge: bridge);
@@ -6555,7 +6557,7 @@ void main() {
 }
 
 class _H5FlakyArtistTracksService extends CoreMusicService {
-  _H5FlakyArtistTracksService() : super(bridge: MockLyraBridge());
+  _H5FlakyArtistTracksService() : super(bridge: _createAppShellStubBridge());
 
   @override
   bool get supportsLibraryTrackProjection => false;
@@ -6593,7 +6595,7 @@ class _H5FlakyArtistTracksService extends CoreMusicService {
 }
 
 class _CasTrackingMusicService extends CoreMusicService {
-  _CasTrackingMusicService() : super(bridge: MockLyraBridge());
+  _CasTrackingMusicService() : super(bridge: _createAppShellStubBridge());
 
   int getCasObjectsCallCount = 0;
 
@@ -6605,7 +6607,7 @@ class _CasTrackingMusicService extends CoreMusicService {
 }
 
 class _QueryTrackingArtistService extends CoreMusicService {
-  _QueryTrackingArtistService() : super(bridge: MockLyraBridge());
+  _QueryTrackingArtistService() : super(bridge: _createAppShellStubBridge());
 
   final List<String?> getArtistsQueries = <String?>[];
 
@@ -6617,7 +6619,7 @@ class _QueryTrackingArtistService extends CoreMusicService {
 }
 
 class _WorkLifecycleMusicService extends CoreMusicService {
-  _WorkLifecycleMusicService() : super(bridge: MockLyraBridge());
+  _WorkLifecycleMusicService() : super(bridge: _createAppShellStubBridge());
 
   List<Track> tracks = [
     const Track(
@@ -6713,7 +6715,8 @@ class _WorkLifecycleMusicService extends CoreMusicService {
 }
 
 class _MultiArtistSearchCatalogMusicService extends CoreMusicService {
-  _MultiArtistSearchCatalogMusicService() : super(bridge: MockLyraBridge());
+  _MultiArtistSearchCatalogMusicService()
+    : super(bridge: _createAppShellStubBridge());
 
   @override
   bool get supportsLibraryTrackProjection => false;
@@ -6784,7 +6787,8 @@ class _MultiArtistSearchCatalogMusicService extends CoreMusicService {
 }
 
 class _UnjoinedCoreCatalogMusicService extends CoreMusicService {
-  _UnjoinedCoreCatalogMusicService() : super(bridge: MockLyraBridge());
+  _UnjoinedCoreCatalogMusicService()
+    : super(bridge: _createAppShellStubBridge());
 
   @override
   bool get supportsLibraryTrackProjection => false;
@@ -6838,7 +6842,9 @@ class _TrackWidthCountingPreferencesService extends InMemoryPreferencesService {
 }
 
 class _NonCoreImportSpyMusicService implements MusicService {
-  final CoreMusicService _delegate = CoreMusicService(bridge: MockLyraBridge());
+  final CoreMusicService _delegate = CoreMusicService(
+    bridge: _createAppShellStubBridge(),
+  );
 
   String? capturedTitleOverride;
   String? capturedAlbumOverride;
@@ -6936,7 +6942,7 @@ class _NonCoreImportSpyMusicService implements MusicService {
 }
 
 class _ThrowingAliasMusicService extends CoreMusicService {
-  _ThrowingAliasMusicService() : super(bridge: MockLyraBridge());
+  _ThrowingAliasMusicService() : super(bridge: _createAppShellStubBridge());
 
   @override
   Future<List<ArtistAlias>> listArtistAliases({String? artistId}) async {
@@ -6946,7 +6952,7 @@ class _ThrowingAliasMusicService extends CoreMusicService {
 
 class _AsyncBatchImportMusicService extends CoreMusicService {
   _AsyncBatchImportMusicService(this.completersByPath)
-    : super(bridge: MockLyraBridge());
+    : super(bridge: _createAppShellStubBridge());
 
   final Map<String, Completer<Track>> completersByPath;
 
@@ -7008,9 +7014,26 @@ class _AsyncBatchImportMusicService extends CoreMusicService {
   }
 }
 
-class _DbRefreshSpyBridge extends MockLyraBridge {
+class _DbRefreshSpyBridge implements LyraBridge {
+  final StubLyraBridge _inner = _createAppShellStubBridge();
   int dbStatsCalls = 0;
   int dbQueryCalls = 0;
+
+  @override
+  bool get isMockMode => _inner.isMockMode;
+
+  @override
+  bool get isInitialized => _inner.isInitialized;
+
+  @override
+  Stream<Map<String, dynamic>> get events => _inner.events;
+
+  @override
+  Future<void> initialize({String? storageRoot, String? dynamicLibraryPath}) =>
+      _inner.initialize(
+        storageRoot: storageRoot,
+        dynamicLibraryPath: dynamicLibraryPath,
+      );
 
   @override
   Future<Map<String, dynamic>> executeCommand(
@@ -7022,8 +7045,23 @@ class _DbRefreshSpyBridge extends MockLyraBridge {
     } else if (command == 'db.browse_table') {
       dbQueryCalls++;
     }
-    return super.executeCommand(command, params);
+    return _inner.executeCommand(command, params);
   }
+
+  @override
+  Future<Map<String, dynamic>> rawDispatch(
+    Map<dynamic, dynamic> requestPayload,
+  ) => _inner.rawDispatch(requestPayload);
+
+  @override
+  Future<Map<String, dynamic>> listAudioDevices() => _inner.listAudioDevices();
+
+  @override
+  Future<Map<String, dynamic>> setAudioOutputDevice(String deviceId) =>
+      _inner.setAudioOutputDevice(deviceId);
+
+  @override
+  Future<void> dispose() => _inner.dispose();
 }
 
 class _MultiArtistProjectionMusicService extends CoreMusicService {
@@ -7074,7 +7112,7 @@ class _MultiArtistProjectionMusicService extends CoreMusicService {
 }
 
 class _ProjectionSpyCoreMusicService extends CoreMusicService {
-  _ProjectionSpyCoreMusicService() : super(bridge: MockLyraBridge());
+  _ProjectionSpyCoreMusicService() : super(bridge: _createAppShellStubBridge());
 
   int queryAllLibraryTracksCalls = 0;
 
@@ -7106,7 +7144,9 @@ class _ProjectionSpyCoreMusicService extends CoreMusicService {
 }
 
 class _PrunableFallbackMusicService implements MusicService {
-  final CoreMusicService _delegate = CoreMusicService(bridge: MockLyraBridge());
+  final CoreMusicService _delegate = CoreMusicService(
+    bridge: _createAppShellStubBridge(),
+  );
 
   bool artistRemoved = false;
   bool mergedIntoKeep = false;
@@ -7210,7 +7250,8 @@ class _PrunableFallbackMusicService implements MusicService {
 }
 
 class _M12FallbackRefreshMusicService extends CoreMusicService {
-  _M12FallbackRefreshMusicService() : super(bridge: MockLyraBridge());
+  _M12FallbackRefreshMusicService()
+    : super(bridge: _createAppShellStubBridge());
 
   bool includeNewArtist = false;
   bool failNextGetArtists = false;
@@ -7256,8 +7297,8 @@ class _M12FallbackRefreshMusicService extends CoreMusicService {
 }
 
 class _M14MultiArtistNavigationService extends CoreMusicService {
-  _M14MultiArtistNavigationService() : super(bridge: MockLyraBridge());
-
+  _M14MultiArtistNavigationService()
+    : super(bridge: _createAppShellStubBridge());
   // Intentionally place David Bowie BEFORE Queen in catalog order.
   static const _bowie = Artist(id: 'art-bowie', name: 'David Bowie');
   static const _queen = Artist(id: 'art-queen', name: 'Queen');
@@ -7287,4 +7328,1221 @@ class _M14MultiArtistNavigationService extends CoreMusicService {
   Future<List<Track>> getArtistTracks(String artistId) async => const [
     _underPressure,
   ];
+}
+
+StubLyraBridge _createAppShellStubBridge() {
+  const storageRoot = '/test/lyra';
+  const h1 = '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069';
+  const h1Cd =
+      '7f83b16500000000000000000000000000000000000000000000000000004416';
+  const h1CdFile =
+      'cda1b2c3d4e5f60718293a4b5c6d7e8f0123456789abcdef0123456789abcdef';
+  const h2 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+  const h3 = 'a591a6d40bf420404a011733cfb7b190d62c65bf0bcda32b57b277d9ad9f146e';
+  const h4 = '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae';
+  const h5 = 'fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9';
+  const h6 = 'd2a5b672c22829af6ec173d5226b7ff33354972c50c4004383f80f6e5d439059';
+  const h7 = 'ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d';
+  const h8 = '8f434346648f6b96df89dda901c5176b10e6d83961dd3c1ac88b59b2dc327aa4';
+
+  final works = <Map<String, dynamic>>[
+    {
+      'id': 'wrk-001',
+      'title': 'Symphony No. 9 in D minor, Op. 125 "Choral"',
+      'composer': 'Ludwig van Beethoven',
+      'lyricist': 'Friedrich Schiller',
+      'composition_date_text': '1822-1824',
+      'iswc': 'T-070.240.123-1',
+    },
+    {
+      'id': 'wrk-002',
+      'title': 'So What',
+      'composer': 'Miles Davis',
+      'composition_date_text': '1959',
+      'iswc': 'T-070.123.456-7',
+    },
+    {
+      'id': 'wrk-003',
+      'title': 'Hotel California',
+      'composer': 'Don Felder, Don Henley, Glenn Frey',
+      'composition_date_text': '1976',
+      'iswc': 'T-070.789.012-3',
+    },
+    {
+      'id': 'wrk-004',
+      'title': 'Giorgio by Moroder',
+      'composer':
+          'Thomas Bangalter, Guy-Manuel de Homem-Christo, Giorgio Moroder',
+      'composition_date_text': '2013',
+      'iswc': 'T-070.345.678-9',
+    },
+    {
+      'id': 'wrk-005',
+      'title': 'Time',
+      'composer': 'David Gilmour, Nick Mason, Roger Waters, Richard Wright',
+      'composition_date_text': '1973',
+      'iswc': 'T-070.901.234-5',
+    },
+    {
+      'id': 'wrk-006',
+      'title': 'Aja',
+      'composer': 'Donald Fagen, Walter Becker',
+      'composition_date_text': '1977',
+      'iswc': 'T-070.567.890-1',
+    },
+  ];
+  final artists = <Map<String, dynamic>>[
+    {'id': 'art-001', 'name': 'Miles Davis', 'role': 'Composer / Trumpet'},
+    {'id': 'art-002', 'name': 'Eagles', 'role': 'Rock Band'},
+    {'id': 'art-003', 'name': 'Daft Punk', 'role': 'Electronic Duo'},
+    {'id': 'art-004', 'name': 'Pink Floyd', 'role': 'Progressive Rock'},
+    {'id': 'art-005', 'name': 'Herbert von Karajan', 'role': 'Conductor'},
+    {'id': 'art-006', 'name': 'Steely Dan', 'role': 'Jazz Rock Ensemble'},
+    {'id': 'art-007', 'name': 'Dire Straits', 'role': 'Rock Band'},
+  ];
+  final artistAliases = <Map<String, dynamic>>[
+    {
+      'id': 'alias-001',
+      'artist_id': 'art-001',
+      'alias_name': 'Miles Dewey Davis III',
+      'alias_normalized': 'miles dewey davis iii',
+      'source': 'manual',
+    },
+    {
+      'id': 'alias-002',
+      'artist_id': 'art-002',
+      'alias_name': 'The Eagles',
+      'alias_normalized': 'the eagles',
+      'source': 'import',
+    },
+  ];
+  final albums = <Map<String, dynamic>>[
+    {
+      'id': 'alb-001',
+      'title': 'Kind of Blue',
+      'artist_name': 'Miles Davis',
+      'release_year': 1959,
+      'total_tracks': 5,
+    },
+    {
+      'id': 'alb-002',
+      'title': 'Hell Freezes Over',
+      'artist_name': 'Eagles',
+      'release_year': 1994,
+      'total_tracks': 15,
+    },
+    {
+      'id': 'alb-003',
+      'title': 'The Dark Side of the Moon',
+      'artist_name': 'Pink Floyd',
+      'release_year': 1973,
+      'total_tracks': 10,
+    },
+    {
+      'id': 'alb-004',
+      'title': 'Random Access Memories',
+      'artist_name': 'Daft Punk',
+      'release_year': 2013,
+      'total_tracks': 13,
+    },
+    {
+      'id': 'alb-005',
+      'title': 'Aja',
+      'artist_name': 'Steely Dan',
+      'release_year': 1977,
+      'total_tracks': 7,
+    },
+    {
+      'id': 'alb-006',
+      'title': 'Beethoven: 9 Symphonies',
+      'artist_name': 'Berliner Philharmoniker',
+      'release_year': 1963,
+      'total_tracks': 36,
+    },
+  ];
+  final tracks = <Map<String, dynamic>>[
+    {
+      'id': 'trk-001',
+      'pcm_hash': h1,
+      'work_id': 'wrk-003',
+      'title': 'Hotel California (Live on MTV 1994)',
+      'recording_year': 1994,
+      'duration': 432000,
+      'track_number': 6,
+      'disc_number': 1,
+      'genre': 'Classic Rock',
+      'album_title': 'Hell Freezes Over',
+    },
+    {
+      'id': 'trk-002',
+      'pcm_hash': h2,
+      'work_id': 'wrk-002',
+      'title': 'So What',
+      'recording_year': 1959,
+      'duration': 562000,
+      'track_number': 1,
+      'disc_number': 1,
+      'genre': 'Modal Jazz',
+      'album_title': 'Kind of Blue',
+    },
+    {
+      'id': 'trk-003',
+      'pcm_hash': h3,
+      'work_id': 'wrk-004',
+      'title': 'Giorgio by Moroder',
+      'recording_year': 2013,
+      'duration': 544000,
+      'track_number': 3,
+      'disc_number': 1,
+      'genre': 'Electronic / Disco',
+      'album_title': 'Random Access Memories',
+    },
+    {
+      'id': 'trk-004',
+      'pcm_hash': h4,
+      'work_id': 'wrk-005',
+      'title': 'Time',
+      'recording_year': 1973,
+      'duration': 413000,
+      'track_number': 4,
+      'disc_number': 1,
+      'genre': 'Progressive Rock',
+      'album_title': 'The Dark Side of the Moon',
+    },
+    {
+      'id': 'trk-005',
+      'pcm_hash': h5,
+      'work_id': 'wrk-001',
+      'title': 'Symphony No. 9 in D Minor, Op. 125',
+      'recording_year': 1977,
+      'duration': 1455000,
+      'track_number': 4,
+      'disc_number': 1,
+      'genre': 'Classical / Romantic',
+      'artist_name': 'Berliner Philharmoniker & Herbert von Karajan',
+      'album_title': 'Beethoven: 9 Symphonies',
+    },
+    {
+      'id': 'trk-006',
+      'pcm_hash': h6,
+      'work_id': 'wrk-006',
+      'title': 'Aja',
+      'recording_year': 1977,
+      'duration': 477000,
+      'track_number': 2,
+      'disc_number': 1,
+      'genre': 'Jazz Rock',
+      'album_title': 'Aja',
+    },
+    {
+      'id': 'trk-007',
+      'pcm_hash': h7,
+      'work_id': null,
+      'title': 'Brothers in Arms',
+      'recording_year': 1985,
+      'duration': 418000,
+      'track_number': 9,
+      'disc_number': 1,
+      'genre': 'Roots Rock',
+      'album_title': 'Brothers in Arms',
+    },
+    {
+      'id': 'trk-008',
+      'pcm_hash': h8,
+      'work_id': 'wrk-002',
+      'title': 'Blue in Green',
+      'recording_year': 1959,
+      'duration': 337000,
+      'track_number': 3,
+      'disc_number': 1,
+      'genre': 'Modal Jazz',
+      'album_title': 'Kind of Blue',
+    },
+  ];
+  final trackArtists = <String, List<Map<String, dynamic>>>{
+    'trk-001': [
+      {'artist_id': 'art-002', 'role': 'main', 'position': 0},
+    ],
+    'trk-002': [
+      {'artist_id': 'art-001', 'role': 'main', 'position': 0},
+    ],
+    'trk-003': [
+      {'artist_id': 'art-003', 'role': 'main', 'position': 0},
+    ],
+    'trk-004': [
+      {'artist_id': 'art-004', 'role': 'main', 'position': 0},
+    ],
+    'trk-005': [
+      {'artist_id': 'art-005', 'role': 'conductor', 'position': 0},
+    ],
+    'trk-006': [
+      {'artist_id': 'art-006', 'role': 'main', 'position': 0},
+    ],
+    'trk-007': [
+      {'artist_id': 'art-007', 'role': 'main', 'position': 0},
+    ],
+    'trk-008': [
+      {'artist_id': 'art-001', 'role': 'main', 'position': 0},
+    ],
+  };
+  final trackAlbums = <String, String>{
+    'trk-001': 'alb-002',
+    'trk-002': 'alb-001',
+    'trk-003': 'alb-004',
+    'trk-004': 'alb-003',
+    'trk-005': 'alb-006',
+    'trk-006': 'alb-005',
+    'trk-008': 'alb-001',
+  };
+  final playlists = <Map<String, dynamic>>[
+    {
+      'id': 'pl-001',
+      'title': 'Audiophile Reference Master',
+      'description': 'Bit-perfect 24-bit / 96-192 kHz acoustic reference',
+      'created_at': '2026-01-10T00:00:00.000Z',
+    },
+    {
+      'id': 'pl-002',
+      'title': 'Late Night Jazz',
+      'description': 'Modal and post-bop classics',
+      'created_at': '2026-01-20T00:00:00.000Z',
+    },
+    {
+      'id': 'pl-003',
+      'title': 'Hi-Res Direct Stream',
+      'description': 'DSD and master tape transfers',
+      'created_at': '2026-02-01T00:00:00.000Z',
+    },
+  ];
+  final playlistTracks = <String, List<String>>{
+    'pl-001': ['trk-001', 'trk-002', 'trk-003', 'trk-006'],
+    'pl-002': ['trk-002', 'trk-008'],
+    'pl-003': ['trk-004', 'trk-005', 'trk-007'],
+  };
+  final tags = <Map<String, dynamic>>[
+    {'id': 'tag-001', 'name': 'Audiophile', 'category': 'quality'},
+    {'id': 'tag-002', 'name': 'Hi-Res', 'category': 'quality'},
+    {'id': 'tag-003', 'name': 'DSD', 'category': 'format'},
+    {'id': 'tag-004', 'name': 'Direct Stream', 'category': 'source'},
+    {'id': 'tag-005', 'name': 'Live Recording', 'category': 'type'},
+    {'id': 'tag-006', 'name': 'Reference Master', 'category': 'quality'},
+  ];
+  final entityTags = <Map<String, String>>[
+    {'entity_id': 'trk-001', 'tag_id': 'tag-001'},
+    {'entity_id': 'trk-001', 'tag_id': 'tag-005'},
+    {'entity_id': 'trk-001', 'tag_id': 'tag-006'},
+    {'entity_id': 'trk-002', 'tag_id': 'tag-001'},
+    {'entity_id': 'trk-002', 'tag_id': 'tag-002'},
+    {'entity_id': 'alb-001', 'tag_id': 'tag-001'},
+    {'entity_id': 'alb-001', 'tag_id': 'tag-006'},
+  ];
+  final audios = <Map<String, dynamic>>[
+    {
+      'pcm_hash': h1,
+      'parent_hash': '',
+      'quality_score': 99,
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'duration': 432.0,
+    },
+    {
+      'pcm_hash': h1Cd,
+      'parent_hash': h1,
+      'quality_score': 92,
+      'bit_depth': 16,
+      'sample_rate': 44100,
+      'channels': 2,
+      'duration': 432.0,
+    },
+    {
+      'pcm_hash': h2,
+      'parent_hash': '',
+      'quality_score': 98,
+      'bit_depth': 24,
+      'sample_rate': 192000,
+      'channels': 2,
+      'duration': 562.0,
+    },
+    {
+      'pcm_hash': h3,
+      'parent_hash': '',
+      'quality_score': 96,
+      'bit_depth': 24,
+      'sample_rate': 88200,
+      'channels': 2,
+      'duration': 544.0,
+    },
+    {
+      'pcm_hash': h4,
+      'parent_hash': '',
+      'quality_score': 97,
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'duration': 413.0,
+    },
+    {
+      'pcm_hash': h5,
+      'parent_hash': '',
+      'quality_score': 95,
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'duration': 1455.0,
+    },
+    {
+      'pcm_hash': h6,
+      'parent_hash': '',
+      'quality_score': 99,
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'duration': 477.0,
+    },
+    {
+      'pcm_hash': h7,
+      'parent_hash': '',
+      'quality_score': 92,
+      'bit_depth': 16,
+      'sample_rate': 44100,
+      'channels': 2,
+      'duration': 418.0,
+    },
+    {
+      'pcm_hash': h8,
+      'parent_hash': '',
+      'quality_score': 98,
+      'bit_depth': 24,
+      'sample_rate': 192000,
+      'channels': 2,
+      'duration': 337.0,
+    },
+  ];
+  final assets = <Map<String, dynamic>>[
+    {
+      'file_hash': h1,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 156824912,
+    },
+    {
+      'file_hash': h1CdFile,
+      'mime_type': 'audio/wav',
+      'asset_type': 'audio',
+      'file_size': 76200000,
+    },
+    {
+      'file_hash': h2,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 382910400,
+    },
+    {
+      'file_hash': h3,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 192840192,
+    },
+    {
+      'file_hash': h4,
+      'mime_type': 'audio/wav',
+      'asset_type': 'audio',
+      'file_size': 238192000,
+    },
+    {
+      'file_hash': h5,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 524288000,
+    },
+    {
+      'file_hash': h6,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 180000000,
+    },
+    {
+      'file_hash': h7,
+      'mime_type': 'audio/wav',
+      'asset_type': 'audio',
+      'file_size': 73700000,
+    },
+    {
+      'file_hash': h8,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 228000000,
+    },
+  ];
+  final audioAssets = <String, String>{
+    h1: h1,
+    h1Cd: h1CdFile,
+    h2: h2,
+    h3: h3,
+    h4: h4,
+    h5: h5,
+    h6: h6,
+    h7: h7,
+    h8: h8,
+  };
+  final sourceData = <String, Map<String, dynamic>>{
+    h1: {
+      'id': 'src-001',
+      'file_hash': h1,
+      'source_type': 'cd_rip',
+      'original_path': '/Volumes/MasterAudio/01_Hotel_California.flac',
+      'note': 'EAC Secure Mode',
+    },
+  };
+  final audioState = <String, dynamic>{
+    'state': 'STOPPED',
+    'file_path': '',
+    'next_file_path': '',
+    'device_id': 'default',
+    'position': 0.0,
+    'duration': 0.0,
+    'volume': 1.0,
+    'buffer_size_frames': 1024,
+    'exclusive_mode': false,
+    'exclusive_mode_active': false,
+  };
+  var engineConfig = EngineConfig.defaults(storageRoot: storageRoot).toJson();
+  var nextArtistSeq = 100;
+  var nextAliasSeq = 100;
+  var nextPlaylistSeq = 4;
+  var nextTagSeq = 100;
+
+  Map<String, dynamic> ok(Object? data) => {
+    'code': 200,
+    'status': 'success',
+    'data': data,
+  };
+  Map<String, dynamic> err(int code, String type, String message) => {
+    'code': code,
+    'status': 'error',
+    'error': {'type': type, 'message': message},
+  };
+  Map<String, dynamic> copy(Map<String, dynamic> m) =>
+      Map<String, dynamic>.from(m);
+
+  String normalizeAlias(String raw) =>
+      raw.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+  Map<String, dynamic> hydrateAudio(Map<String, dynamic> audio) {
+    final out = copy(audio);
+    final pcm = out['pcm_hash']?.toString() ?? '';
+    final fileHash = audioAssets[pcm];
+    final asset = fileHash == null
+        ? null
+        : assets.where((a) => a['file_hash'] == fileHash).firstOrNull;
+    out['assets'] = asset == null
+        ? const <Map<String, dynamic>>[]
+        : [copy(asset)];
+    return out;
+  }
+
+  List<Map<String, dynamic>> versionFamily(String pcmHash) {
+    final hit = audios.where((a) => a['pcm_hash'] == pcmHash).firstOrNull;
+    if (hit == null) return const [];
+    final parent = (hit['parent_hash'] ?? '').toString();
+    final root = parent.isEmpty ? pcmHash : parent;
+    return audios
+        .where((a) => a['pcm_hash'] == root || a['parent_hash'] == root)
+        .map(hydrateAudio)
+        .toList();
+  }
+
+  List<Map<String, dynamic>> resolveTrackArtists(String trackId) {
+    final links = trackArtists[trackId] ?? const [];
+    final result = <Map<String, dynamic>>[];
+    for (final link in links) {
+      final aId = link['artist_id']?.toString() ?? '';
+      final artist = artists.where((a) => a['id'] == aId).firstOrNull;
+      if (artist == null) continue;
+      result.add({
+        'artist_id': aId,
+        'name': artist['name'],
+        'role': link['role'] ?? 'main',
+        'position': link['position'] ?? 0,
+      });
+    }
+    return result;
+  }
+
+  Map<String, dynamic> projectTrack(Map<String, dynamic> raw) {
+    final out = copy(raw);
+    final id = raw['id']?.toString() ?? '';
+    final pcm = raw['pcm_hash']?.toString() ?? '';
+    final audio = audios.where((a) => a['pcm_hash'] == pcm).firstOrNull;
+    if (audio != null) {
+      out['bit_depth'] = audio['bit_depth'];
+      out['sample_rate'] = audio['sample_rate'];
+      out['channels'] = audio['channels'];
+    }
+    final credits = resolveTrackArtists(id);
+    out['artists'] = credits;
+    final explicitArtist = raw['artist_name']?.toString().trim() ?? '';
+    if (explicitArtist.isEmpty && credits.isNotEmpty) {
+      final performers = credits
+          .where((c) {
+            final role = c['role']?.toString().toLowerCase() ?? 'main';
+            return role == 'main' || role == 'featured';
+          })
+          .map((c) => c['name']?.toString() ?? '')
+          .where((n) => n.isNotEmpty)
+          .join(', ');
+      out['artist_name'] = performers.isNotEmpty
+          ? performers
+          : credits.map((c) => c['name']).join(', ');
+    }
+    final albumId = trackAlbums[id];
+    out['album_id'] = albumId;
+    if (albumId != null) {
+      final album = albums.where((a) => a['id'] == albumId).firstOrNull;
+      if (album != null) out['album_title'] = album['title'];
+    }
+    out['tag_ids'] = entityTags
+        .where((et) => et['entity_id'] == id)
+        .map((et) => et['tag_id']!)
+        .toList();
+    out['version_count'] = versionFamily(pcm).length;
+    return out;
+  }
+
+  Map<String, dynamic> page(
+    List<Map<String, dynamic>> rows,
+    Map<String, dynamic> params,
+    List<String> keys,
+  ) {
+    final search = (params['search'] ?? '').toString().trim().toLowerCase();
+    final filtered = search.isEmpty
+        ? rows
+        : rows
+              .where(
+                (r) => keys.any(
+                  (k) =>
+                      (r[k]?.toString() ?? '').toLowerCase().contains(search),
+                ),
+              )
+              .toList();
+    final offset = ((params['offset'] as num?)?.toInt() ?? 0).clamp(
+      0,
+      filtered.length,
+    );
+    final limit = ((params['limit'] as num?)?.toInt() ?? 50).clamp(1, 1000);
+    final end = (offset + limit).clamp(offset, filtered.length);
+    return {
+      'items': filtered.sublist(offset, end).map(copy).toList(),
+      'total_count': filtered.length,
+      'offset': offset,
+      'limit': limit,
+    };
+  }
+
+  List<Map<String, dynamic>> rowsForTable(String table) => switch (table) {
+    'Track' => tracks.map(projectTrack).toList(),
+    'Album' => albums,
+    'Artist' => artists,
+    'Work' => works,
+    'Playlist' => playlists,
+    'Tag' => tags,
+    'Asset' => assets,
+    'Audio' => audios,
+    _ => const [],
+  };
+
+  Map<String, dynamic> findById(
+    List<Map<String, dynamic>> list,
+    String key,
+    String value,
+    String label,
+  ) {
+    final hit = list.where((e) => e[key] == value).firstOrNull;
+    return hit == null
+        ? err(404, '${label}NotFound', '$label not found: $value')
+        : ok(copy(hit));
+  }
+
+  final stub = StubLyraBridge.permissive();
+  stub.onCommands({
+    'ListWorks': (p) => ok(page(works, p, const ['title', 'composer', 'iswc'])),
+    'GetWork': (p) => findById(works, 'id', (p['id'] ?? '').toString(), 'Work'),
+    'UpdateWork': (p) {
+      final id = (p['id'] ?? '').toString();
+      final idx = works.indexWhere((w) => w['id'] == id);
+      if (idx < 0) return err(404, 'WorkNotFound', 'Work not found: $id');
+      works[idx] = {...works[idx], ...p};
+      return ok(copy(works[idx]));
+    },
+    'DeleteWork': (p) {
+      final id = (p['id'] ?? '').toString();
+      works.removeWhere((w) => w['id'] == id);
+      for (final t in tracks) {
+        if (t['work_id'] == id) t['work_id'] = null;
+      }
+      return ok({'id': id});
+    },
+    'ListArtists': (p) => ok(page(artists, p, const ['name', 'role'])),
+    'GetArtist': (p) =>
+        findById(artists, 'id', (p['id'] ?? '').toString(), 'Artist'),
+    'CreateArtist': (p) {
+      final artist = {
+        ...p,
+        'id': (p['id']?.toString().isNotEmpty ?? false)
+            ? p['id'].toString()
+            : 'art-${nextArtistSeq++}',
+        'created_at': DateTime.now().toIso8601String(),
+      };
+      artists.add(artist);
+      return ok(copy(artist));
+    },
+    'UpdateArtist': (p) {
+      final id = (p['id'] ?? '').toString();
+      final idx = artists.indexWhere((a) => a['id'] == id);
+      if (idx < 0) return err(404, 'ArtistNotFound', 'Artist not found: $id');
+      artists[idx] = {...artists[idx], ...p};
+      for (final t in tracks) {
+        final links = trackArtists[t['id']] ?? const [];
+        if (links.any((l) => l['artist_id'] == id)) t['artist_name'] = null;
+      }
+      return ok(copy(artists[idx]));
+    },
+    'DeleteArtist': (p) {
+      final id = (p['id'] ?? '').toString();
+      artists.removeWhere((a) => a['id'] == id);
+      artistAliases.removeWhere((a) => a['artist_id'] == id);
+      for (final t in tracks) {
+        final links = trackArtists[t['id']];
+        if (links != null && links.any((l) => l['artist_id'] == id)) {
+          links.removeWhere((l) => l['artist_id'] == id);
+          t['artist_name'] = null;
+        }
+      }
+      return ok({'id': id});
+    },
+    'GetArtistTracks': (p) {
+      final id = (p['artist_id'] ?? p['id'] ?? '').toString();
+      return ok(
+        tracks
+            .where(
+              (t) => (trackArtists[t['id']] ?? const []).any(
+                (l) => l['artist_id'] == id,
+              ),
+            )
+            .map(projectTrack)
+            .toList(),
+      );
+    },
+    'GetArtistAlbums': (p) {
+      final id = (p['artist_id'] ?? p['id'] ?? '').toString();
+      final albIds = tracks
+          .where(
+            (t) => (trackArtists[t['id']] ?? const []).any(
+              (l) => l['artist_id'] == id,
+            ),
+          )
+          .map((t) => trackAlbums[t['id']])
+          .whereType<String>()
+          .toSet();
+      return ok(
+        albums.where((a) => albIds.contains(a['id'])).map(copy).toList(),
+      );
+    },
+    'artist.list_aliases': (p) {
+      final filterId = (p['artist_id'] ?? '').toString();
+      final list = filterId.isEmpty
+          ? artistAliases
+          : artistAliases.where((a) => a['artist_id'] == filterId).toList();
+      return ok({'aliases': list.map(copy).toList()});
+    },
+    'artist.add_alias': (p) {
+      final aliasName = (p['alias_name'] ?? '').toString().trim();
+      final entry = {
+        'id': 'alias-${nextAliasSeq++}',
+        'artist_id': (p['artist_id'] ?? '').toString(),
+        'alias_name': aliasName,
+        'alias_normalized': normalizeAlias(aliasName),
+        'source': (p['source'] ?? 'manual').toString(),
+        'created_at': DateTime.now().toIso8601String(),
+      };
+      artistAliases.add(entry);
+      return ok(copy(entry));
+    },
+    'artist.remove_alias': (p) {
+      final id = (p['alias_id'] ?? p['id'] ?? '').toString();
+      artistAliases.removeWhere((a) => a['id'] == id);
+      return ok({'id': id});
+    },
+    'artist.merge': (p) {
+      final targetId = (p['target_artist_id'] ?? '').toString();
+      final sourceIds = (p['source_artist_ids'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toSet();
+      final recordAliases = p['record_source_names_as_aliases'] != false;
+      final aliasesAdded = <String>[];
+      var migratedTracks = 0;
+      for (final srcId in sourceIds) {
+        final src = artists.where((a) => a['id'] == srcId).firstOrNull;
+        if (recordAliases && src != null) {
+          final name = src['name'].toString();
+          artistAliases.add({
+            'id': 'alias-${nextAliasSeq++}',
+            'artist_id': targetId,
+            'alias_name': name,
+            'alias_normalized': normalizeAlias(name),
+            'source': 'merge',
+          });
+          aliasesAdded.add(name);
+        }
+        for (final t in tracks) {
+          final links = trackArtists[t['id']];
+          if (links == null || !links.any((l) => l['artist_id'] == srcId)) {
+            continue;
+          }
+          migratedTracks++;
+          final hasTarget = links.any((l) => l['artist_id'] == targetId);
+          links.removeWhere((l) => l['artist_id'] == srcId);
+          if (!hasTarget) {
+            links.add({
+              'artist_id': targetId,
+              'role': 'main',
+              'position': links.length,
+            });
+          }
+          t['artist_name'] = null;
+        }
+        artists.removeWhere((a) => a['id'] == srcId);
+        artistAliases.removeWhere((a) => a['artist_id'] == srcId);
+      }
+      return ok({
+        'target_artist_id': targetId,
+        'merged_source_artist_ids': sourceIds.toList(),
+        'migrated_track_count': migratedTracks,
+        'merged_image_count': 0,
+        'merged_tag_count': 0,
+        'merged_text_count': 0,
+        'aliases_added': aliasesAdded,
+      });
+    },
+    'ListAlbums': (p) => ok(page(albums, p, const ['title', 'artist_name'])),
+    'GetAlbum': (p) =>
+        findById(albums, 'id', (p['id'] ?? '').toString(), 'Album'),
+    'GetAlbumTracks': (p) {
+      final id = (p['album_id'] ?? p['id'] ?? '').toString();
+      final result =
+          tracks
+              .where((t) => trackAlbums[t['id']] == id)
+              .map(projectTrack)
+              .toList()
+            ..sort(
+              (a, b) => ((a['track_number'] as num?) ?? 0).compareTo(
+                (b['track_number'] as num?) ?? 0,
+              ),
+            );
+      return ok(result);
+    },
+    'ListTracks': (p) => ok(
+      page(tracks.map(projectTrack).toList(), p, const [
+        'title',
+        'artist_name',
+        'album_title',
+        'genre',
+      ]),
+    ),
+    'library.query_tracks': (p) {
+      final artistId = (p['artist_id'] ?? '').toString();
+      final albumId = (p['album_id'] ?? '').toString();
+      final workId = (p['work_id'] ?? '').toString();
+      final tagId = (p['tag_id'] ?? '').toString();
+      final playlistId = (p['playlist_id'] ?? '').toString();
+      final plIds = playlistId.isEmpty
+          ? null
+          : (playlistTracks[playlistId] ?? const []).toSet();
+      final projected = tracks.map(projectTrack).where((t) {
+        final id = t['id'].toString();
+        if (artistId.isNotEmpty &&
+            !(trackArtists[id] ?? const []).any(
+              (l) => l['artist_id'] == artistId,
+            )) {
+          return false;
+        }
+        if (albumId.isNotEmpty && trackAlbums[id] != albumId) return false;
+        if (workId.isNotEmpty && t['work_id'] != workId) return false;
+        if (tagId.isNotEmpty && !(t['tag_ids'] as List).contains(tagId)) {
+          return false;
+        }
+        if (plIds != null && !plIds.contains(id)) return false;
+        return true;
+      }).toList();
+      return ok(
+        page(projected, p, const [
+          'title',
+          'artist_name',
+          'album_title',
+          'genre',
+        ]),
+      );
+    },
+    'GetTrack': (p) {
+      final id = (p['id'] ?? '').toString();
+      final hit = tracks.where((t) => t['id'] == id).firstOrNull;
+      return hit == null
+          ? err(404, 'TrackNotFound', 'Track not found: $id')
+          : ok(projectTrack(hit));
+    },
+    'UpdateTrack': (p) {
+      final id = (p['id'] ?? '').toString();
+      final idx = tracks.indexWhere((t) => t['id'] == id);
+      if (idx < 0) return err(404, 'TrackNotFound', 'Track not found: $id');
+      tracks[idx] = {...tracks[idx], ...p};
+      return ok(projectTrack(tracks[idx]));
+    },
+    'track.get_artists': (p) {
+      final id = (p['track_id'] ?? p['id'] ?? '').toString();
+      return ok({'track_id': id, 'artists': resolveTrackArtists(id)});
+    },
+    'track.set_artists': (p) {
+      final id = (p['track_id'] ?? '').toString();
+      final raw = p['artists'] as List? ?? const [];
+      final updated = <Map<String, dynamic>>[];
+      for (var i = 0; i < raw.length; i++) {
+        final item = raw[i];
+        if (item is Map) {
+          updated.add({
+            'artist_id': item['artist_id']?.toString() ?? '',
+            'role': item['role']?.toString() ?? 'main',
+            'position': (item['position'] as num?)?.toInt() ?? i,
+          });
+        }
+      }
+      trackArtists[id] = updated;
+      final idx = tracks.indexWhere((t) => t['id'] == id);
+      if (idx >= 0) tracks[idx]['artist_name'] = null;
+      return ok({'track_id': id, 'artists': resolveTrackArtists(id)});
+    },
+    'ListPlaylists': (p) =>
+        ok(page(playlists, p, const ['title', 'description'])),
+    'GetPlaylist': (p) =>
+        findById(playlists, 'id', (p['id'] ?? '').toString(), 'Playlist'),
+    'CreatePlaylist': (p) {
+      final id = (p['id']?.toString().isNotEmpty ?? false)
+          ? p['id'].toString()
+          : 'pl-00${nextPlaylistSeq++}';
+      final pl = {
+        ...p,
+        'id': id,
+        'created_at': DateTime.now().toIso8601String(),
+      };
+      playlists.add(pl);
+      playlistTracks[id] = [];
+      return ok(copy(pl));
+    },
+    'UpdatePlaylist': (p) {
+      final id = (p['id'] ?? '').toString();
+      final idx = playlists.indexWhere((pl) => pl['id'] == id);
+      if (idx < 0) return err(404, 'PlaylistNotFound', 'Not found: $id');
+      playlists[idx] = {...playlists[idx], ...p};
+      return ok(copy(playlists[idx]));
+    },
+    'DeletePlaylist': (p) {
+      final id = (p['id'] ?? '').toString();
+      playlists.removeWhere((pl) => pl['id'] == id);
+      playlistTracks.remove(id);
+      return ok({'id': id});
+    },
+    'GetPlaylistTracks': (p) {
+      final id = (p['playlist_id'] ?? p['id'] ?? '').toString();
+      return ok(List<String>.from(playlistTracks[id] ?? const <String>[]));
+    },
+    'AddPlaylistTrack': (p) {
+      final plId = (p['playlist_id'] ?? '').toString();
+      final trkId = (p['track_id'] ?? '').toString();
+      final list = playlistTracks.putIfAbsent(plId, () => []);
+      list.add(trkId);
+      return ok({'playlist_id': plId, 'track_id': trkId});
+    },
+    'RemovePlaylistTrack': (p) {
+      final plId = (p['playlist_id'] ?? '').toString();
+      final trkId = (p['track_id'] ?? '').toString();
+      playlistTracks[plId]?.remove(trkId);
+      return ok({'playlist_id': plId, 'track_id': trkId});
+    },
+    'ReorderPlaylistTracks': (p) {
+      final plId = (p['playlist_id'] ?? '').toString();
+      final list = playlistTracks[plId] ?? [];
+      final oldIdx = (p['old_index'] as num?)?.toInt() ?? 0;
+      final newIdx = (p['new_index'] as num?)?.toInt() ?? 0;
+      if (oldIdx >= 0 && oldIdx < list.length) {
+        final item = list.removeAt(oldIdx);
+        list.insert(newIdx.clamp(0, list.length), item);
+      }
+      return ok({'track_ids': List<String>.from(list)});
+    },
+    'tag.list': (p) => ok(page(tags, p, const ['name', 'category'])),
+    'tag.create': (p) {
+      final tag = {
+        ...p,
+        'id': (p['id']?.toString().isNotEmpty ?? false)
+            ? p['id'].toString()
+            : 'tag-${nextTagSeq++}',
+      };
+      tags.add(tag);
+      return ok(copy(tag));
+    },
+    'tag.update': (p) {
+      final id = (p['id'] ?? '').toString();
+      final idx = tags.indexWhere((t) => t['id'] == id);
+      if (idx < 0) return err(404, 'TagNotFound', 'Tag not found: $id');
+      tags[idx] = {...tags[idx], ...p};
+      return ok(copy(tags[idx]));
+    },
+    'tag.delete': (p) {
+      final id = (p['id'] ?? '').toString();
+      tags.removeWhere((t) => t['id'] == id);
+      entityTags.removeWhere((et) => et['tag_id'] == id);
+      return ok({'id': id});
+    },
+    'tag.assign': (p) {
+      final eId = (p['entity_id'] ?? '').toString();
+      final tId = (p['tag_id'] ?? '').toString();
+      if (!entityTags.any(
+        (et) => et['entity_id'] == eId && et['tag_id'] == tId,
+      )) {
+        entityTags.add({'entity_id': eId, 'tag_id': tId});
+      }
+      return ok({'entity_id': eId, 'tag_id': tId});
+    },
+    'tag.remove': (p) {
+      final eId = (p['entity_id'] ?? '').toString();
+      final tId = (p['tag_id'] ?? '').toString();
+      entityTags.removeWhere(
+        (et) => et['entity_id'] == eId && et['tag_id'] == tId,
+      );
+      return ok({'entity_id': eId, 'tag_id': tId});
+    },
+    'tag.get_entity_tags': (p) {
+      final eId = (p['entity_id'] ?? '').toString();
+      final ids = entityTags
+          .where((et) => et['entity_id'] == eId)
+          .map((et) => et['tag_id'])
+          .toSet();
+      return ok(tags.where((t) => ids.contains(t['id'])).map(copy).toList());
+    },
+    'tag.get_entities': (p) {
+      final tId = (p['tag_id'] ?? '').toString();
+      return ok(
+        entityTags
+            .where((et) => et['tag_id'] == tId)
+            .map(
+              (et) => {
+                'entity_id': et['entity_id'],
+                'entity_type': et['entity_id']!.startsWith('alb-')
+                    ? 'album'
+                    : 'track',
+              },
+            )
+            .toList(),
+      );
+    },
+    'ListAssets': (p) => ok(page(assets, p, const ['file_hash', 'asset_type'])),
+    'GetAsset': (p) => findById(
+      assets,
+      'file_hash',
+      (p['file_hash'] ?? '').toString(),
+      'Asset',
+    ),
+    'ListAudio': (p) =>
+        ok(page(audios.map(hydrateAudio).toList(), p, const ['pcm_hash'])),
+    'GetAudio': (p) {
+      final hash = (p['pcm_hash'] ?? '').toString();
+      final hit = audios.where((a) => a['pcm_hash'] == hash).firstOrNull;
+      return hit == null
+          ? err(404, 'AudioNotFound', 'Audio not found: $hash')
+          : ok(hydrateAudio(hit));
+    },
+    'GetAudioVersions': (p) {
+      final trackId = (p['track_id'] ?? '').toString();
+      final pcm =
+          (p['pcm_hash'] ??
+                  tracks
+                      .where((t) => t['id'] == trackId)
+                      .firstOrNull?['pcm_hash'] ??
+                  '')
+              .toString();
+      return ok(versionFamily(pcm));
+    },
+    'source_data.get_by_asset': (p) {
+      final hash = (p['file_hash'] ?? '').toString();
+      final hit = sourceData[hash];
+      return hit == null ? ok(<String, dynamic>{}) : ok(copy(hit));
+    },
+    'GetResourcePath': (p) {
+      final fileHash = (p['file_hash'] ?? '').toString();
+      final pcmHash = (p['pcm_hash'] ?? '').toString();
+      final trackId = (p['track_id'] ?? '').toString();
+      final resolvedPcm = pcmHash.isNotEmpty
+          ? pcmHash
+          : tracks
+                    .where((t) => t['id'] == trackId)
+                    .firstOrNull?['pcm_hash']
+                    ?.toString() ??
+                '';
+      final resolvedFile = fileHash.isNotEmpty
+          ? fileHash
+          : audioAssets[resolvedPcm] ?? '';
+      if (resolvedFile.isEmpty) {
+        return err(404, 'NotFound', 'Resource not found');
+      }
+      return ok({'path': '$storageRoot/objects/$resolvedFile.flac'});
+    },
+    'GetCollectionCoverTiles': (p) => ok({
+      'entity_id': (p['entity_id'] ?? '').toString(),
+      'entity_type': '',
+      'mode': 'empty',
+      'primary': null,
+      'tiles': const <Map<String, dynamic>>[],
+    }),
+    'cas.stats': (_) {
+      final totalBytes = assets.fold<int>(
+        0,
+        (sum, a) => sum + ((a['file_size'] as num?)?.toInt() ?? 0),
+      );
+      return ok({
+        'total_objects': assets.length,
+        'total_bytes': totalBytes,
+        'audio_bytes': totalBytes,
+        'image_bytes': 0,
+        'text_bytes': 0,
+        'other_bytes': 0,
+        'disk_objects': assets.length,
+        'disk_bytes': totalBytes,
+        'has_disk_mismatch': false,
+        'waveform_cache_bytes': 0,
+        'database_bytes': 409600,
+        'orphaned_count': 0,
+        'orphaned_bytes': 0,
+      });
+    },
+    'db.stats': (_) => ok({
+      'database_path': '$storageRoot/lyra.db',
+      'database_size_bytes': 409600,
+      'wal_size_bytes': 0,
+      'wal_uncommitted_pages': 0,
+      'reclaimable_size_bytes': 0,
+      'integrity_status': 'OK',
+      'page_size_bytes': 4096,
+      'page_count': 100,
+      'schema_version': 3,
+      'sqlite_version': '3.45.0',
+      'journal_mode': 'WAL',
+      'table_stats': [
+        for (final t in const [
+          ('Track', 'Playback Track Records', false),
+          ('Album', 'Release Collections', false),
+          ('Artist', 'Creator Entities', false),
+          ('Work', 'Musical Compositions', false),
+          ('Playlist', 'User Collections', false),
+          ('Tag', 'Classification Tags', false),
+          ('Asset', 'Physical CAS Blobs', false),
+          ('Audio', 'Decoded Audio Entities', false),
+          ('Entity_Images', 'Entity Images', true),
+        ])
+          {
+            'table_name': t.$1,
+            'role': t.$2,
+            'is_junction': t.$3,
+            'record_count': rowsForTable(t.$1).length,
+            'details': null,
+          },
+      ],
+    }),
+    'db.browse_table': (p) {
+      final table = (p['table'] ?? '').toString();
+      final rows = rowsForTable(table);
+      final columns = rows.isEmpty
+          ? const <String>[]
+          : rows.first.keys.toList();
+      final paged = page(rows, p, columns);
+      return ok({
+        'table': table,
+        'columns': columns,
+        'rows': paged['items'],
+        'total': paged['total_count'],
+        'table_total': rows.length,
+      });
+    },
+    'audio.get_state': (_) => ok(copy(audioState)),
+    'audio.list_devices': (_) => ok({
+      'devices': const [
+        {
+          'id': 'default',
+          'name': 'Default System Audio',
+          'is_default': true,
+          'min_channels': 2,
+          'max_channels': 2,
+          'min_sample_rate': 44100,
+          'max_sample_rate': 48000,
+        },
+      ],
+      'current_device_id': audioState['device_id'],
+    }),
+    'audio.get_waveform': (p) {
+      final count = p['points'] is int
+          ? (p['points'] as int).clamp(30, 1200)
+          : 60;
+      final peaks = List<List<double>>.generate(count, (i) => [-0.5, 0.5]);
+      final rms = List<double>.filled(count, 0.35);
+      return ok({
+        'pcm_hash': (p['pcm_hash'] ?? '').toString(),
+        'points': count,
+        'peaks': peaks,
+        'rms': rms,
+      });
+    },
+    'audio.play': (p) {
+      audioState['state'] = 'PLAYING';
+      audioState['file_path'] = (p['file_path'] ?? '').toString();
+      return ok(copy(audioState));
+    },
+    'audio.pause': (_) {
+      audioState['state'] = 'PAUSED';
+      return ok(copy(audioState));
+    },
+    'audio.resume': (_) {
+      audioState['state'] = 'PLAYING';
+      return ok(copy(audioState));
+    },
+    'audio.seek': (p) {
+      audioState['position'] = (p['position'] as num?)?.toDouble() ?? 0.0;
+      return ok(copy(audioState));
+    },
+    'audio.stop': (_) {
+      audioState['state'] = 'STOPPED';
+      audioState['position'] = 0.0;
+      return ok(copy(audioState));
+    },
+    'audio.set_volume': (p) {
+      audioState['volume'] = (p['volume'] as num?)?.toDouble() ?? 1.0;
+      return ok(copy(audioState));
+    },
+    'audio.queue_next': (p) {
+      audioState['next_file_path'] = (p['file_path'] ?? '').toString();
+      return ok(copy(audioState));
+    },
+    'audio.preload_next': (p) {
+      audioState['next_file_path'] = (p['file_path'] ?? '').toString();
+      return ok(copy(audioState));
+    },
+    'audio.set_output_device': (p) {
+      audioState['device_id'] = (p['device_id'] ?? 'default').toString();
+      return ok(copy(audioState));
+    },
+    'system.get_config': (_) => ok(Map<String, dynamic>.from(engineConfig)),
+    'system.set_config': (p) {
+      engineConfig = {...engineConfig, ...p};
+      return ok(Map<String, dynamic>.from(engineConfig));
+    },
+  });
+  return stub;
 }

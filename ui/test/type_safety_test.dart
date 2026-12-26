@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 import 'package:ui/core/bridge/lyra_bridge.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/core/repositories/album_repository.dart';
 import 'package:ui/core/repositories/artist_repository.dart';
 import 'package:ui/core/repositories/asset_repository.dart';
@@ -48,7 +48,8 @@ import 'package:ui/features/shell/app_shell.dart';
 import 'package:ui/features/shell/sidebar.dart';
 
 Widget buildTestApp({MusicService? musicService}) {
-  final service = musicService ?? CoreMusicService(bridge: MockLyraBridge());
+  final service =
+      musicService ?? CoreMusicService(bridge: _createTypeSafetyStubBridge());
   final themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
   const factory = ShadcnFactory();
 
@@ -1503,20 +1504,21 @@ void main() {
   });
 
   group('BaseRepository Response Unpacking & Null Safety', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
 
     setUp(() async {
-      bridge = MockLyraBridge();
+      bridge = _createTypeSafetyStubBridge();
       await bridge.initialize();
       LyraBridge.setInstance(bridge);
     });
 
-    tearDown(() {
-      LyraBridge.resetInstance();
+    tearDown(() async {
+      await LyraBridge.resetInstanceAsync();
+      await bridge.dispose();
     });
 
     test('unpackMap returns empty map when data is null', () async {
-      bridge.registerMockHandler(
+      bridge.onCommand(
         'TestNullData',
         (params) async => {'code': 200, 'status': 'success', 'data': null},
       );
@@ -1528,7 +1530,7 @@ void main() {
     });
 
     test('unpackList returns empty list when data is null', () async {
-      bridge.registerMockHandler(
+      bridge.onCommand(
         'TestNullList',
         (params) async => {'code': 200, 'status': 'success', 'data': null},
       );
@@ -1608,7 +1610,10 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final stubBridge = _createTypeSafetyStubBridge();
+        addTearDown(stubBridge.dispose);
+        final service = CoreMusicService(bridge: stubBridge);
+        addTearDown(service.dispose);
         await tester.pumpWidget(buildTestApp(musicService: service));
         await tester.pumpAndSettle();
 
@@ -1841,4 +1846,382 @@ void main() {
       expect(find.text('No tags created yet'), findsOneWidget);
     });
   });
+}
+
+StubLyraBridge _createTypeSafetyStubBridge() {
+  final bridge = StubLyraBridge.permissive();
+  const hash1 =
+      '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069';
+  const hash2 =
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+  const works = <Map<String, dynamic>>[
+    {
+      'id': 'wrk-001',
+      'title': 'So What',
+      'composer': 'Miles Davis',
+      'composition_start_year': 1959,
+      'composition_end_year': 1959,
+      'composition_date_text': '1959',
+      'iswc': 'T-070.123.456-7',
+    },
+    {
+      'id': 'wrk-002',
+      'title': 'Hotel California',
+      'composer': 'Don Felder, Don Henley, Glenn Frey',
+      'composition_start_year': 1976,
+      'composition_end_year': 1976,
+      'composition_date_text': '1976',
+      'iswc': 'T-070.789.012-3',
+    },
+    {
+      'id': 'wrk-003',
+      'title': 'Symphony No. 9 in D minor, Op. 125 "Choral"',
+      'composer': 'Ludwig van Beethoven',
+      'composition_start_year': 1822,
+      'composition_end_year': 1824,
+      'composition_date_text': '1822-1824',
+      'iswc': 'T-070.000.009-1',
+    },
+  ];
+  const artists = <Map<String, dynamic>>[
+    {'id': 'art-001', 'name': 'Miles Davis', 'role': 'Composer / Trumpet'},
+    {'id': 'art-002', 'name': 'Eagles', 'role': 'Rock Band'},
+  ];
+  const albums = <Map<String, dynamic>>[
+    {
+      'id': 'alb-001',
+      'title': 'Kind of Blue',
+      'artist_name': 'Miles Davis',
+      'release_year': 1959,
+      'total_tracks': 5,
+      'cover_color': '#1E3A8A',
+      'format': 'FLAC 24/192',
+    },
+    {
+      'id': 'alb-002',
+      'title': 'Hell Freezes Over',
+      'artist_name': 'Eagles',
+      'release_year': 1994,
+      'total_tracks': 15,
+      'cover_color': '#78350F',
+      'format': 'FLAC 24/96',
+    },
+  ];
+  const tracks = <Map<String, dynamic>>[
+    {
+      'id': 'trk-001',
+      'pcm_hash': hash1,
+      'work_id': 'wrk-002',
+      'album_id': 'alb-002',
+      'title': 'Hotel California (Live on MTV 1994)',
+      'recording_year': 1994,
+      'duration': 432000,
+      'track_number': 6,
+      'disc_number': 1,
+      'genre': 'Classic Rock',
+      'artist_name': 'Eagles',
+      'album_title': 'Hell Freezes Over',
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+    {
+      'id': 'trk-002',
+      'pcm_hash': hash2,
+      'work_id': 'wrk-001',
+      'album_id': 'alb-001',
+      'title': 'So What',
+      'recording_year': 1959,
+      'duration': 562000,
+      'track_number': 1,
+      'disc_number': 1,
+      'genre': 'Modal Jazz',
+      'artist_name': 'Miles Davis',
+      'album_title': 'Kind of Blue',
+      'bit_depth': 24,
+      'sample_rate': 192000,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+  ];
+  final playlists = <Map<String, dynamic>>[
+    {
+      'id': 'pl-001',
+      'title': 'Audiophile Reference Master',
+      'description': 'High-resolution reference samples',
+      'track_ids': ['trk-001', 'trk-002'],
+    },
+    {
+      'id': 'pl-002',
+      'title': 'Late Night Jazz',
+      'description': 'Relaxed late-night rotation',
+      'track_ids': ['trk-002'],
+    },
+    {
+      'id': 'pl-003',
+      'title': 'Acoustic Sessions',
+      'description': 'Live unplugged tracks',
+      'track_ids': ['trk-001'],
+    },
+  ];
+  const tags = <Map<String, dynamic>>[
+    {'id': 'tag-001', 'name': 'Audiophile', 'category': 'quality'},
+  ];
+  const assets = <Map<String, dynamic>>[
+    {
+      'file_hash': hash1,
+      'mime_type': 'audio/flac',
+      'asset_type': 'audio',
+      'file_size': 156824912,
+      'reference_count': 1,
+      'verified': true,
+    },
+  ];
+  const audios = <Map<String, dynamic>>[
+    {
+      'pcm_hash': hash1,
+      'parent_hash': '',
+      'quality_score': 99,
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'duration': 432.0,
+    },
+  ];
+  const trackArtistIds = <String, String>{
+    'trk-001': 'art-002',
+    'trk-002': 'art-001',
+  };
+  const trackAlbumIds = <String, String>{
+    'trk-001': 'alb-002',
+    'trk-002': 'alb-001',
+  };
+  var playlistSeq = playlists.length;
+
+  Map<String, dynamic> ok(Object? data) => {
+    'code': 200,
+    'status': 'success',
+    'data': data,
+  };
+
+  Map<String, dynamic> page(List<Map<String, dynamic>> items) => ok({
+    'items': items.map(Map<String, dynamic>.from).toList(),
+    'total_count': items.length,
+    'offset': 0,
+    'limit': items.length,
+  });
+
+  Map<String, dynamic> findById(
+    List<Map<String, dynamic>> items,
+    String id,
+    String label, {
+    String key = 'id',
+  }) {
+    final hit = items.where((item) => item[key] == id).firstOrNull;
+    if (hit == null) {
+      throw LyraBridgeException('$label not found: $id', code: 404);
+    }
+    return ok(Map<String, dynamic>.from(hit));
+  }
+
+  bridge.onCommands({
+    'ListWorks': (_) => page(works),
+    'GetWork': (params) =>
+        findById(works, params['id']?.toString() ?? '', 'Work'),
+    'ListArtists': (_) => page(artists),
+    'GetArtist': (params) =>
+        findById(artists, params['id']?.toString() ?? '', 'Artist'),
+    'GetArtistTracks': (params) {
+      final id = params['artist_id']?.toString() ?? '';
+      return ok(
+        tracks
+            .where((t) => trackArtistIds[t['id']] == id)
+            .map(Map<String, dynamic>.from)
+            .toList(),
+      );
+    },
+    'GetArtistAlbums': (params) {
+      final id = params['artist_id']?.toString() ?? '';
+      final albumIds = tracks
+          .where((t) => trackArtistIds[t['id']] == id)
+          .map((t) => trackAlbumIds[t['id']])
+          .toSet();
+      return ok(
+        albums
+            .where((a) => albumIds.contains(a['id']))
+            .map(Map<String, dynamic>.from)
+            .toList(),
+      );
+    },
+    'ListAlbums': (_) => page(albums),
+    'GetAlbum': (params) =>
+        findById(albums, params['id']?.toString() ?? '', 'Album'),
+    'GetAlbumTracks': (params) {
+      final id = params['album_id']?.toString() ?? '';
+      return ok(
+        tracks
+            .where((t) => trackAlbumIds[t['id']] == id)
+            .map(Map<String, dynamic>.from)
+            .toList(),
+      );
+    },
+    'ListTracks': (_) => page(tracks),
+    'library.query_tracks': (params) {
+      final artistId = params['artist_id']?.toString() ?? '';
+      final albumId = params['album_id']?.toString() ?? '';
+      final workId = params['work_id']?.toString() ?? '';
+      final playlistId = params['playlist_id']?.toString() ?? '';
+      final playlistTrackIds = playlistId.isEmpty
+          ? null
+          : (playlists
+                        .where((p) => p['id'] == playlistId)
+                        .firstOrNull?['track_ids']
+                    as List?)
+                ?.map((e) => e.toString())
+                .toSet();
+      final filtered = tracks.where((t) {
+        if (artistId.isNotEmpty && trackArtistIds[t['id']] != artistId) {
+          return false;
+        }
+        if (albumId.isNotEmpty && t['album_id'] != albumId) return false;
+        if (workId.isNotEmpty && t['work_id'] != workId) return false;
+        if (playlistTrackIds != null && !playlistTrackIds.contains(t['id'])) {
+          return false;
+        }
+        return true;
+      }).toList();
+      return page(filtered);
+    },
+    'GetTrack': (params) =>
+        findById(tracks, params['id']?.toString() ?? '', 'Track'),
+    'ListPlaylists': (_) => page(playlists),
+    'GetPlaylist': (params) =>
+        findById(playlists, params['id']?.toString() ?? '', 'Playlist'),
+    'GetPlaylistTracks': (params) {
+      final id = params['playlist_id']?.toString() ?? '';
+      final rawIds = playlists
+          .where((p) => p['id'] == id)
+          .firstOrNull?['track_ids'];
+      return ok(
+        rawIds is List
+            ? rawIds.map((e) => e.toString()).toList()
+            : const <String>[],
+      );
+    },
+    'CreatePlaylist': (params) {
+      final id = 'pl-${(++playlistSeq).toString().padLeft(3, '0')}';
+      final created = <String, dynamic>{
+        'id': id,
+        'title': params['title']?.toString() ?? 'New Playlist $playlistSeq',
+        'description': params['description'],
+        'track_ids': <String>[],
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      playlists.add(created);
+      return ok(Map<String, dynamic>.from(created));
+    },
+    'tag.list': (_) => page(tags),
+    'ListAssets': (_) => page(assets),
+    'GetAsset': (params) => findById(
+      assets,
+      params['file_hash']?.toString() ?? '',
+      'Asset',
+      key: 'file_hash',
+    ),
+    'ListAudio': (_) => page(audios),
+    'GetAudio': (params) => findById(
+      audios,
+      params['pcm_hash']?.toString() ?? '',
+      'Audio',
+      key: 'pcm_hash',
+    ),
+    'GetAlbumCover': (_) => ok({
+      'image_hash': 'img-alb-001',
+      'file_hash': 'file-alb-001',
+      'width': 1000,
+      'height': 1000,
+      'role': 'cover',
+    }),
+    'GetTrackCover': (_) =>
+        throw const LyraBridgeException('Cover not found', code: 404),
+    'GetArtistCover': (_) =>
+        throw const LyraBridgeException('Cover not found', code: 404),
+    'GetPlaylistCover': (_) =>
+        throw const LyraBridgeException('Cover not found', code: 404),
+    'GetTagCover': (_) =>
+        throw const LyraBridgeException('Cover not found', code: 404),
+    'GetWorkCover': (_) =>
+        throw const LyraBridgeException('Cover not found', code: 404),
+    'GetResourcePath': (_) =>
+        throw const LyraBridgeException('Resource not found', code: 404),
+    'source_data.get_by_asset': (params) => ok({
+      'id': 'src-001',
+      'file_hash': params['file_hash']?.toString() ?? hash1,
+      'source_type': 'cd_rip',
+      'original_path': '/music/hotel.flac',
+      'note': 'Verified rip',
+    }),
+    'audio.get_waveform': (params) => ok({
+      'pcm_hash': (params['pcm_hash'] ?? params['track_id'] ?? '').toString(),
+      'points': 0,
+      'peaks': const <List<double>>[],
+      'rms': const <double>[],
+    }),
+    'audio.play': (_) => ok({'state': 'PLAYING'}),
+    'audio.pause': (_) => ok({'state': 'PAUSED'}),
+    'audio.resume': (_) => ok({'state': 'PLAYING'}),
+    'audio.stop': (_) => ok({'state': 'STOPPED'}),
+    'audio.seek': (_) => ok({'state': 'PLAYING'}),
+    'audio.set_volume': (_) => ok({'volume': 1.0}),
+    'audio.preload_next': (_) => ok({'ok': true}),
+    'audio.queue_next': (_) => ok({'ok': true}),
+    'cas.stats': (_) => ok({
+      'total_objects': assets.length,
+      'total_bytes': 156824912,
+      'audio_bytes': 156824912,
+      'image_bytes': 0,
+      'text_bytes': 0,
+      'other_bytes': 0,
+      'disk_objects': assets.length,
+      'disk_bytes': 156824912,
+      'has_disk_mismatch': false,
+      'waveform_cache_bytes': 0,
+      'database_bytes': 409600,
+      'orphaned_count': 0,
+      'orphaned_bytes': 0,
+    }),
+    'db.stats': (_) => ok({
+      'database_path': '/test/lyra/lyra.db',
+      'database_size_bytes': 409600,
+      'wal_size_bytes': 0,
+      'wal_uncommitted_pages': 0,
+      'reclaimable_size_bytes': 0,
+      'integrity_status': 'OK',
+      'page_size_bytes': 4096,
+      'page_count': 100,
+      'schema_version': 3,
+      'sqlite_version': 'stub',
+      'journal_mode': 'WAL',
+      'table_stats': const [
+        {
+          'table_name': 'Track',
+          'role': 'Playback Track Records',
+          'is_junction': false,
+          'record_count': 2,
+          'details': null,
+        },
+      ],
+    }),
+    'db.integrity_check': (_) => ok({
+      'ok': true,
+      'status': 'OK',
+      'errors': const <String>[],
+    }),
+    'system.get_config': (_) =>
+        ok(EngineConfig.defaults(storageRoot: '/test/lyra').toJson()),
+  });
+
+  return bridge;
 }

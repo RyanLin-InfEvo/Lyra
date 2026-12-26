@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:ui/core/bridge/lyra_bridge.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -24,6 +24,57 @@ const String _testJpegBase64 =
     '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRof'
     'Hh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAAB'
     'AAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+
+StubLyraBridge _createImportStubBridge() {
+  final tracks = <Map<String, dynamic>>[];
+  final bridge = StubLyraBridge.permissive();
+  bridge.onCommands({
+    'ImportTrack': (params) {
+      final id = 'trk-mock-${tracks.length + 1}';
+      final track = <String, dynamic>{
+        'id': id,
+        'title': params['title'] ?? 'Untitled Track',
+        'artist_name': params['artist'],
+        'album_title': params['album'],
+        'format': params['format'] ?? 'FLAC',
+        'sample_rate': params['sample_rate'] ?? 44100,
+        'bit_depth': params['bit_depth'] ?? 16,
+        'pcm_hash': params['pcm_hash'] ?? 'mock-pcm-$id',
+        'duration': 180.0,
+      };
+      tracks.add(track);
+      return {'code': 200, 'status': 'success', 'data': track};
+    },
+    'GetTrack': (params) {
+      final id = params['id']?.toString();
+      final match = tracks.where((t) => t['id'] == id).firstOrNull;
+      if (match == null) {
+        return {
+          'code': 404,
+          'status': 'error',
+          'error': {'type': 'NotFound', 'message': 'Track not found: $id'},
+        };
+      }
+      return {'code': 200, 'status': 'success', 'data': match};
+    },
+    'ListTracks': (params) {
+      final offset = (params['offset'] as num?)?.toInt() ?? 0;
+      final limit = (params['limit'] as num?)?.toInt() ?? 100;
+      final slice = tracks.skip(offset).take(limit).toList();
+      return {
+        'code': 200,
+        'status': 'success',
+        'data': {
+          'items': slice,
+          'total_count': tracks.length,
+          'offset': offset,
+          'limit': limit,
+        },
+      };
+    },
+  });
+  return bridge;
+}
 
 Future<void> _tapBrowseFiles(WidgetTester tester) async {
   await tester.tap(find.byKey(const Key('import_browse_button')).first);
@@ -255,10 +306,10 @@ void main() {
   );
 
   testWidgets(
-    'Mock mode (isMockMode: true) routes simulated import through CoreMusicService and MockLyraBridge',
+    'Mock mode (isMockMode: true) routes simulated import through CoreMusicService and StubLyraBridge',
     (tester) async {
-      final bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
+      final bridge = _createImportStubBridge();
+      await bridge.initialize();
       addTearDown(bridge.dispose);
       final service = CoreMusicService(bridge: bridge);
       bool closed = false;
