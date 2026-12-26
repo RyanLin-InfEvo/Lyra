@@ -5,11 +5,13 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
+import 'package:ui/design_system/widgets/lyra_button.dart';
 import 'package:ui/design_system/widgets/lyra_tooltip.dart';
 import 'package:ui/features/import/metadata_parser_view.dart';
 import 'package:ui/features/metadata_engine/adaptive_triage_router.dart';
@@ -284,6 +286,219 @@ class _FixedReportRouter extends AdaptiveTriageRouter {
     void Function(TriageProgressEvent event)? onProgress,
   }) async {
     return (await reportFuture) as TriageRoutingReport<T>;
+  }
+}
+
+class _ResponsiveTestApp extends StatefulWidget {
+  final Widget child;
+  final bool isDark;
+
+  const _ResponsiveTestApp({required this.child, required this.isDark});
+
+  @override
+  State<_ResponsiveTestApp> createState() => _ResponsiveTestAppState();
+}
+
+class _ResponsiveTestAppState extends State<_ResponsiveTestApp> {
+  late final ValueNotifier<ThemeMode> _themeModeNotifier;
+
+  @override
+  void initState() {
+    super.initState();
+    _themeModeNotifier = ValueNotifier<ThemeMode>(
+      widget.isDark ? ThemeMode.dark : ThemeMode.light,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _ResponsiveTestApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isDark != widget.isDark) {
+      _themeModeNotifier.value = widget.isDark
+          ? ThemeMode.dark
+          : ThemeMode.light;
+    }
+  }
+
+  @override
+  void dispose() {
+    _themeModeNotifier.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.isDark
+        ? LyraThemeTokens.dark()
+        : LyraThemeTokens.light();
+    return LyraDesignSystemScope(
+      factory: const ShadcnFactory(),
+      tokens: tokens,
+      themeModeNotifier: _themeModeNotifier,
+      child: ShadApp(
+        theme: ShadThemeData(
+          brightness: widget.isDark ? Brightness.dark : Brightness.light,
+          colorScheme: widget.isDark
+              ? const ShadSlateColorScheme.dark()
+              : const ShadSlateColorScheme.light(),
+        ),
+        home: Container(color: tokens.background, child: widget.child),
+      ),
+    );
+  }
+}
+
+Widget _wrapResponsiveApp(Widget child, {bool isDark = true}) {
+  return _ResponsiveTestApp(isDark: isDark, child: child);
+}
+
+List<MetadataProbeItem> _sampleProbeItems() {
+  return const [
+    MetadataProbeItem(
+      itemId: 'track_1',
+      sourcePath: '/music/yt_dlp_dump/01 - Night Journey (feat. Suis).flac',
+      relativePath: 'yt_dlp_dump/01 - Night Journey (feat. Suis).flac',
+      rawTitle: 'Night Journey',
+      rawArtists: ['Yorushika; Suis'],
+      rawAlbum: 'Plagiarism',
+      trackNumber: 1,
+    ),
+    MetadataProbeItem(
+      itemId: 'track_2',
+      sourcePath: '/music/yt_dlp_dump/02 - Clean Track.flac',
+      relativePath: 'yt_dlp_dump/02 - Clean Track.flac',
+      rawTitle: 'Clean Track',
+      rawArtists: ['Yorushika'],
+      rawAlbum: 'Plagiarism',
+      trackNumber: 2,
+    ),
+  ];
+}
+
+class _SpyParserService extends LlmMetadataParserService {
+  int triageBatchCalls = 0;
+  int parseBatchCalls = 0;
+  int disposeCalls = 0;
+  CancellationToken? lastTriageToken;
+  LlmEndpointConfig? lastTriageConfig;
+  String? lastTriageApiKey;
+  CancellationToken? lastParseToken;
+  LlmEndpointConfig? lastParseConfig;
+  String? lastParseApiKey;
+  Completer<void>? parseGate;
+  bool returnEmptyProposals = false;
+  bool markAllDirtyInTriage = false;
+
+  @override
+  Future<Set<String>> runTriageBatch({
+    required List<MetadataProbeItem> batch,
+    required LlmEndpointConfig config,
+    String? apiKey,
+    PathContextMode pathContextMode = PathContextMode.relative,
+    String? commonRoot,
+    CancellationToken? cancellationToken,
+  }) async {
+    triageBatchCalls++;
+    lastTriageToken = cancellationToken;
+    lastTriageConfig = config;
+    lastTriageApiKey = apiKey;
+    if (markAllDirtyInTriage) {
+      return {for (final item in batch) item.itemId};
+    }
+    return const <String>{};
+  }
+
+  @override
+  Future<List<ParsedMetadataProposal>> parseMetadataBatch({
+    required List<MetadataProbeItem> batch,
+    required LlmEndpointConfig config,
+    KnownLibraryContext libraryContext = KnownLibraryContext.empty,
+    String? apiKey,
+    PathContextMode pathContextMode = PathContextMode.relative,
+    String? commonRoot,
+    CancellationToken? cancellationToken,
+  }) async {
+    parseBatchCalls++;
+    lastParseToken = cancellationToken;
+    lastParseConfig = config;
+    lastParseApiKey = apiKey;
+    if (parseGate != null) {
+      await parseGate!.future;
+      if (cancellationToken?.isCancelled ?? false) {
+        throw const LlmRequestCancelledException();
+      }
+    }
+    if (returnEmptyProposals) {
+      return const <ParsedMetadataProposal>[];
+    }
+    return [
+      for (final item in batch)
+        ParsedMetadataProposal(
+          itemId: item.itemId,
+          title: item.rawTitle ?? 'Parsed Title',
+          artists: const [
+            ProposedArtistCredit(
+              name: 'Parsed Artist',
+              role: ArtistCreditRole.main,
+            ),
+          ],
+          confidence: 0.9,
+        ),
+    ];
+  }
+
+  @override
+  void dispose() {
+    disposeCalls++;
+    super.dispose();
+  }
+}
+
+class _CapturingTriageRouter extends AdaptiveTriageRouter {
+  final List<AdaptiveTriageConfig> capturedConfigs = <AdaptiveTriageConfig>[];
+  TriageRoutingReport<ParsedMetadataProposal>? cannedReport;
+  int? overrideMinBatchSizeForTriage;
+
+  @override
+  Future<TriageRoutingReport<T>> routeAndParse<T>({
+    required List<MetadataProbeItem> candidateItems,
+    required ParserBatchExecutor<T> parserExecutor,
+    TriageBatchExecutor? triageExecutor,
+    AdaptiveTriageConfig config = const AdaptiveTriageConfig(),
+    String? commonRoot,
+    CancellationToken? cancellationToken,
+    void Function(TriageProgressEvent event)? onProgress,
+  }) async {
+    capturedConfigs.add(config);
+    if (cannedReport != null) {
+      return cannedReport! as TriageRoutingReport<T>;
+    }
+    final effectiveConfig = overrideMinBatchSizeForTriage == null
+        ? config
+        : AdaptiveTriageConfig(
+            groupByTopLevelFolder: config.groupByTopLevelFolder,
+            triageEnabled: config.triageEnabled,
+            minBatchSizeForTriage: overrideMinBatchSizeForTriage!,
+            sampleSize: config.sampleSize,
+            triageChunkSize: config.triageChunkSize,
+            parserChunkSize: config.parserChunkSize,
+            bypassThreshold: config.bypassThreshold,
+            maxTotalCalls: config.maxTotalCalls,
+            maxEstimatedUsd: config.maxEstimatedUsd,
+            estimatedTriageCostPerTrackUsd:
+                config.estimatedTriageCostPerTrackUsd,
+            estimatedParserCostPerTrackUsd:
+                config.estimatedParserCostPerTrackUsd,
+          );
+    return super.routeAndParse<T>(
+      candidateItems: candidateItems,
+      parserExecutor: parserExecutor,
+      triageExecutor: triageExecutor,
+      config: effectiveConfig,
+      commonRoot: commonRoot,
+      cancellationToken: cancellationToken,
+      onProgress: onProgress,
+    );
   }
 }
 
@@ -4277,6 +4492,3377 @@ void main() {
           find.byKey(const Key('metadata_parser_error_banner')),
           findsNothing,
         );
+      },
+    );
+  });
+
+  group('MetadataParserView — Core Workflows & Patch 07c Coverage', () {
+    testWidgets(
+      'offline Tier 0 mode runs deterministic proposals, supports inline editing, role toggle, and Revert to Raw Tag',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: false),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        List<MetadataProposalDraft> latestDrafts = const [];
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              libraryContext: KnownLibraryContext(
+                artistNames: const ['Yorushika', 'Suis'],
+              ),
+              aiSettingsController: settingsCtrl,
+              onDraftsChanged: (drafts) => latestDrafts = drafts,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Offline notice shown; AI model selectors and Run AI button hidden
+        expect(
+          find.byKey(const Key('metadata_parser_offline_notice')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_run_ai_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_triage_select')),
+          findsNothing,
+        );
+
+        // Tier 0 deterministic split should have split "Yorushika feat. Suis" into 2 artist chips
+        expect(
+          find.byKey(const Key('metadata_artist_chip_track_1_yorushika')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('metadata_artist_chip_track_1_suis')),
+          findsOneWidget,
+        );
+
+        // Edit Title inline
+        final titleInput = find
+            .byKey(const Key('metadata_title_input_track_1'))
+            .first;
+        expect(titleInput, findsOneWidget);
+        await tester.enterText(titleInput, 'Edited Night Journey');
+        await tester.pumpAndSettle();
+        expect(
+          latestDrafts.firstWhere((d) => d.probeItem.itemId == 'track_1').title,
+          'Edited Night Journey',
+        );
+
+        // Click artist chip to cycle role (main -> featured)
+        final initialRole = latestDrafts
+            .firstWhere((d) => d.probeItem.itemId == 'track_1')
+            .artists
+            .first
+            .role;
+        await tester.tap(
+          find.byKey(const Key('metadata_artist_chip_track_1_yorushika')),
+        );
+        await tester.pumpAndSettle();
+        final cycledRole = latestDrafts
+            .firstWhere((d) => d.probeItem.itemId == 'track_1')
+            .artists
+            .first
+            .role;
+        expect(cycledRole, isNot(initialRole));
+
+        // One-click Revert to Raw Tag restores raw title and raw single artist
+        await tester.tap(
+          find.byKey(const Key('metadata_revert_row_track_1')).first,
+        );
+        await tester.pumpAndSettle();
+        final reverted = latestDrafts.firstWhere(
+          (d) => d.probeItem.itemId == 'track_1',
+        );
+        expect(reverted.title, 'Night Journey');
+        expect(reverted.artists.length, 1);
+        expect(reverted.artists.first.name, 'Yorushika; Suis');
+        expect(reverted.artists.first.role, ArtistCreditRole.main);
+      },
+    );
+
+    testWidgets(
+      'AI enabled mode displays live unit prices, cost ratio r, bypass threshold p_bypass, and estimated batch cost range',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final secretStore = InMemorySecretStore();
+        await secretStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-test-key',
+        );
+        await secretStore.writeApiKey(
+          SecretStoreSlots.triageApiKey,
+          'sk-test-key',
+        );
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: secretStore,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: true,
+            triageEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5.4-nano',
+              secretSlot: SecretStoreSlots.triageApiKey,
+            ),
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5.4-mini',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('metadata_parser_offline_notice')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_triage_select')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_model_select')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_cost_preview')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+          findsOneWidget,
+        );
+
+        final costPreviewFinder = find.byKey(
+          const Key('metadata_parser_cost_preview'),
+        );
+        expect(
+          find.descendant(
+            of: costPreviewFinder,
+            matching: find.textContaining('Cost Ratio r'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: costPreviewFinder,
+            matching: find.textContaining('Bypass Threshold'),
+          ),
+          findsOneWidget,
+        );
+        final expectedMetrics = settingsCtrl.currentRoutingMetrics;
+        expect(
+          find.descendant(
+            of: costPreviewFinder,
+            matching: find.textContaining(
+              expectedMetrics.costRatio.toStringAsFixed(2),
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: costPreviewFinder,
+            matching: find.textContaining(
+              '${(expectedMetrics.bypassThreshold * 100).round()}%',
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: costPreviewFinder,
+            matching: find.textContaining('–'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: costPreviewFinder,
+            matching: find.textContaining('Est. Batch Cost ('),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'cancelable AI run streams progress phase text, cancels via CancellationToken, and applies completed partial proposals',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final secretStore = InMemorySecretStore();
+        await secretStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-test-key',
+        );
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: secretStore,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5.4-mini',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final parserGate = Completer<void>();
+        addTearDown(() {
+          if (!parserGate.isCompleted) parserGate.complete();
+        });
+        var parserCalls = 0;
+        var cancelObserved = false;
+        final parsingStates = <bool>[];
+        List<MetadataProposalDraft> latestDrafts = const [];
+
+        // Two distinct folders so AdaptiveTriageRouter dispatches 2 parser batches
+        final items = const <MetadataProbeItem>[
+          MetadataProbeItem(
+            itemId: 'item_1',
+            sourcePath: '/music/folder_a/track_1.flac',
+            relativePath: 'folder_a/track_1.flac',
+            rawTitle: 'Raw Title 1',
+            rawArtists: ['Raw Artist 1'],
+          ),
+          MetadataProbeItem(
+            itemId: 'item_2',
+            sourcePath: '/music/folder_b/track_2.flac',
+            relativePath: 'folder_b/track_2.flac',
+            rawTitle: 'Raw Title 2',
+            rawArtists: ['Raw Artist 2'],
+          ),
+        ];
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: items,
+              aiSettingsController: settingsCtrl,
+              triageRouter: AdaptiveTriageRouter(),
+              onDraftsChanged: (drafts) => latestDrafts = drafts,
+              onParsingStateChanged: parsingStates.add,
+              customParserExecutor: (batch, cancelToken) async {
+                parserCalls++;
+                if (parserCalls == 1) {
+                  return [
+                    ParsedMetadataProposal(
+                      itemId: batch.first.itemId,
+                      title: 'AI Parsed Title 1',
+                      album: 'AI Album',
+                      artists: const [
+                        ProposedArtistCredit(
+                          name: 'AI Artist 1',
+                          role: ArtistCreditRole.main,
+                        ),
+                      ],
+                    ),
+                  ];
+                }
+                await parserGate.future;
+                if (cancelToken.isCancelled) {
+                  cancelObserved = true;
+                  return const <ParsedMetadataProposal>[];
+                }
+                return const <ParsedMetadataProposal>[];
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger AI parse run
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // Progress banner, phase text, and Cancel button should be visible
+        final progressBanner = find.byKey(
+          const Key('metadata_parser_progress_banner'),
+        );
+        expect(progressBanner, findsOneWidget);
+        expect(
+          find.descendant(
+            of: progressBanner,
+            matching: find.textContaining('Parsing'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_cancel_button')).first,
+          findsOneWidget,
+        );
+
+        // Tap Cancel while second batch is in-flight
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_cancel_button')).first,
+        );
+        parserGate.complete();
+        await tester.pumpAndSettle();
+
+        expect(cancelObserved, isTrue);
+        expect(parsingStates, [true, false]);
+        expect(
+          find.byKey(const Key('metadata_parser_cancel_button')),
+          findsNothing,
+        );
+        final runAiBtn = tester.widget<ShadButton>(
+          find.descendant(
+            of: find.byKey(const Key('metadata_parser_run_ai_button')).first,
+            matching: find.byType(ShadButton),
+          ),
+        );
+        expect(runAiBtn.enabled, isTrue);
+
+        // Apply partial completed proposals button should appear
+        final applyPartialBtn = find
+            .byKey(const Key('metadata_parser_apply_partial_button'))
+            .first;
+        expect(applyPartialBtn, findsOneWidget);
+        await tester.tap(applyPartialBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('metadata_parser_progress_banner')),
+          findsNothing,
+        );
+
+        // Item 1 should now have the AI-parsed title applied
+        expect(
+          latestDrafts.firstWhere((d) => d.probeItem.itemId == 'item_1').title,
+          'AI Parsed Title 1',
+        );
+      },
+    );
+
+    testWidgets(
+      'renders without overflow across compact (380px), tablet (768px), and desktop (1280px) viewports and disposes cleanly',
+      (tester) async {
+        addTearDown(tester.view.reset);
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: true),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        for (final size in const [
+          Size(380, 760),
+          Size(768, 900),
+          Size(1280, 900),
+        ]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+
+          await tester.pumpWidget(
+            _wrapResponsiveApp(
+              MetadataParserView(
+                items: _sampleProbeItems(),
+                aiSettingsController: settingsCtrl,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
+
+        // Unmount to verify controller disposal produces no errors
+        await tester.pumpWidget(_wrapResponsiveApp(const SizedBox.shrink()));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Finding 1: unchecking a row and switching scope to selectedOnly excludes unchecked item from cost preview and AI pipeline',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final parsedItemIds = <String>[];
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              customParserExecutor: (batch, ct) async {
+                parsedItemIds.addAll(batch.map((e) => e.itemId));
+                return const <ParsedMetadataProposal>[];
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Uncheck track_2
+        await tester.tap(
+          find.byKey(const Key('metadata_approve_checkbox_track_2')).first,
+        );
+        await tester.pumpAndSettle();
+
+        // Switch scope to Selected Only
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_scope_select')).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Selected Only').last);
+        await tester.pumpAndSettle();
+
+        // Candidate count in cost preview & Run AI button should reflect 1 track, not 2
+        final costPreview = find.byKey(
+          const Key('metadata_parser_cost_preview'),
+        );
+        expect(
+          find.descendant(
+            of: costPreview,
+            matching: find.textContaining('Est. Batch Cost (1)'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Parse with AI (1)'), findsOneWidget);
+
+        // Run AI and assert only track_1 is sent to parser
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(parsedItemIds, equals(['track_1']));
+      },
+    );
+
+    testWidgets(
+      'Finding 6a: cancelling during slow readApiKey does not invoke parser or throw',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final readCompleter = Completer<String?>();
+        addTearDown(() {
+          if (!readCompleter.isCompleted) readCompleter.complete(null);
+        });
+        final delayedSecrets = _DelayedSecretStore(
+          onRead: (_) => readCompleter.future,
+        );
+        final spyParser = _SpyParserService();
+        addTearDown(spyParser.dispose);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: delayedSecrets,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5.4-nano',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final parsingStates = <bool>[];
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: spyParser,
+              onParsingStateChanged: parsingStates.add,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Start batch AI run (blocks on delayedSecrets.readApiKey)
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pump();
+        expect(delayedSecrets.readSlots, hasLength(1));
+
+        // Wait for AnimatedSize banner to expand, then cancel while readApiKey is pending
+        await tester.pump(const Duration(milliseconds: 300));
+        final cancelBtn = find
+            .byKey(const Key('metadata_parser_cancel_button'))
+            .first;
+        await tester.ensureVisible(cancelBtn);
+        await tester.tap(cancelBtn);
+        await tester.pump();
+
+        // Complete readApiKey after cancellation
+        readCompleter.complete('sk-late');
+        await tester.pumpAndSettle();
+
+        expect(spyParser.parseBatchCalls, 0);
+        expect(parsingStates, equals([true, false]));
+        expect(
+          find.byKey(const Key('metadata_parser_progress_banner')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_cancel_button')),
+          findsNothing,
+        );
+        final runAiBtn = tester.widget<ShadButton>(
+          find.descendant(
+            of: find.byKey(const Key('metadata_parser_run_ai_button')).first,
+            matching: find.byType(ShadButton),
+          ),
+        );
+        expect(runAiBtn.enabled, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Finding 6b: in-flight single-row AI run blocks batch Run AI and cancels on dispose',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final singleGate = Completer<void>();
+        addTearDown(() {
+          if (!singleGate.isCompleted) singleGate.complete();
+        });
+        CancellationToken? singleRowToken;
+        var batchStartedDuringSingle = false;
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              customParserExecutor: (batch, ct) async {
+                if (batch.length == 1 && batch.first.itemId == 'track_1') {
+                  singleRowToken = ct;
+                  await singleGate.future;
+                  return const <ParsedMetadataProposal>[];
+                }
+                batchStartedDuringSingle = true;
+                return const <ParsedMetadataProposal>[];
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger single-row Re-run on track_1
+        await tester.tap(
+          find.byKey(const Key('metadata_rerun_row_track_1')).first,
+        );
+        await tester.pump();
+
+        // Attempt to tap batch Run AI while single-row is in-flight -> must be disabled and blocked
+        final runAiBtn = tester.widget<LyraButton>(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        expect(runAiBtn.onPressed, isNull);
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+          warnIfMissed: false,
+        );
+        await tester.pump();
+        expect(batchStartedDuringSingle, isFalse);
+
+        // Unmount while single-row run is in-flight -> token must be cancelled
+        await tester.pumpWidget(_wrapResponsiveApp(const SizedBox.shrink()));
+        await tester.pump();
+        expect(singleRowToken?.isCancelled, isTrue);
+
+        singleGate.complete();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Finding 7: removing artist prunes stale aliases and updating libraryContext re-evaluates unedited Tier 0 drafts',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: false),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        const singleItem = <MetadataProbeItem>[
+          MetadataProbeItem(
+            itemId: 't_ctx',
+            sourcePath: '/music/test/01.flac',
+            relativePath: 'test/01.flac',
+            rawTitle: 'Song',
+            rawArtists: ['ヨルシカ'],
+          ),
+        ];
+
+        List<MetadataProposalDraft> latestDrafts = const [];
+
+        // Initial render with empty libraryContext -> alias unresolved
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: singleItem,
+              libraryContext: KnownLibraryContext.empty,
+              aiSettingsController: settingsCtrl,
+              onDraftsChanged: (d) => latestDrafts = d,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDrafts.single.artists.single.name, 'ヨルシカ');
+
+        // Update libraryContext with unique alias -> unedited Tier 0 draft re-evaluates to canonical artist
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: singleItem,
+              libraryContext: KnownLibraryContext(
+                artistNames: const ['Yorushika'],
+                aliasesByAlias: const {
+                  'ヨルシカ': ['Yorushika'],
+                },
+              ),
+              aiSettingsController: settingsCtrl,
+              onDraftsChanged: (d) => latestDrafts = d,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDrafts.single.artists.single.name, 'Yorushika');
+        expect(latestDrafts.single.gateResult.isClean, isTrue);
+        // Aliases already present in KnownLibraryContext.aliasesByAlias are
+        // excluded from candidate approvals since they are already recorded.
+        expect(latestDrafts.single.aliasApprovals, isEmpty);
+
+        // Seed a draft with an unapproved candidate alias and verify removing
+        // the canonical artist chip prunes its dependent alias approval.
+        final seededDraft = MetadataProposalDraft(
+          probeItem: singleItem.single,
+          gateResult: latestDrafts.single.gateResult,
+          title: 'Song',
+          artists: const [
+            ProposedArtistCredit(
+              name: 'Yorushika',
+              role: ArtistCreditRole.main,
+            ),
+          ],
+          aliasApprovals: [
+            AliasApprovalItem(
+              aliasName: 'ヨルシカ',
+              canonicalArtistName: 'Yorushika',
+              source: 'llm_confirmed',
+              approved: true,
+            ),
+          ],
+        );
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              key: const ValueKey('finding_7_prune_alias'),
+              items: singleItem,
+              initialDrafts: {'t_ctx': seededDraft},
+              aiSettingsController: settingsCtrl,
+              onDraftsChanged: (d) => latestDrafts = d,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDrafts.single.aliasApprovals, hasLength(1));
+
+        final chipFinder = find.byKey(
+          const Key('metadata_artist_chip_t_ctx_yorushika'),
+        );
+        final removeIcon = find.descendant(
+          of: chipFinder,
+          matching: find.byType(Icon),
+        );
+        await tester.tap(removeIcon);
+        await tester.pumpAndSettle();
+
+        expect(latestDrafts.single.artists, isEmpty);
+        expect(latestDrafts.single.aliasApprovals, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Finding 10: very long artist name in _ArtistRoleChip does not overflow on compact 380px viewport',
+      (tester) async {
+        tester.view.physicalSize = const Size(380, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: false),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: const [
+                MetadataProbeItem(
+                  itemId: 'long_artist',
+                  sourcePath: '/music/long.flac',
+                  relativePath: 'long.flac',
+                  rawTitle: 'Long Artist Track',
+                  rawArtists: [
+                    'An Extremely Long Classical Symphony Orchestra And Philharmonic Choir Ensemble Name That Would Otherwise Overflow A Compact Viewport',
+                  ],
+                ),
+              ],
+              aiSettingsController: settingsCtrl,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(
+            const Key(
+              'metadata_artist_chip_long_artist_an extremely long classical symphony orchestra and philharmonic choir ensemble name that would otherwise overflow a compact viewport',
+            ),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Finding 11: _onAiSettingsChanged preserves user-selected model overrides when still valid',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: true,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5.4-mini',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Pick a different parser model manually in MetadataParserView
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_model_select')).first,
+        );
+        await tester.pumpAndSettle();
+        final altProfile = ModelCostRegistry.builtInProfiles.firstWhere(
+          (p) => p.modelId != 'gpt-5.4-mini',
+        );
+        await tester.tap(find.text(altProfile.displayName).last);
+        await tester.pumpAndSettle();
+        final parserSelectFinder = find.byKey(
+          const Key('metadata_parser_model_select'),
+        );
+        expect(
+          find.descendant(
+            of: parserSelectFinder,
+            matching: find.text(altProfile.displayName),
+          ),
+          findsOneWidget,
+        );
+
+        // Trigger an unrelated settings update (e.g., safetyMargin)
+        await settingsCtrl.updateSettings(
+          settingsCtrl.settings.copyWith(safetyMargin: 0.12),
+        );
+        await tester.pumpAndSettle();
+
+        // User's selected parser model in MetadataParserView should still be preserved
+        expect(
+          find.descendant(
+            of: parserSelectFinder,
+            matching: find.text(altProfile.displayName),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Spec §4.4: AI detected_aliases, track_number, and reasoning flow into draft with self-alias filtering and deduplication',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        List<MetadataProposalDraft> latestDrafts = const [];
+        const items = <MetadataProbeItem>[
+          MetadataProbeItem(
+            itemId: 'ai_44',
+            sourcePath: '/music/jp/03_song.flac',
+            relativePath: 'jp/03_song.flac',
+            rawTitle: '03 - Song (feat. Suis)',
+            rawArtists: ['ヨルシカ'],
+            rawAlbum: 'Plagiarism',
+          ),
+        ];
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: items,
+              aiSettingsController: settingsCtrl,
+              onDraftsChanged: (d) => latestDrafts = d,
+              customParserExecutor: (batch, ct) async => [
+                const ParsedMetadataProposal(
+                  itemId: 'ai_44',
+                  title: 'Song',
+                  album: 'Plagiarism',
+                  trackNumber: 3,
+                  artists: [
+                    ProposedArtistCredit(
+                      name: 'Yorushika',
+                      role: ArtistCreditRole.main,
+                    ),
+                    ProposedArtistCredit(
+                      name: 'Suis',
+                      role: ArtistCreditRole.featured,
+                    ),
+                  ],
+                  detectedAliases: [
+                    DetectedAliasProposal(
+                      alias: 'ヨルシカ',
+                      canonicalName: 'Yorushika',
+                      note: 'Japanese name',
+                    ),
+                    // Self-alias must be skipped
+                    DetectedAliasProposal(
+                      alias: 'Yorushika',
+                      canonicalName: 'yorushika',
+                    ),
+                    // Duplicate must be deduplicated
+                    DetectedAliasProposal(
+                      alias: 'ヨルシカ',
+                      canonicalName: 'Yorushika',
+                    ),
+                  ],
+                  confidence: 0.96,
+                  reasoning:
+                      'Normalized Japanese script artist and track # from filename.',
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        final draft = latestDrafts.single;
+        expect(draft.trackNumber, 3);
+        expect(
+          draft.aiReasoning,
+          'Normalized Japanese script artist and track # from filename.',
+        );
+        expect(draft.aliasApprovals.length, 1);
+        expect(draft.aliasApprovals.single.aliasName, 'ヨルシカ');
+        expect(draft.aliasApprovals.single.canonicalArtistName, 'Yorushika');
+        expect(draft.aliasApprovals.single.approved, isTrue);
+
+        final approvedAliases = draft.toApprovedAliasInputs();
+        expect(approvedAliases.length, 1);
+        expect(approvedAliases.single.aliasName, 'ヨルシカ');
+        expect(approvedAliases.single.canonicalArtistName, 'Yorushika');
+        expect(approvedAliases.single.source, 'llm_confirmed');
+
+        expect(
+          find.byKey(const Key('metadata_ai_reasoning_ai_44')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Normalized Japanese script artist'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'passes CancellationToken to LlmMetadataParserService.parseMetadataBatch and handles in-flight cancel cleanly',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final spyParser = _SpyParserService()..parseGate = Completer<void>();
+        addTearDown(() {
+          if (!spyParser.parseGate!.isCompleted) {
+            spyParser.parseGate!.complete();
+          }
+          spyParser.dispose();
+        });
+
+        final secretStore = InMemorySecretStore();
+        await secretStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-test-key',
+        );
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: secretStore,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final parsingStates = <bool>[];
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: spyParser,
+              onParsingStateChanged: parsingStates.add,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(spyParser.parseBatchCalls, 1);
+        expect(spyParser.lastParseToken, isNotNull);
+        expect(spyParser.lastParseToken!.isCancelled, isFalse);
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_cancel_button')).first,
+        );
+        expect(spyParser.lastParseToken!.isCancelled, isTrue);
+
+        spyParser.parseGate!.complete();
+        await tester.pumpAndSettle();
+
+        expect(parsingStates, equals([true, false]));
+        expect(
+          find.byKey(const Key('metadata_parser_progress_banner')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_cancel_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_error_banner')),
+          findsNothing,
+        );
+        final runAiBtn = tester.widget<ShadButton>(
+          find.descendant(
+            of: find.byKey(const Key('metadata_parser_run_ai_button')).first,
+            matching: find.byType(ShadButton),
+          ),
+        );
+        expect(runAiBtn.enabled, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'unchecking an alias checkbox sets isManuallyEdited = true and survives KnownLibraryContext updates',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: false),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        const singleItem = <MetadataProbeItem>[
+          MetadataProbeItem(
+            itemId: 'alias_edit',
+            sourcePath: '/music/test/01.flac',
+            relativePath: 'test/01.flac',
+            rawTitle: 'Song',
+            rawArtists: ['ヨルシカ'],
+          ),
+        ];
+
+        List<MetadataProposalDraft> latestDrafts = const [];
+        final initialAliasDraft = MetadataProposalDraft(
+          probeItem: singleItem.single,
+          gateResult: const GateEvaluationResult(
+            itemId: 'alias_edit',
+            verdict: GateVerdict.clean,
+            reasons: <String>[],
+          ),
+          title: 'Song',
+          artists: const [
+            ProposedArtistCredit(
+              name: 'Yorushika',
+              role: ArtistCreditRole.main,
+            ),
+          ],
+          aliasApprovals: [
+            AliasApprovalItem(
+              aliasName: 'ヨルシカ',
+              canonicalArtistName: 'Yorushika',
+              source: 'llm_confirmed',
+              approved: true,
+            ),
+          ],
+          isManuallyEdited: false,
+        );
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: singleItem,
+              initialDrafts: {'alias_edit': initialAliasDraft},
+              libraryContext: KnownLibraryContext(
+                artistNames: const ['Yorushika'],
+              ),
+              aiSettingsController: settingsCtrl,
+              onDraftsChanged: (d) => latestDrafts = d,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(latestDrafts.single.aliasApprovals.single.approved, isTrue);
+        expect(latestDrafts.single.isManuallyEdited, isFalse);
+
+        // Uncheck the alias checkbox
+        await tester.tap(
+          find.byKey(const Key('metadata_alias_checkbox_alias_edit_0')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(latestDrafts.single.aliasApprovals.single.approved, isFalse);
+        expect(latestDrafts.single.isManuallyEdited, isTrue);
+
+        // Update KnownLibraryContext; manual edit must be preserved
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: singleItem,
+              libraryContext: KnownLibraryContext(
+                artistNames: const ['Yorushika', 'Another Artist'],
+                aliasesByAlias: const {
+                  'ヨルシカ': ['Yorushika'],
+                },
+              ),
+              aiSettingsController: settingsCtrl,
+              onDraftsChanged: (d) => latestDrafts = d,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(latestDrafts.single.aliasApprovals.single.approved, isFalse);
+        expect(latestDrafts.single.isManuallyEdited, isTrue);
+      },
+    );
+
+    testWidgets('Track # 0 is rejected as null in draft parsing', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final settingsCtrl = AiAssistantSettingsController(
+        secretStore: InMemorySecretStore(),
+        persistToSharedPreferences: false,
+        initialSettings: const AiAssistantSettings(enabled: false),
+      );
+      addTearDown(settingsCtrl.dispose);
+
+      List<MetadataProposalDraft> latestDrafts = const [];
+
+      await tester.pumpWidget(
+        _wrapResponsiveApp(
+          MetadataParserView(
+            items: _sampleProbeItems(),
+            aiSettingsController: settingsCtrl,
+            onDraftsChanged: (d) => latestDrafts = d,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final trackNumInput = find
+          .byKey(const Key('metadata_track_num_input_track_1'))
+          .first;
+      await tester.enterText(trackNumInput, '0');
+      await tester.pumpAndSettle();
+
+      expect(
+        latestDrafts
+            .firstWhere((d) => d.probeItem.itemId == 'track_1')
+            .trackNumber,
+        isNull,
+      );
+
+      await tester.enterText(trackNumInput, '5');
+      await tester.pumpAndSettle();
+
+      expect(
+        latestDrafts
+            .firstWhere((d) => d.probeItem.itemId == 'track_1')
+            .trackNumber,
+        5,
+      );
+    });
+
+    testWidgets(
+      'isImporting == true disables all editing controls, artist actions, alias checkboxes, and Run Tier 0 / AI Parse buttons',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        const singleItem = <MetadataProbeItem>[
+          MetadataProbeItem(
+            itemId: 'lock_1',
+            sourcePath: '/music/test/01.flac',
+            relativePath: 'test/01.flac',
+            rawTitle: 'Original Title',
+            rawAlbum: 'Original Album',
+            rawArtists: ['ヨルシカ'],
+            trackNumber: 2,
+          ),
+        ];
+
+        List<MetadataProposalDraft> latestDrafts = const [];
+        var aiCalls = 0;
+
+        final lockedSeedDraft = MetadataProposalDraft(
+          probeItem: singleItem.single,
+          gateResult: const GateEvaluationResult(
+            itemId: 'lock_1',
+            verdict: GateVerdict.candidateForAi,
+            reasons: <String>['ambiguous_artist'],
+          ),
+          title: 'Original Title',
+          album: 'Original Album',
+          trackNumber: 2,
+          artists: const [
+            ProposedArtistCredit(
+              name: 'Yorushika',
+              role: ArtistCreditRole.main,
+            ),
+          ],
+          aliasApprovals: [
+            AliasApprovalItem(
+              aliasName: 'ヨルシカ',
+              canonicalArtistName: 'Yorushika',
+              source: 'llm_confirmed',
+              approved: true,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: singleItem,
+              initialDrafts: {'lock_1': lockedSeedDraft},
+              libraryContext: KnownLibraryContext(
+                artistNames: const ['Yorushika'],
+              ),
+              aiSettingsController: settingsCtrl,
+              isImporting: true,
+              onDraftsChanged: (d) => latestDrafts = d,
+              customParserExecutor: (batch, ct) async {
+                aiCalls++;
+                return const <ParsedMetadataProposal>[];
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final initialDraft = latestDrafts.single;
+        expect(initialDraft.title, 'Original Title');
+        expect(initialDraft.artists.single.role, ArtistCreditRole.main);
+        expect(initialDraft.aliasApprovals.single.approved, isTrue);
+
+        // Attempt to tap artist chip to cycle role -> must not change
+        await tester.tap(
+          find.byKey(const Key('metadata_artist_chip_lock_1_yorushika')),
+          warnIfMissed: false,
+        );
+        await tester.pumpAndSettle();
+        expect(latestDrafts.single.artists.single.role, ArtistCreditRole.main);
+
+        // Attempt to remove artist chip -> must not remove
+        final removeIcon = find.descendant(
+          of: find.byKey(const Key('metadata_artist_chip_lock_1_yorushika')),
+          matching: find.byType(Icon),
+        );
+        await tester.tap(removeIcon, warnIfMissed: false);
+        await tester.pumpAndSettle();
+        expect(latestDrafts.single.artists.length, 1);
+
+        // Attempt to toggle alias checkbox -> must remain true
+        await tester.tap(
+          find.byKey(const Key('metadata_alias_checkbox_lock_1_0')).first,
+          warnIfMissed: false,
+        );
+        await tester.pumpAndSettle();
+        expect(latestDrafts.single.aliasApprovals.single.approved, isTrue);
+
+        // Verify toolbar and row controls are explicitly disabled while importing
+        expect(
+          tester
+              .widget<LyraButton>(
+                find
+                    .byKey(const Key('metadata_parser_rerun_tier0_button'))
+                    .first,
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('metadata_parser_run_ai_button')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<ShadCheckbox>(
+                find.byKey(const Key('metadata_approve_checkbox_lock_1')).first,
+              )
+              .enabled,
+          isFalse,
+        );
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('metadata_revert_row_lock_1')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('metadata_rerun_row_lock_1')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+
+        // Attempt to tap Run Tier 0 and Run AI -> must remain disabled and not mutate draft
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_rerun_tier0_button')).first,
+          warnIfMissed: false,
+        );
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+          warnIfMissed: false,
+        );
+        await tester.pumpAndSettle();
+        expect(aiCalls, 0);
+        expect(latestDrafts.single.artists.single.name, 'Yorushika');
+        expect(latestDrafts.single.aliasApprovals.single.approved, isTrue);
+
+        // Attempt to enter text into disabled inputs -> must not mutate draft
+        await tester.enterText(
+          find.byKey(const Key('metadata_title_input_lock_1')).first,
+          'Mutated Title',
+        );
+        await tester.pumpAndSettle();
+        expect(latestDrafts.single.title, 'Original Title');
+      },
+    );
+
+    testWidgets(
+      'narrow viewport (380px) cancel banner renders with zero RenderFlex overflow',
+      (tester) async {
+        tester.view.physicalSize = const Size(380, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final gate = Completer<void>();
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        var calls = 0;
+        const items = <MetadataProbeItem>[
+          MetadataProbeItem(
+            itemId: 'narrow_1',
+            sourcePath: '/music/folder_a/track_1.flac',
+            relativePath: 'folder_a/track_1.flac',
+            rawTitle: 'Raw 1',
+            rawArtists: ['Artist 1'],
+          ),
+          MetadataProbeItem(
+            itemId: 'narrow_2',
+            sourcePath: '/music/folder_b/track_2.flac',
+            relativePath: 'folder_b/track_2.flac',
+            rawTitle: 'Raw 2',
+            rawArtists: ['Artist 2'],
+          ),
+        ];
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: items,
+              aiSettingsController: settingsCtrl,
+              customParserExecutor: (batch, ct) async {
+                calls++;
+                if (calls == 1) {
+                  return [
+                    ParsedMetadataProposal(
+                      itemId: batch.first.itemId,
+                      title: 'Parsed 1',
+                      artists: const [
+                        ProposedArtistCredit(
+                          name: 'Artist 1',
+                          role: ArtistCreditRole.main,
+                        ),
+                      ],
+                    ),
+                  ];
+                }
+                await gate.future;
+                return const <ParsedMetadataProposal>[];
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_cancel_button')).first,
+        );
+        gate.complete();
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('metadata_parser_apply_partial_button')).first,
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_discard_partial_button')).first,
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('renders cleanly in Light Mode without exceptions', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final settingsCtrl = AiAssistantSettingsController(
+        secretStore: InMemorySecretStore(),
+        persistToSharedPreferences: false,
+        initialSettings: const AiAssistantSettings(enabled: true),
+      );
+      addTearDown(settingsCtrl.dispose);
+
+      await tester.pumpWidget(
+        _wrapResponsiveApp(
+          MetadataParserView(
+            items: _sampleProbeItems(),
+            libraryContext: KnownLibraryContext(
+              artistNames: const ['Yorushika', 'Suis'],
+            ),
+            aiSettingsController: settingsCtrl,
+          ),
+          isDark: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('metadata_parser_view')), findsOneWidget);
+      expect(
+        find.byKey(const Key('metadata_parser_cost_preview')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'High #12a: emits onParsingStateChanged, locks row inputs while parsing, and cancels in-flight AI parse when isImporting becomes true',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final parsingEvents = <bool>[];
+        final parseGate = Completer<void>();
+        addTearDown(() {
+          if (!parseGate.isCompleted) parseGate.complete();
+        });
+        CancellationToken? observedToken;
+        List<MetadataProposalDraft> latestDrafts = const [];
+
+        Future<List<ParsedMetadataProposal>> parserExecutor(
+          List<MetadataProbeItem> batch,
+          CancellationToken ct,
+        ) async {
+          observedToken = ct;
+          await parseGate.future;
+          return [
+            ParsedMetadataProposal(
+              itemId: batch.first.itemId,
+              title: 'Late AI Title',
+              artists: const [
+                ProposedArtistCredit(
+                  name: 'Late AI Artist',
+                  role: ArtistCreditRole.main,
+                ),
+              ],
+            ),
+          ];
+        }
+
+        Widget buildView({required bool isImporting}) {
+          return _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              isImporting: isImporting,
+              onParsingStateChanged: parsingEvents.add,
+              onDraftsChanged: (drafts) => latestDrafts = drafts,
+              customParserExecutor: parserExecutor,
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildView(isImporting: false));
+        await tester.pumpAndSettle();
+
+        // Start AI parse
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pump();
+        expect(parsingEvents, equals([true]));
+
+        // Row approve checkbox must be disabled during active AI parse
+        final beforeApproved = latestDrafts
+            .firstWhere((d) => d.probeItem.itemId == 'track_1')
+            .approved;
+        expect(
+          tester
+              .widget<ShadCheckbox>(
+                find
+                    .byKey(const Key('metadata_approve_checkbox_track_1'))
+                    .first,
+              )
+              .enabled,
+          isFalse,
+        );
+        await tester.tap(
+          find.byKey(const Key('metadata_approve_checkbox_track_1')).first,
+          warnIfMissed: false,
+        );
+        await tester.pump();
+        expect(
+          latestDrafts
+              .firstWhere((d) => d.probeItem.itemId == 'track_1')
+              .approved,
+          beforeApproved,
+        );
+
+        // Parent transitions isImporting: false -> true while AI parse is in-flight
+        await tester.pumpWidget(buildView(isImporting: true));
+        await tester.pump();
+
+        expect(observedToken?.isCancelled, isTrue);
+
+        // Complete the late AI future -> must NOT mutate drafts while importing
+        parseGate.complete();
+        await tester.pumpAndSettle();
+
+        expect(parsingEvents, equals([true, false]));
+        expect(
+          latestDrafts.firstWhere((d) => d.probeItem.itemId == 'track_1').title,
+          isNot('Late AI Title'),
+        );
+      },
+    );
+
+    testWidgets(
+      'HIGH #8a: passes metrics per-track triage and parser USD costs to AdaptiveTriageConfig for cloud vs local models',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final router = _CapturingTriageRouter();
+        final cloudCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: true,
+            triageEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5.4-nano',
+              secretSlot: SecretStoreSlots.triageApiKey,
+            ),
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5.4-mini',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        final localCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: true,
+          ),
+        );
+        addTearDown(() {
+          cloudCtrl.dispose();
+          localCtrl.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: cloudCtrl,
+              triageRouter: router,
+              customTriageExecutor: (batch, ct) async =>
+                  batch.map((e) => e.itemId).toSet(),
+              customParserExecutor: (batch, ct) async => const [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        final expectedCloud = cloudCtrl.currentRoutingMetrics;
+        expect(router.capturedConfigs, hasLength(1));
+        expect(
+          router.capturedConfigs.last.estimatedTriageCostPerTrackUsd,
+          closeTo(expectedCloud.triageCostPerTrackUsd, 1e-12),
+        );
+        expect(
+          router.capturedConfigs.last.estimatedParserCostPerTrackUsd,
+          closeTo(expectedCloud.parserCostPerTrackUsd, 1e-12),
+        );
+        expect(
+          router.capturedConfigs.last.estimatedParserCostPerTrackUsd,
+          greaterThan(0.0),
+        );
+
+        // Switch to local Ollama ($0) controller and run again
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: localCtrl,
+              triageRouter: router,
+              customTriageExecutor: (batch, ct) async =>
+                  batch.map((e) => e.itemId).toSet(),
+              customParserExecutor: (batch, ct) async => const [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(router.capturedConfigs, hasLength(2));
+        expect(
+          router.capturedConfigs.last.estimatedTriageCostPerTrackUsd,
+          equals(0.0),
+        );
+        expect(
+          router.capturedConfigs.last.estimatedParserCostPerTrackUsd,
+          equals(0.0),
+        );
+      },
+    );
+
+    testWidgets(
+      'HIGH #8b: surfaces budgetExhaustedReason and skipped track count in banner after completion',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final router = _CapturingTriageRouter()
+          ..cannedReport = const TriageRoutingReport<ParsedMetadataProposal>(
+            parsedResults: <ParsedMetadataProposal>[],
+            triagedCleanItemIds: <String>[],
+            groupSummaries: <String, GroupRoutingSummary>{},
+            totalTriageCalls: 1,
+            totalParserCalls: 1,
+            wasCancelled: false,
+            failedItemIds: <String>['track_2'],
+            skippedDueToBudgetItemIds: <String>['track_3', 'track_4'],
+            errors: <String>['Exception: Upstream timeout'],
+            budgetExhausted: true,
+            estimatedSpentUsd: 5.0,
+            budgetExhaustedReason:
+                'Budget circuit breaker reached maxEstimatedUsd (\$5.0000).',
+          );
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: true),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              triageRouter: router,
+              customParserExecutor: (batch, ct) async => const [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        final errorBanner = find.byKey(
+          const Key('metadata_parser_error_banner'),
+        );
+        expect(errorBanner, findsOneWidget);
+        expect(
+          find.descendant(
+            of: errorBanner,
+            matching: find.textContaining('Budget circuit breaker reached'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: errorBanner,
+            matching: find.textContaining(
+              '2 tracks skipped due to budget limit',
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: errorBanner,
+            matching: find.textContaining('Upstream timeout'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'LOW #7: _ArtistRoleChip handles TextScaler.linear(2.0) without overflow and didUpdateWidget swaps triageRouter & parserService',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final router1 = _CapturingTriageRouter();
+        final router2 = _CapturingTriageRouter();
+        final parser1 = _SpyParserService();
+        final parser2 = _SpyParserService();
+        addTearDown(() {
+          parser1.dispose();
+          parser2.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 1280,
+            height: 900,
+            textScale: 1.0,
+            child: MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              triageRouter: router1,
+              parserService: parser1,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final chipSize1x = tester.getSize(
+          find.byKey(const Key('metadata_artist_chip_track_1_yorushika')),
+        );
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 1280,
+            height: 900,
+            textScale: 2.0,
+            child: MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              triageRouter: router1,
+              parserService: parser1,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final chipSize2x = tester.getSize(
+          find.byKey(const Key('metadata_artist_chip_track_1_yorushika')),
+        );
+        expect(chipSize2x.height, greaterThan(chipSize1x.height));
+
+        // Run once with router1 + parser1
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(router1.capturedConfigs, hasLength(1));
+        expect(parser1.parseBatchCalls, equals(1));
+
+        // Swap to router2 + parser2 via didUpdateWidget
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 1280,
+            height: 900,
+            textScale: 2.0,
+            child: MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              triageRouter: router2,
+              parserService: parser2,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(router1.capturedConfigs, hasLength(1));
+        expect(router2.capturedConfigs, hasLength(1));
+        expect(parser1.parseBatchCalls, equals(1));
+        expect(parser2.parseBatchCalls, equals(1));
+        expect(parser1.disposeCalls, equals(0));
+      },
+    );
+
+    testWidgets(
+      'Base CancelledException from customParserExecutor clears running state without showing error banner',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final parsingStates = <bool>[];
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              onParsingStateChanged: parsingStates.add,
+              customParserExecutor: (batch, token) async {
+                throw const CancelledException('Cancelled by caller');
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(parsingStates, equals([true, false]));
+        expect(
+          find.byKey(const Key('metadata_parser_progress_banner')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_cancel_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('metadata_parser_error_banner')),
+          findsNothing,
+        );
+        final runAiBtn = tester.widget<ShadButton>(
+          find.descendant(
+            of: find.byKey(const Key('metadata_parser_run_ai_button')).first,
+            matching: find.byType(ShadButton),
+          ),
+        );
+        expect(runAiBtn.enabled, isTrue);
+      },
+    );
+
+    testWidgets(
+      'II-D #2: removing an item defers TextEditingController disposal cleanly without throwing',
+      (tester) async {
+        final items = _sampleProbeItems();
+        await tester.pumpWidget(
+          _wrapResponsiveApp(MetadataParserView(items: items)),
+        );
+        await tester.pumpAndSettle();
+
+        // Focus a field in the first item, then remove that item from widget.items.
+        final firstField = find.byType(EditableText).first;
+        await tester.tap(firstField);
+        await tester.pump();
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(MetadataParserView(items: items.sublist(1))),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('metadata_artist_chip_track_1_yorushika')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('metadata_artist_chip_track_2_yorushika')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'P0-1a: updating Parser and Triage provider/model in Settings while mounted propagates to MetadataParserView and targets new provider/model',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final secretStore = InMemorySecretStore();
+        await secretStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'AIza-gemini-parser-key',
+        );
+        await secretStore.writeApiKey(
+          SecretStoreSlots.triageApiKey,
+          'AIza-gemini-triage-key',
+        );
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: secretStore,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.ollama,
+              baseUrl: 'http://127.0.0.1:11434/v1',
+              modelId: 'qwen3.5:9b',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        final spyParser = _SpyParserService();
+        final router = _CapturingTriageRouter();
+        addTearDown(() {
+          settingsCtrl.dispose();
+          spyParser.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: spyParser,
+              triageRouter: router,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('metadata_parser_model_select')),
+            matching: find.text('Ollama — Qwen 3.5 9B (Local)'),
+          ),
+          findsOneWidget,
+        );
+
+        // Update Settings while MetadataParserView stays mounted (like IndexedStack).
+        await settingsCtrl.updateSettings(
+          settingsCtrl.settings.copyWith(
+            triageEnabled: true,
+            parserEndpoint: const LlmEndpointConfig(
+              provider: LlmProviderType.gemini,
+              baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+              modelId: 'gemini-3-flash',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+            triageEndpoint: const LlmEndpointConfig(
+              provider: LlmProviderType.gemini,
+              baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+              modelId: 'gemini-3.1-flash-lite',
+              secretSlot: SecretStoreSlots.triageApiKey,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('metadata_parser_model_select')),
+            matching: find.text('Google Gemini — 3 Flash'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('metadata_parser_triage_select')),
+            matching: find.text('Google Gemini — 3.1 Flash-Lite'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(spyParser.parseBatchCalls, 1);
+        expect(spyParser.lastParseConfig?.provider, LlmProviderType.gemini);
+        expect(spyParser.lastParseConfig?.modelId, 'gemini-3-flash');
+        expect(spyParser.lastParseApiKey, 'AIza-gemini-parser-key');
+        expect(router.capturedConfigs.last.triageEnabled, isTrue);
+      },
+    );
+
+    testWidgets(
+      'P0-1b: switching in-view dropdown to a different cloud provider than Settings never reads or sends configured API key and surfaces clear error',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final secretStore = _DelayedSecretStore();
+        await secretStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'AIza-gemini-secret-must-not-leak',
+        );
+        await secretStore.writeApiKey(
+          SecretStoreSlots.triageApiKey,
+          'AIza-gemini-triage-secret-must-not-leak',
+        );
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: secretStore,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.gemini,
+              baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+              modelId: 'gemini-3-flash',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        final spyParser = _SpyParserService();
+        addTearDown(() {
+          settingsCtrl.dispose();
+          spyParser.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: spyParser,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch in-view Parser dropdown from Gemini to OpenAI GPT-5.4 mini.
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_model_select')).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OpenAI — GPT-5.4 mini').last);
+        await tester.pumpAndSettle();
+
+        // Batch run must fail fast without reading or sending Gemini's API key.
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(secretStore.readSlots, isEmpty);
+        expect(spyParser.parseBatchCalls, 0);
+        expect(spyParser.lastParseApiKey, isNull);
+        final errorBanner = find.byKey(
+          const Key('metadata_parser_error_banner'),
+        );
+        expect(errorBanner, findsOneWidget);
+        expect(
+          find.descendant(
+            of: errorBanner,
+            matching: find.textContaining('Settings → AI Assistant'),
+          ),
+          findsOneWidget,
+        );
+
+        // Single-row rerun must also fail fast without reading or sending Gemini's API key.
+        await tester.tap(
+          find.byKey(const Key('metadata_rerun_row_track_1')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(secretStore.readSlots, isEmpty);
+        expect(spyParser.parseBatchCalls, 0);
+        expect(spyParser.lastParseApiKey, isNull);
+        expect(errorBanner, findsOneWidget);
+      },
+    );
+    testWidgets(
+      'Audit MEDIUM #6a: disposing MetadataParserView mid-parse notifies onParsingStateChanged(false)',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final parseCompleter = Completer<List<ParsedMetadataProposal>>();
+        addTearDown(() {
+          if (!parseCompleter.isCompleted) {
+            parseCompleter.complete(const []);
+          }
+        });
+        final parsingStates = <bool>[];
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              onParsingStateChanged: parsingStates.add,
+              customParserExecutor: (batch, token) => parseCompleter.future,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pump();
+
+        expect(parsingStates, [true]);
+
+        // Unmount mid-parse
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        expect(parsingStates, [true, false]);
+
+        parseCompleter.complete(const []);
+        await tester.pump();
+      },
+    );
+
+    test(
+      'Audit MEDIUM #6b: MetadataProposalDraft.hasExplicitOverrides detects cleared Track #',
+      () {
+        const probe = MetadataProbeItem(
+          itemId: 'track-clear-num',
+          sourcePath: '/music/03.flac',
+          relativePath: '03.flac',
+          rawTitle: 'Song Title',
+          rawArtist: 'Artist Name',
+          rawAlbum: 'Album Title',
+          trackNumber: 3,
+        );
+        final gateResult = const DeterministicMetadataGate().evaluate(probe);
+        final draft = MetadataProposalDraft(
+          probeItem: probe,
+          gateResult: gateResult,
+          title: 'Song Title',
+          album: 'Album Title',
+          trackNumber: 3,
+          artists: const [ProposedArtistCredit(name: 'Artist Name')],
+        );
+        expect(draft.hasExplicitOverrides, isFalse);
+
+        draft.trackNumber = null;
+        expect(draft.hasExplicitOverrides, isTrue);
+      },
+    );
+
+    testWidgets(
+      'H2 Direction A: OpenAI-compatible gateway serving gemini-3-flash preserves configured endpoint and skips readApiKey for local providers',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final secretStore = _DelayedSecretStore();
+        await secretStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-gateway-parser-key',
+        );
+        await secretStore.writeApiKey(
+          SecretStoreSlots.triageApiKey,
+          'sk-gateway-triage-key',
+        );
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: secretStore,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: true,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://gateway.example.com/v1',
+              modelId: 'gemini-3-flash',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+            triageEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://gateway.example.com/v1',
+              modelId: 'gemini-3.1-flash-lite',
+              secretSlot: SecretStoreSlots.triageApiKey,
+            ),
+          ),
+        );
+        final spyParser = _SpyParserService()..markAllDirtyInTriage = true;
+        final triageRouter = _CapturingTriageRouter()
+          ..overrideMinBatchSizeForTriage = 1;
+        addTearDown(() {
+          settingsCtrl.dispose();
+          spyParser.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: spyParser,
+              triageRouter: triageRouter,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Batch run must preserve the OpenAI-compatible gateway endpoint verbatim
+        // for both triage and parser stages.
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('metadata_parser_error_banner')),
+          findsNothing,
+        );
+        expect(spyParser.triageBatchCalls, 1);
+        expect(
+          spyParser.lastTriageConfig?.provider,
+          LlmProviderType.openAiCompatible,
+        );
+        expect(
+          spyParser.lastTriageConfig?.baseUrl,
+          'https://gateway.example.com/v1',
+        );
+        expect(spyParser.lastTriageConfig?.modelId, 'gemini-3.1-flash-lite');
+        expect(spyParser.lastTriageApiKey, 'sk-gateway-triage-key');
+        expect(spyParser.parseBatchCalls, 1);
+        expect(
+          spyParser.lastParseConfig?.provider,
+          LlmProviderType.openAiCompatible,
+        );
+        expect(
+          spyParser.lastParseConfig?.baseUrl,
+          'https://gateway.example.com/v1',
+        );
+        expect(spyParser.lastParseConfig?.modelId, 'gemini-3-flash');
+        expect(spyParser.lastParseApiKey, 'sk-gateway-parser-key');
+
+        // Single-row rerun must also preserve the gateway endpoint verbatim
+        await tester.tap(
+          find.byKey(const Key('metadata_rerun_row_track_1')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('metadata_parser_error_banner')),
+          findsNothing,
+        );
+        expect(spyParser.parseBatchCalls, 2);
+        expect(
+          spyParser.lastParseConfig?.provider,
+          LlmProviderType.openAiCompatible,
+        );
+        expect(
+          spyParser.lastParseConfig?.baseUrl,
+          'https://gateway.example.com/v1',
+        );
+        expect(spyParser.lastParseApiKey, 'sk-gateway-parser-key');
+
+        // Local Ollama provider must skip readApiKey altogether
+        final localSecrets = _DelayedSecretStore();
+        await localSecrets.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'unused-local-key',
+        );
+        final localCtrl = AiAssistantSettingsController(
+          secretStore: localSecrets,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.ollama,
+              baseUrl: 'http://127.0.0.1:11434/v1',
+              modelId: 'qwen3.5:9b',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        final localSpy = _SpyParserService();
+        addTearDown(() {
+          localCtrl.dispose();
+          localSpy.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: localCtrl,
+              parserService: localSpy,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('metadata_rerun_row_track_1')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(localSecrets.readSlots, isEmpty);
+        expect(localSpy.parseBatchCalls, 2);
+        expect(localSpy.lastParseApiKey, isNull);
+      },
+    );
+
+    testWidgets(
+      'H2 Direction B: switching OpenAI-compatible dropdown to a different vendor (DeepSeek) blocks execution without reading OpenAI API key',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final secretStore = _DelayedSecretStore();
+        await secretStore.writeApiKey(
+          SecretStoreSlots.parserApiKey,
+          'sk-openai-secret-must-not-leak',
+        );
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: secretStore,
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5.4-nano',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+          ),
+        );
+        final spyParser = _SpyParserService();
+        addTearDown(() {
+          settingsCtrl.dispose();
+          spyParser.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: spyParser,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch Parser dropdown from OpenAI to DeepSeek (also OpenAI-compatible)
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_model_select')).first,
+        );
+        await tester.pumpAndSettle();
+        final deepSeekOption = find.text('DeepSeek — DeepSeek Flash');
+        final dropdownList = find.byWidgetPredicate(
+          (w) =>
+              w is ListView && w.key != const Key('metadata_parser_diff_list'),
+        );
+        final dropdownScrollable = find
+            .descendant(of: dropdownList, matching: find.byType(Scrollable))
+            .first;
+        await tester.scrollUntilVisible(
+          deepSeekOption,
+          200,
+          scrollable: dropdownScrollable,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(deepSeekOption.last);
+        await tester.pumpAndSettle();
+
+        // Batch run must block and never read the OpenAI key
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(secretStore.readSlots, isEmpty);
+        expect(spyParser.parseBatchCalls, 0);
+        final errorBanner = find.byKey(
+          const Key('metadata_parser_error_banner'),
+        );
+        expect(errorBanner, findsOneWidget);
+        expect(
+          find.descendant(
+            of: errorBanner,
+            matching: find.textContaining('Settings → AI Assistant'),
+          ),
+          findsOneWidget,
+        );
+
+        // Single-row rerun must also block without reading the OpenAI key
+        await tester.tap(
+          find.byKey(const Key('metadata_rerun_row_track_1')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(secretStore.readSlots, isEmpty);
+        expect(spyParser.parseBatchCalls, 0);
+        expect(errorBanner, findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'H3: custom parser and triage model IDs configured in Settings display in toolbar dropdowns instead of falling back',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: true,
+            parserEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.ollama,
+              baseUrl: 'http://127.0.0.1:11434/v1',
+              modelId: 'my-custom-qwen:14b',
+              secretSlot: SecretStoreSlots.parserApiKey,
+            ),
+            triageEndpoint: LlmEndpointConfig(
+              provider: LlmProviderType.openAiCompatible,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-4.1-mini-custom',
+              secretSlot: SecretStoreSlots.triageApiKey,
+            ),
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final parserSelect = find.byKey(
+          const Key('metadata_parser_model_select'),
+        );
+        expect(
+          find.descendant(
+            of: parserSelect,
+            matching: find.textContaining('my-custom-qwen:14b'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: parserSelect,
+            matching: find.text('Ollama — Qwen 3.5 9B (Local)'),
+          ),
+          findsNothing,
+        );
+
+        final triageSelect = find.byKey(
+          const Key('metadata_parser_triage_select'),
+        );
+        expect(
+          find.descendant(
+            of: triageSelect,
+            matching: find.textContaining('gpt-4.1-mini-custom'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: triageSelect,
+            matching: find.text('Off (Direct to Parser)'),
+          ),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'M7: widening commonRoot refreshes draft.probeItem.relativePath while preserving manual edits and approval state',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var latestDrafts = <MetadataProposalDraft>[];
+        const initialItem = MetadataProbeItem(
+          itemId: '/music/album_a/01.flac',
+          sourcePath: '/music/album_a/01.flac',
+          relativePath: '01.flac',
+          rawTitle: 'Original Title',
+          rawArtist: 'Artist A',
+          rawAlbum: 'Album A',
+        );
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: const [initialItem],
+              commonRoot: '/music/album_a',
+              onDraftsChanged: (drafts) => latestDrafts = drafts,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Manually edit title and uncheck approval
+        final titleInput = find
+            .byKey(const Key('metadata_title_input_/music/album_a/01.flac'))
+            .first;
+        await tester.enterText(titleInput, 'User Edited Title');
+        await tester.tap(
+          find
+              .byKey(
+                const Key('metadata_approve_checkbox_/music/album_a/01.flac'),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(latestDrafts.single.title, 'User Edited Title');
+        expect(latestDrafts.single.approved, isFalse);
+        expect(latestDrafts.single.probeItem.relativePath, '01.flac');
+
+        // Simulate commonRoot widening to /music when another folder is enqueued
+        const widenedItem = MetadataProbeItem(
+          itemId: '/music/album_a/01.flac',
+          sourcePath: '/music/album_a/01.flac',
+          relativePath: 'album_a/01.flac',
+          rawTitle: 'Original Title',
+          rawArtist: 'Artist A',
+          rawAlbum: 'Album A',
+        );
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: const [widenedItem],
+              commonRoot: '/music',
+              onDraftsChanged: (drafts) => latestDrafts = drafts,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(latestDrafts.single.probeItem.relativePath, 'album_a/01.flac');
+        expect(latestDrafts.single.title, 'User Edited Title');
+        expect(latestDrafts.single.approved, isFalse);
+        expect(latestDrafts.single.isManuallyEdited, isTrue);
+      },
+    );
+
+    testWidgets(
+      'M8: didUpdateWidget cancels active batch and single-row tokens when owned parserService is replaced',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        final replacementService = _SpyParserService();
+        addTearDown(() {
+          settingsCtrl.dispose();
+          replacementService.dispose();
+        });
+
+        // 1) Batch token cancellation when owned parserService is replaced
+        CancellationToken? batchToken;
+        final batchCompleter = Completer<List<ParsedMetadataProposal>>();
+        addTearDown(() {
+          if (!batchCompleter.isCompleted) {
+            batchCompleter.complete(const []);
+          }
+        });
+        Future<List<ParsedMetadataProposal>> batchExecutor(
+          List<MetadataProbeItem> batch,
+          CancellationToken token,
+        ) {
+          batchToken = token;
+          return batchCompleter.future;
+        }
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              customParserExecutor: batchExecutor,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pump();
+        expect(batchToken, isNotNull);
+        expect(batchToken!.isCancelled, isFalse);
+
+        // Swap parserService from null (owned) to replacementService while
+        // keeping the exact same customParserExecutor reference.
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: replacementService,
+              customParserExecutor: batchExecutor,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(batchToken!.isCancelled, isTrue);
+
+        batchCompleter.complete(const []);
+        await tester.pumpAndSettle();
+
+        // 2) Single-row token cancellation when owned parserService is replaced
+        CancellationToken? singleToken;
+        final singleCompleter = Completer<List<ParsedMetadataProposal>>();
+        addTearDown(() {
+          if (!singleCompleter.isCompleted) {
+            singleCompleter.complete(const []);
+          }
+        });
+        Future<List<ParsedMetadataProposal>> singleExecutor(
+          List<MetadataProbeItem> batch,
+          CancellationToken token,
+        ) {
+          singleToken = token;
+          return singleCompleter.future;
+        }
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: null,
+              customParserExecutor: singleExecutor,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_rerun_row_track_1')).first,
+        );
+        await tester.pump();
+        expect(singleToken, isNotNull);
+        expect(singleToken!.isCancelled, isFalse);
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: replacementService,
+              customParserExecutor: singleExecutor,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(singleToken!.isCancelled, isTrue);
+
+        singleCompleter.complete(const []);
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'Wave 2A #1: large queue is truly virtualized in a single ListView.builder',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final manyItems = <MetadataProbeItem>[
+          for (var i = 0; i < 60; i++)
+            MetadataProbeItem(
+              itemId: 'item_$i',
+              sourcePath: '/music/album/track_$i.flac',
+              relativePath: 'album/track_$i.flac',
+              rawTitle: 'Track $i',
+              rawArtist: 'Artist $i',
+              rawAlbum: 'Album',
+            ),
+        ];
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(items: manyItems, groupByTopLevelFolder: true),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // First item is rendered, but item 59 far below the viewport must NOT be built yet
+        expect(
+          find.byKey(const Key('metadata_diff_row_item_0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('metadata_diff_row_item_59')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'Wave 2A #4: passes maxTotalCalls and maxEstimatedUsd from AiAssistantSettings to AdaptiveTriageConfig',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: _DelayedSecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            maxTotalCalls: 42,
+            maxEstimatedUsd: 1.75,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final router = _CapturingTriageRouter();
+        final spyParser = _SpyParserService();
+        addTearDown(spyParser.dispose);
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              triageRouter: router,
+              parserService: spyParser,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(router.capturedConfigs, isNotEmpty);
+        expect(router.capturedConfigs.last.maxTotalCalls, 42);
+        expect(
+          router.capturedConfigs.last.maxEstimatedUsd,
+          closeTo(1.75, 1e-9),
+        );
+      },
+    );
+
+    testWidgets(
+      'Wave 2A #7: parserService swap cancels external tokens, empty single-row parse shows error, and onOpenAiSettings is wired',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var openSettingsCalls = 0;
+
+        // 1. Offline notice shows AI Settings button when onOpenAiSettings is provided
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              onOpenAiSettings: () => openSettingsCalls++,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_open_ai_settings_btn')).first,
+        );
+        await tester.pump();
+        expect(openSettingsCalls, 1);
+
+        // 2. External parserService swap cancels active token unconditionally
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: _DelayedSecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: true),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        final spyA = _SpyParserService()..parseGate = Completer<void>();
+        final spyB = _SpyParserService()..returnEmptyProposals = true;
+        addTearDown(() {
+          if (!spyA.parseGate!.isCompleted) spyA.parseGate!.complete();
+          spyA.dispose();
+          spyB.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: spyA,
+              onOpenAiSettings: () => openSettingsCalls++,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_rerun_row_track_1')).first,
+        );
+        await tester.pump();
+        final firstToken = spyA.lastParseToken;
+        expect(firstToken, isNotNull);
+        expect(firstToken!.isCancelled, isFalse);
+
+        // Swap external parserService A -> B
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              parserService: spyB,
+              onOpenAiSettings: () => openSettingsCalls++,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(firstToken.isCancelled, isTrue);
+
+        // Complete spyA so single-row run finishes cleanly
+        spyA.parseGate!.complete();
+        await tester.pumpAndSettle();
+
+        // 3. Single-row parse returning empty result shows user-visible error + Open AI Settings button
+        await tester.tap(
+          find.byKey(const Key('metadata_rerun_row_track_1')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('metadata_parser_error_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('returned no metadata proposal'),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find
+              .byKey(const Key('metadata_parser_error_open_ai_settings_btn'))
+              .first,
+        );
+        await tester.pump();
+        expect(openSettingsCalls, 2);
+      },
+    );
+
+    testWidgets(
+      'Lifecycle #3: updating libraryContext on unedited Tier 0 item with changed cleanedTitle defers controller text mutation without build-phase FlutterError',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const item = MetadataProbeItem(
+          itemId: 'tier0_clean_title',
+          sourcePath: '/music/01.flac',
+          relativePath: '01.flac',
+          rawTitle: 'Sunset (feat. Guest Artist)',
+          rawArtist: 'Main Artist',
+          rawAlbum: 'Evening',
+        );
+
+        // Seed an unedited Tier 0 draft whose title differs from the cleanedTitle
+        // produced when Tier 0 re-evaluates ("Sunset").
+        final initialDraft = MetadataProposalDraft(
+          probeItem: item,
+          gateResult: const GateEvaluationResult(
+            itemId: 'tier0_clean_title',
+            verdict: GateVerdict.candidateForAi,
+            reasons: <String>['title_feat'],
+          ),
+          title: 'Sunset (feat. Guest Artist)',
+          album: 'Evening',
+          artists: const [
+            ProposedArtistCredit(
+              name: 'Main Artist',
+              role: ArtistCreditRole.main,
+            ),
+          ],
+          isFromAi: false,
+          isManuallyEdited: false,
+        );
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: const [item],
+              initialDrafts: {'tier0_clean_title': initialDraft},
+              libraryContext: KnownLibraryContext.empty,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        EditableText titleEditable() => tester.widget<EditableText>(
+          find.descendant(
+            of: find
+                .byKey(const Key('metadata_title_input_tier0_clean_title'))
+                .first,
+            matching: find.byType(EditableText),
+          ),
+        );
+        expect(titleEditable().controller.text, 'Sunset (feat. Guest Artist)');
+
+        // Updating libraryContext triggers reevaluateUneditedTier0 -> cleanedTitle becomes "Sunset".
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: const [item],
+              initialDrafts: {'tier0_clean_title': initialDraft},
+              libraryContext: KnownLibraryContext(
+                artistNames: ['Main Artist', 'Guest Artist'],
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(titleEditable().controller.text, 'Sunset');
+      },
+    );
+
+    testWidgets(
+      'Wave 1D #5: _buildProgressOrErrorBanner stacks responsively on 360px narrow viewport without RenderFlex overflow',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: _DelayedSecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: true),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        var openedSettings = 0;
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: _sampleProbeItems(),
+              aiSettingsController: settingsCtrl,
+              onOpenAiSettings: () => openedSettings++,
+              customParserExecutor: (batch, token) async {
+                throw Exception(
+                  'Authentication failed: invalid API key for configured cloud endpoint',
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('metadata_parser_error_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find
+              .byKey(const Key('metadata_parser_error_open_ai_settings_btn'))
+              .first,
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find
+              .byKey(const Key('metadata_parser_error_open_ai_settings_btn'))
+              .first,
+        );
+        await tester.pump();
+        expect(openedSettings, 1);
+
+        await tester.tap(find.text('Dismiss').first);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('metadata_parser_error_banner')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'artist role chips expose button Semantics labels and support keyboard activation',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final items = <MetadataProbeItem>[
+          const MetadataProbeItem(
+            itemId: 'chip-a11y-1',
+            sourcePath: '/music/test.flac',
+            relativePath: 'test.flac',
+            rawTitle: 'Test Track',
+            rawArtist: 'Miles Davis',
+            rawArtists: <String>['Miles Davis'],
+          ),
+        ];
+
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: items,
+              libraryContext: KnownLibraryContext(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final semanticsHandle = tester.ensureSemantics();
+        try {
+          final cycleFinder = find.bySemanticsLabel(
+            'Miles Davis, Main role, activate to change role',
+          );
+          final removeFinder = find.bySemanticsLabel('Remove Miles Davis');
+          expect(cycleFinder, findsOneWidget);
+          expect(removeFinder, findsOneWidget);
+
+          // Verify button semantics flags are exposed on both chip targets.
+          expect(
+            tester.getSemantics(cycleFinder).flagsCollection.isButton,
+            isTrue,
+          );
+          expect(
+            tester.getSemantics(removeFinder).flagsCollection.isButton,
+            isTrue,
+          );
+
+          // Focus role-cycle target and activate via Enter key.
+          final cycleNode = Focus.of(
+            tester.element(
+              find
+                  .descendant(
+                    of: cycleFinder,
+                    matching: find.byType(GestureDetector),
+                  )
+                  .first,
+            ),
+          );
+          cycleNode.requestFocus();
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          expect(
+            find.bySemanticsLabel(
+              'Miles Davis, Featured role, activate to change role',
+            ),
+            findsOneWidget,
+          );
+
+          // Focus remove target and activate via Space key.
+          final removeNode = Focus.of(
+            tester.element(
+              find
+                  .descendant(
+                    of: removeFinder,
+                    matching: find.byType(GestureDetector),
+                  )
+                  .first,
+            ),
+          );
+          removeNode.requestFocus();
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.space);
+          await tester.pumpAndSettle();
+          expect(find.bySemanticsLabel('Remove Miles Davis'), findsNothing);
+        } finally {
+          semanticsHandle.dispose();
+        }
+      },
+    );
+
+    test(
+      'H3: applyAiProposal prunes stale detectedAliases and toApprovedAliasInputs excludes unmatched canonical artists',
+      () {
+        final draft = MetadataProposalDraft(
+          probeItem: const MetadataProbeItem(
+            itemId: 'h3-1',
+            sourcePath: '/m/track.flac',
+            relativePath: 'track.flac',
+            rawArtist: 'ヨルシカ',
+            rawTitle: 'Track',
+          ),
+          gateResult: const GateEvaluationResult(
+            itemId: 'h3-1',
+            verdict: GateVerdict.candidateForAi,
+            reasons: <String>['test'],
+          ),
+          title: 'Track',
+          artists: <ProposedArtistCredit>[
+            const ProposedArtistCredit(
+              name: 'Yorushika',
+              role: ArtistCreditRole.main,
+            ),
+          ],
+        );
+        draft.applyAiProposal(
+          const ParsedMetadataProposal(
+            itemId: 'h3-1',
+            title: 'Track',
+            artists: <ProposedArtistCredit>[
+              ProposedArtistCredit(
+                name: 'Yorushika',
+                role: ArtistCreditRole.main,
+              ),
+            ],
+            detectedAliases: <DetectedAliasProposal>[
+              DetectedAliasProposal(alias: 'ヨルシカ', canonicalName: 'Yorushika'),
+              DetectedAliasProposal(
+                alias: 'Ghost Alias',
+                canonicalName: 'Hallucinated Artist',
+              ),
+            ],
+          ),
+        );
+        expect(draft.aliasApprovals, hasLength(1));
+        expect(draft.aliasApprovals.single.canonicalArtistName, 'Yorushika');
+
+        // Manually inject a stale alias and verify toApprovedAliasInputs excludes it.
+        draft.aliasApprovals.add(
+          AliasApprovalItem(
+            aliasName: 'Old Alias',
+            canonicalArtistName: 'Removed Artist',
+            source: 'llm_confirmed',
+            approved: true,
+          ),
+        );
+        final withoutLibrary = draft.toApprovedAliasInputs();
+        expect(withoutLibrary, hasLength(1));
+        expect(withoutLibrary.single.canonicalArtistName, 'Yorushika');
+
+        final withLibrary = draft.toApprovedAliasInputs(
+          knownNormalizedArtistNames: const <String>{'removed artist'},
+        );
+        expect(withLibrary, hasLength(2));
+      },
+    );
+
+    testWidgets(
+      'M13: _addArtistCredit deduplicates by normalized artist name and clears input',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var latestDrafts = <MetadataProposalDraft>[];
+        await tester.pumpWidget(
+          _wrapResponsiveApp(
+            MetadataParserView(
+              items: const <MetadataProbeItem>[
+                MetadataProbeItem(
+                  itemId: 'm13-1',
+                  sourcePath: '/m/blue.flac',
+                  relativePath: 'blue.flac',
+                  rawArtist: 'Miles Davis',
+                  rawTitle: 'Blue in Green',
+                ),
+              ],
+              onDraftsChanged: (drafts) => latestDrafts = drafts,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final inputFinder = find.byKey(
+          const Key('metadata_add_artist_input_m13-1'),
+        );
+        final addBtnFinder = find
+            .byKey(const Key('metadata_add_artist_btn_m13-1'))
+            .first;
+        await tester.enterText(inputFinder, '  miles   davis  ');
+        await tester.pump();
+        await tester.tap(addBtnFinder);
+        await tester.pumpAndSettle();
+
+        expect(latestDrafts.single.artists, hasLength(1));
+        final editable = tester.widget<EditableText>(
+          find.descendant(of: inputFinder, matching: find.byType(EditableText)),
+        );
+        expect(editable.controller.text, isEmpty);
       },
     );
   });
