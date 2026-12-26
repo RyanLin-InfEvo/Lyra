@@ -6,7 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -17,7 +17,11 @@ import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/works/work_detail_view.dart';
 
-class _FakeWorkQueryBridge extends MockLyraBridge {
+import 'helpers/stub_lyra_bridge.dart';
+
+class _FakeWorkQueryBridge implements LyraBridge {
+  final StubLyraBridge _inner = StubLyraBridge.permissive();
+
   int queryCalls = 0;
   bool shouldFail = false;
   String errorMessage = 'query boom';
@@ -28,54 +32,90 @@ class _FakeWorkQueryBridge extends MockLyraBridge {
   List<Map<String, dynamic>> items = const [];
   Map<String, List<Map<String, dynamic>>>? itemsByWorkId;
 
+  _FakeWorkQueryBridge() {
+    _inner.onCommand('library.query_tracks', _handleQueryTracks);
+  }
+
+  Future<Map<String, dynamic>> _handleQueryTracks(
+    Map<String, dynamic> params,
+  ) async {
+    queryCalls++;
+    final snapshot = Map<String, dynamic>.from(params);
+    lastParams = snapshot;
+    final gate = pendingGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    if (shouldFail) {
+      return {
+        'status': 'error',
+        'code': 500,
+        'error_type': 'DatabaseError',
+        'message': errorMessage,
+      };
+    }
+    final requestedWorkId = snapshot['work_id']?.toString();
+    final source = (requestedWorkId != null && itemsByWorkId != null)
+        ? (itemsByWorkId![requestedWorkId] ?? const [])
+        : items;
+    final rawLimit = (snapshot['limit'] as num?)?.toInt() ?? 200;
+    final rawOffset = (snapshot['offset'] as num?)?.toInt() ?? 0;
+    requestedOffsets.add(rawOffset);
+    final cap = serverPageCap;
+    final effectiveLimit = (cap != null && cap < rawLimit) ? cap : rawLimit;
+    final start = rawOffset.clamp(0, source.length);
+    final end = (start + effectiveLimit).clamp(0, source.length);
+    final pageItems = source.sublist(start, end);
+    return {
+      'status': 'ok',
+      'code': 200,
+      'data': {
+        'items': pageItems,
+        'total_count': source.length,
+        'limit': effectiveLimit,
+        'offset': start,
+      },
+    };
+  }
+
+  @override
+  bool get isMockMode => _inner.isMockMode;
+
+  @override
+  bool get isInitialized => _inner.isInitialized;
+
+  @override
+  Stream<Map<String, dynamic>> get events => _inner.events;
+
+  @override
+  Future<void> initialize({
+    String? storageRoot,
+    String? dynamicLibraryPath,
+  }) => _inner.initialize(
+    storageRoot: storageRoot,
+    dynamicLibraryPath: dynamicLibraryPath,
+  );
+
   @override
   Future<Map<String, dynamic>> executeCommand(
     String action, [
     Map<String, dynamic>? params,
-  ]) async {
-    if (action == 'library.query_tracks') {
-      queryCalls++;
-      final snapshot = params == null
-          ? <String, dynamic>{}
-          : Map<String, dynamic>.from(params);
-      lastParams = snapshot;
-      final gate = pendingGate;
-      if (gate != null) {
-        await gate.future;
-      }
-      if (shouldFail) {
-        return {
-          'status': 'error',
-          'code': 500,
-          'error_type': 'DatabaseError',
-          'message': errorMessage,
-        };
-      }
-      final requestedWorkId = snapshot['work_id']?.toString();
-      final source = (requestedWorkId != null && itemsByWorkId != null)
-          ? (itemsByWorkId![requestedWorkId] ?? const [])
-          : items;
-      final rawLimit = (snapshot['limit'] as num?)?.toInt() ?? 200;
-      final rawOffset = (snapshot['offset'] as num?)?.toInt() ?? 0;
-      requestedOffsets.add(rawOffset);
-      final cap = serverPageCap;
-      final effectiveLimit = (cap != null && cap < rawLimit) ? cap : rawLimit;
-      final start = rawOffset.clamp(0, source.length);
-      final end = (start + effectiveLimit).clamp(0, source.length);
-      final pageItems = source.sublist(start, end);
-      return {
-        'status': 'ok',
-        'code': 200,
-        'data': {
-          'items': pageItems,
-          'total_count': source.length,
-          'limit': effectiveLimit,
-          'offset': start,
-        },
-      };
-    }
-    return super.executeCommand(action, params);
-  }
+  ]) => _inner.executeCommand(action, params);
+
+  @override
+  Future<Map<String, dynamic>> rawDispatch(
+    Map<dynamic, dynamic> requestPayload,
+  ) => _inner.rawDispatch(requestPayload);
+
+  @override
+  Future<Map<String, dynamic>> listAudioDevices() => _inner.listAudioDevices();
+
+  @override
+  Future<Map<String, dynamic>> setAudioOutputDevice(String deviceId) =>
+      _inner.setAudioOutputDevice(deviceId);
+
+  @override
+  Future<void> dispose() => _inner.dispose();
 }
 
 Widget _wrap(Widget child) {

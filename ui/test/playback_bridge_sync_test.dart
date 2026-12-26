@@ -6,7 +6,8 @@ import 'dart:async';
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/features/cas_pool/models/engine_config.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -17,16 +18,246 @@ import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/shell/app_shell.dart';
 
+StubLyraBridge _createPlaybackStubBridge() {
+  final bridge = StubLyraBridge.permissive();
+  final tracks = <Map<String, dynamic>>[
+    {
+      'id': 'trk-001',
+      'pcm_hash':
+          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
+      'title': 'Hotel California',
+      'duration': 432000,
+      'artist_name': 'Eagles',
+      'album_title': 'Hell Freezes Over',
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+    {
+      'id': 'trk-002',
+      'pcm_hash':
+          'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      'title': 'So What',
+      'duration': 562000,
+      'artist_name': 'Miles Davis',
+      'album_title': 'Kind of Blue',
+      'bit_depth': 24,
+      'sample_rate': 192000,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+    {
+      'id': 'trk-003',
+      'pcm_hash':
+          'a591a6d40bf420404a011733cfb7b190d62c65bf0bcda32b57b277d9ad9f146e',
+      'title': 'Giorgio by Moroder',
+      'duration': 544000,
+      'artist_name': 'Daft Punk',
+      'album_title': 'Random Access Memories',
+      'bit_depth': 24,
+      'sample_rate': 88200,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+    {
+      'id': 'trk-004',
+      'pcm_hash':
+          '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae',
+      'title': 'Time',
+      'duration': 413000,
+      'artist_name': 'Pink Floyd',
+      'album_title': 'The Dark Side of the Moon',
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'format': 'WAV',
+    },
+  ];
+  final devices = <Map<String, dynamic>>[
+    {
+      'id': 'default',
+      'name': 'Default System Audio',
+      'is_default': true,
+      'min_channels': 2,
+      'max_channels': 2,
+      'min_sample_rate': 44100,
+      'max_sample_rate': 48000,
+    },
+    {
+      'id': 'usb-dac-01',
+      'name': 'USB Audio DAC (Hi-Res PCM 192kHz)',
+      'is_default': false,
+      'min_channels': 2,
+      'max_channels': 8,
+      'min_sample_rate': 44100,
+      'max_sample_rate': 192000,
+    },
+  ];
+
+  final audioState = <String, dynamic>{
+    'state': 'STOPPED',
+    'file_path': '',
+    'next_file_path': '',
+    'device_id': 'default',
+    'position': 0.0,
+    'duration': 0.0,
+    'volume': 1.0,
+    'buffer_size_frames': 1024,
+    'exclusive_mode': false,
+    'exclusive_mode_active': false,
+  };
+  var engineConfig = EngineConfig.defaults();
+
+  Map<String, dynamic>? findTrack(Map<String, dynamic> params) {
+    final trackId = params['track_id']?.toString() ?? params['id']?.toString();
+    if (trackId != null && trackId.isNotEmpty) {
+      return tracks.where((t) => t['id'] == trackId).firstOrNull;
+    }
+    final pcmHash = params['pcm_hash']?.toString();
+    if (pcmHash != null && pcmHash.isNotEmpty) {
+      return tracks.where((t) => t['pcm_hash'] == pcmHash).firstOrNull;
+    }
+    return null;
+  }
+
+  String pathFor(Map<String, dynamic> params) {
+    final track = findTrack(params);
+    if (track != null) {
+      return '/cas/objects/${track['pcm_hash']}.flac';
+    }
+    final fallback = params['pcm_hash'] ?? params['track_id'] ?? 'unknown';
+    return '/cas/objects/$fallback.flac';
+  }
+
+  Map<String, dynamic> ok(Object? data) => {
+    'code': 200,
+    'status': 'success',
+    'data': data,
+  };
+
+  Map<String, dynamic> page() => ok({
+    'items': tracks.map(Map<String, dynamic>.from).toList(),
+    'total_count': tracks.length,
+    'offset': 0,
+    'limit': 50,
+  });
+
+  bridge.onCommands({
+    'ListTracks': (_) => page(),
+    'library.query_tracks': (_) => page(),
+    'GetTrack': (params) {
+      final track = findTrack(params);
+      if (track == null) {
+        return {
+          'code': 404,
+          'status': 'error',
+          'error': {'type': 'TrackNotFound', 'message': 'Track not found'},
+        };
+      }
+      return ok(Map<String, dynamic>.from(track));
+    },
+    'GetAudioVersions': (params) {
+      final track = findTrack(params);
+      if (track == null) return ok(<Map<String, dynamic>>[]);
+      return ok([
+        {
+          'pcm_hash': track['pcm_hash'],
+          'parent_hash': '',
+          'bit_depth': track['bit_depth'],
+          'sample_rate': track['sample_rate'],
+          'channels': track['channels'],
+          'duration_ms': (track['duration'] as num).toDouble(),
+          'assets': <Map<String, dynamic>>[],
+        },
+      ]);
+    },
+    'GetCollectionCoverTiles': (params) => ok({
+      'entity_id': (params['entity_id'] ?? '').toString(),
+      'entity_type': '',
+      'mode': 'empty',
+      'primary': null,
+      'tiles': <Map<String, dynamic>>[],
+    }),
+    'audio.get_waveform': (params) => ok({
+      'pcm_hash': (params['pcm_hash'] ?? '').toString(),
+      'points': 0,
+      'peaks': <List<double>>[],
+      'rms': <double>[],
+    }),
+    'audio.get_state': (_) => ok(Map<String, dynamic>.from(audioState)),
+    'audio.play': (params) {
+      audioState['state'] = 'PLAYING';
+      audioState['file_path'] = pathFor(params);
+      audioState['position'] =
+          (params['start_position'] as num?)?.toDouble() ?? 0.0;
+      return ok(Map<String, dynamic>.from(audioState));
+    },
+    'audio.queue_next': (params) {
+      final hasTarget =
+          params['track_id'] != null ||
+          params['pcm_hash'] != null ||
+          params['file_hash'] != null;
+      audioState['next_file_path'] = hasTarget ? pathFor(params) : '';
+      return ok({'next_file_path': audioState['next_file_path']});
+    },
+    'audio.pause': (_) {
+      audioState['state'] = 'PAUSED';
+      return ok(Map<String, dynamic>.from(audioState));
+    },
+    'audio.resume': (_) {
+      audioState['state'] = 'PLAYING';
+      return ok(Map<String, dynamic>.from(audioState));
+    },
+    'audio.seek': (params) {
+      audioState['position'] = (params['position'] as num?)?.toDouble() ?? 0.0;
+      return ok(Map<String, dynamic>.from(audioState));
+    },
+    'audio.stop': (_) {
+      audioState['state'] = 'STOPPED';
+      audioState['position'] = 0.0;
+      return ok(Map<String, dynamic>.from(audioState));
+    },
+    'audio.set_volume': (params) {
+      audioState['volume'] = (params['volume'] as num?)?.toDouble() ?? 1.0;
+      return ok({'volume': audioState['volume']});
+    },
+    'audio.list_devices': (_) => ok({
+      'devices': devices.map(Map<String, dynamic>.from).toList(),
+      'current_device_id': audioState['device_id'],
+    }),
+    'audio.set_output_device': (params) {
+      final deviceId = params['device_id']?.toString() ?? 'default';
+      audioState['device_id'] = deviceId;
+      engineConfig = engineConfig.copyWith(
+        audio: engineConfig.audio.copyWith(outputDeviceId: deviceId),
+      );
+      return ok({'device_id': deviceId, 'success': true});
+    },
+    'system.get_config': (_) => ok(engineConfig.toJson()),
+    'system.set_config': (params) {
+      final parsed = EngineConfig.fromJson(params);
+      engineConfig = params.containsKey('storage')
+          ? parsed
+          : parsed.copyWith(storage: engineConfig.storage);
+      audioState['device_id'] = engineConfig.audio.outputDeviceId;
+      return ok(engineConfig.toJson());
+    },
+  });
+
+  return bridge;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('PlaybackQueueController LyraBridge Integration Tests', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late CoreMusicService service;
     late List<Track> tracks;
 
     setUp(() async {
-      bridge = MockLyraBridge();
+      bridge = _createPlaybackStubBridge();
       await bridge.initialize();
       service = CoreMusicService(bridge: bridge);
       tracks = await service.getTracks();
@@ -96,7 +327,7 @@ void main() {
     test(
       'audio.play HTTP error response and thrown exception revert isPlaying to false',
       () async {
-        bridge.registerMockHandler('audio.play', (_) {
+        bridge.onCommand('audio.play', (_) {
           return {
             'code': 404,
             'status': 'error',
@@ -114,7 +345,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(controller.isPlaying, isFalse);
 
-        bridge.registerMockHandler('audio.play', (_) {
+        bridge.onCommand('audio.play', (_) {
           throw Exception('Decode failure');
         });
 
@@ -128,7 +359,7 @@ void main() {
       'ignores stale audio_track_changed while manual audio.play is in flight and syncs state on poll',
       () async {
         final playCompleter = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('audio.play', (_) => playCompleter.future);
+        bridge.onCommand('audio.play', (_) => playCompleter.future);
 
         final controller = PlaybackQueueController(
           bridge: bridge,
@@ -140,7 +371,7 @@ void main() {
         controller.play(tracks[0], contextQueue: tracks.sublist(0, 3));
         expect(controller.currentIndex, equals(0));
 
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_track_changed',
           'data': {'state': 'PLAYING', 'position': 0.0},
         });
@@ -154,7 +385,7 @@ void main() {
         });
         await Future<void>.delayed(const Duration(milliseconds: 10));
 
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.get_state', (_) {
           return {
             'code': 200,
             'status': 'success',
@@ -184,7 +415,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
 
         // audio_seek event updates positionNotifier
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_seek',
           'data': {'position': 32.5},
         });
@@ -195,7 +426,7 @@ void main() {
         );
 
         // audio_volume_changed event invokes callback
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_volume_changed',
           'data': {'volume': 0.42},
         });
@@ -204,7 +435,7 @@ void main() {
 
         // audio_track_changed advances index gaplessly without stopping
         expect(controller.currentIndex, equals(0));
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_track_changed',
           'data': {'state': 'PLAYING', 'position': 0.0},
         });
@@ -213,7 +444,7 @@ void main() {
         expect(controller.isPlaying, isTrue);
 
         // audio_state_changed PAUSED syncs isPlaying
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_state_changed',
           'data': {'state': 'PAUSED', 'position': 12.0},
         });
@@ -222,7 +453,7 @@ void main() {
         expect(controller.positionNotifier.value.inSeconds, equals(12));
 
         // audio_device_unavailable stops playback and reports error
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_device_unavailable',
           'data': {
             'state': 'STOPPED',
@@ -237,7 +468,7 @@ void main() {
         // audio_ended on last track stops cleanly
         controller.playQueueItem(2);
         await Future<void>.delayed(const Duration(milliseconds: 10));
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_ended',
           'data': {'state': 'STOPPED', 'position': 0.0},
         });
@@ -250,7 +481,7 @@ void main() {
       'restarts position polling after STOPPED -> PLAYING audio_state_changed sequence',
       () async {
         var pollCount = 0;
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.get_state', (_) {
           pollCount++;
           return {
             'code': 200,
@@ -271,11 +502,11 @@ void main() {
 
         // Simulate native AudioEngine::play() emitting STOPPED then PLAYING
         // after the audio.play response has already returned.
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_state_changed',
           'data': {'state': 'STOPPED', 'position': 0.0},
         });
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_state_changed',
           'data': {'state': 'PLAYING', 'position': 0.0},
         });
@@ -295,7 +526,7 @@ void main() {
       'restarts position polling after PAUSED -> PLAYING audio_state_changed sequence',
       () async {
         var pollCount = 0;
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.get_state', (_) {
           pollCount++;
           return {
             'code': 200,
@@ -317,7 +548,7 @@ void main() {
         controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
         await Future<void>.delayed(const Duration(milliseconds: 10));
 
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_state_changed',
           'data': {'state': 'PAUSED', 'position': 10.0},
         });
@@ -329,7 +560,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 60));
         expect(pollCount, equals(countWhilePaused));
 
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_state_changed',
           'data': {'state': 'PLAYING', 'position': 10.0},
         });
@@ -348,10 +579,10 @@ void main() {
       'ignores transient STOPPED while audio.play is in flight and preserves concurrent pause',
       () async {
         final playCompleter = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('audio.play', (_) => playCompleter.future);
+        bridge.onCommand('audio.play', (_) => playCompleter.future);
 
         var pauseCalls = 0;
-        bridge.registerMockHandler('audio.pause', (_) {
+        bridge.onCommand('audio.pause', (_) {
           pauseCalls++;
           return {
             'code': 200,
@@ -370,7 +601,7 @@ void main() {
         controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
 
         // Transient STOPPED event from AudioEngine::play() -> stop() arrives while audio.play is in flight.
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_state_changed',
           'data': {'state': 'STOPPED', 'position': 0.0},
         });
@@ -401,9 +632,9 @@ void main() {
       () async {
         final firstPollCompleter = Completer<Map<String, dynamic>>();
         final stopCompleter = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('audio.stop', (_) => stopCompleter.future);
+        bridge.onCommand('audio.stop', (_) => stopCompleter.future);
         var pollCount = 0;
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.get_state', (_) {
           pollCount++;
           if (pollCount == 1) {
             return firstPollCompleter.future;
@@ -452,11 +683,11 @@ void main() {
       () async {
         final playCompleter = Completer<Map<String, dynamic>>();
         final stopCompleter = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('audio.play', (_) => playCompleter.future);
-        bridge.registerMockHandler('audio.stop', (_) => stopCompleter.future);
+        bridge.onCommand('audio.play', (_) => playCompleter.future);
+        bridge.onCommand('audio.stop', (_) => stopCompleter.future);
 
         var pollCount = 0;
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.get_state', (_) {
           pollCount++;
           return {
             'code': 200,
@@ -494,7 +725,7 @@ void main() {
       'continues position polling when removing the currently playing track from queue',
       () async {
         var pollCount = 0;
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.get_state', (_) {
           pollCount++;
           return {
             'code': 200,
@@ -528,10 +759,10 @@ void main() {
       'does not dispatch audio.get_state while audio.play is in flight',
       () async {
         final playCompleter = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('audio.play', (_) => playCompleter.future);
+        bridge.onCommand('audio.play', (_) => playCompleter.future);
 
         var pollCount = 0;
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.get_state', (_) {
           pollCount++;
           return {
             'code': 200,
@@ -556,7 +787,7 @@ void main() {
         expect(controller.isPlaying, isTrue);
 
         // Now complete audio.play and switch audio.get_state to PLAYING.
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.get_state', (_) {
           pollCount++;
           return {
             'code': 200,
@@ -581,7 +812,7 @@ void main() {
       () async {
         final firstPollCompleter = Completer<Map<String, dynamic>>();
         var pollCount = 0;
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.get_state', (_) {
           pollCount++;
           if (pollCount == 1) {
             return firstPollCompleter.future;
@@ -605,7 +836,7 @@ void main() {
         expect(pollCount, equals(1));
 
         // Backend emits PAUSED while the poll is still in flight.
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_state_changed',
           'data': {'state': 'PAUSED', 'position': 10.0},
         });
@@ -633,7 +864,7 @@ void main() {
       'ignores delayed audio_state_changed PLAYING when currentTrack is null after clearQueue',
       () async {
         final stopCompleter = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('audio.stop', (_) => stopCompleter.future);
+        bridge.onCommand('audio.stop', (_) => stopCompleter.future);
 
         final controller = PlaybackQueueController(
           bridge: bridge,
@@ -645,7 +876,7 @@ void main() {
         controller.play(tracks[0], contextQueue: tracks.sublist(0, 2));
         controller.clearQueue();
 
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_state_changed',
           'data': {'state': 'PLAYING', 'position': 3.0},
         });
@@ -661,8 +892,8 @@ void main() {
       'ignores stale audio_ended event while manual audio.play is in flight',
       () async {
         final playCompleter = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('audio.play', (_) => playCompleter.future);
-        bridge.registerMockHandler('audio.get_state', (_) {
+        bridge.onCommand('audio.play', (_) => playCompleter.future);
+        bridge.onCommand('audio.get_state', (_) {
           return {
             'code': 200,
             'status': 'success',
@@ -682,7 +913,7 @@ void main() {
         expect(controller.currentIndex, equals(1));
 
         // Stale audio_ended from outgoing track arrives while audio.play is in flight.
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_ended',
           'data': {'state': 'STOPPED', 'position': 0.0},
         });
@@ -706,11 +937,11 @@ void main() {
       'ignores delayed audio_track_changed and audio_state_changed PAUSED when currentTrack is null',
       () async {
         final stopCompleter = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('audio.stop', (_) => stopCompleter.future);
+        bridge.onCommand('audio.stop', (_) => stopCompleter.future);
 
         var playCalls = 0;
         var resumeCalls = 0;
-        bridge.registerMockHandler('audio.play', (_) {
+        bridge.onCommand('audio.play', (_) {
           playCalls++;
           return {
             'code': 200,
@@ -718,7 +949,7 @@ void main() {
             'data': {'state': 'PLAYING', 'position': 0.0},
           };
         });
-        bridge.registerMockHandler('audio.resume', (_) {
+        bridge.onCommand('audio.resume', (_) {
           resumeCalls++;
           return {
             'code': 200,
@@ -741,7 +972,7 @@ void main() {
         expect(controller.currentTrack, isNull);
 
         // Delayed audio_track_changed after clearQueue must not flip isPlaying to true.
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_track_changed',
           'data': {'state': 'PLAYING', 'position': 2.0},
         });
@@ -751,7 +982,7 @@ void main() {
         expect(controller.positionNotifier.value, equals(Duration.zero));
 
         // Delayed audio_state_changed PAUSED after clearQueue must not poison _backendState or position.
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_state_changed',
           'data': {'state': 'PAUSED', 'position': 15.0},
         });
@@ -788,12 +1019,12 @@ void main() {
         expect(controller.queue[1].id, equals(tracks[3].id));
         expect(controller.queue[2].id, equals(tracks[1].id));
 
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_track_changed',
           'data': {
             'state': 'PLAYING',
             'position': 0.0,
-            'file_path': '/mock/cas/objects/${tracks[1].pcmHash}.flac',
+            'file_path': '/cas/objects/${tracks[1].pcmHash}.flac',
           },
         });
         await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -811,7 +1042,7 @@ void main() {
         String? reportedError;
         var playCalls = 0;
         var resumeCalls = 0;
-        bridge.registerMockHandler('audio.play', (params) {
+        bridge.onCommand('audio.play', (params) {
           playCalls++;
           return {
             'code': 200,
@@ -823,7 +1054,7 @@ void main() {
             },
           };
         });
-        bridge.registerMockHandler('audio.resume', (_) {
+        bridge.onCommand('audio.resume', (_) {
           resumeCalls++;
           return {
             'code': 200,
@@ -844,7 +1075,7 @@ void main() {
         expect(controller.isPlaying, isTrue);
         expect(playCalls, equals(1));
 
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_error',
           'data': {'message': 'Decoder read failure'},
         });
@@ -869,7 +1100,7 @@ void main() {
       () async {
         final commands = <String>[];
         final playedTrackIds = <String>[];
-        bridge.registerMockHandler('audio.play', (params) {
+        bridge.onCommand('audio.play', (params) {
           commands.add('audio.play');
           playedTrackIds.add(params['track_id']?.toString() ?? '');
           return {
@@ -878,7 +1109,7 @@ void main() {
             'data': {'state': 'PLAYING', 'position': 0.0},
           };
         });
-        bridge.registerMockHandler('audio.pause', (_) {
+        bridge.onCommand('audio.pause', (_) {
           commands.add('audio.pause');
           return {
             'code': 200,
@@ -886,7 +1117,7 @@ void main() {
             'data': {'state': 'PAUSED', 'position': 10.0},
           };
         });
-        bridge.registerMockHandler('audio.stop', (_) {
+        bridge.onCommand('audio.stop', (_) {
           commands.add('audio.stop');
           return {
             'code': 200,
@@ -894,7 +1125,7 @@ void main() {
             'data': {'state': 'STOPPED', 'position': 0.0},
           };
         });
-        bridge.registerMockHandler('audio.resume', (_) {
+        bridge.onCommand('audio.resume', (_) {
           commands.add('audio.resume');
           return {
             'code': 200,
@@ -933,7 +1164,7 @@ void main() {
       'M12: RepeatMode.one allows manual next/previous while audio_ended still repeats current track',
       () async {
         final playedTrackIds = <String>[];
-        bridge.registerMockHandler('audio.play', (params) {
+        bridge.onCommand('audio.play', (params) {
           playedTrackIds.add(params['track_id']?.toString() ?? '');
           return {
             'code': 200,
@@ -953,7 +1184,7 @@ void main() {
         controller.setRepeatMode(RepeatMode.one);
 
         // Automatic completion (audio_ended) repeats tracks[0]
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_ended',
           'data': {'state': 'STOPPED'},
         });
@@ -984,7 +1215,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = MockLyraBridge();
+        final bridge = _createPlaybackStubBridge();
         await bridge.initialize();
         addTearDown(bridge.dispose);
 
@@ -1069,7 +1300,7 @@ void main() {
         expect(audioDeviceController.currentDeviceId, equals('default'));
 
         // 4. audio_device_unavailable event displays LyraToastController toast
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_device_unavailable',
           'data': {
             'state': 'STOPPED',
@@ -1091,7 +1322,7 @@ void main() {
     test(
       'unresolved audio_track_changed does not force PLAYING or reset position while paused',
       () async {
-        final bridge = MockLyraBridge();
+        final bridge = _createPlaybackStubBridge();
         await bridge.initialize();
         addTearDown(bridge.dispose);
         final service = CoreMusicService(bridge: bridge);
@@ -1112,9 +1343,12 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 25));
 
         expect(controller.isPlaying, isFalse);
-        expect(controller.positionNotifier.value, equals(const Duration(seconds: 30)));
+        expect(
+          controller.positionNotifier.value,
+          equals(const Duration(seconds: 30)),
+        );
 
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_track_changed',
           'data': {
             'file_path': '/cas/objects/removed/missing_track.flac',
@@ -1136,7 +1370,7 @@ void main() {
     test(
       'unresolved audio_track_changed stops playback when backend confirms missing track is PLAYING',
       () async {
-        final bridge = MockLyraBridge();
+        final bridge = _createPlaybackStubBridge();
         await bridge.initialize();
         addTearDown(bridge.dispose);
         final service = CoreMusicService(bridge: bridge);
@@ -1157,7 +1391,7 @@ void main() {
         controller.seek(const Duration(seconds: 30));
         await Future<void>.delayed(const Duration(milliseconds: 25));
 
-        bridge.registerMockHandler('audio.get_state', (_) async {
+        bridge.onCommand('audio.get_state', (_) async {
           return {
             'code': 200,
             'data': {
@@ -1168,17 +1402,17 @@ void main() {
             },
           };
         });
-        bridge.registerMockHandler('audio.stop', (_) async {
+        bridge.onCommand('audio.stop', (_) async {
           stopCount++;
-          return {'code': 200, 'data': {'state': 'STOPPED'}};
+          return {
+            'code': 200,
+            'data': {'state': 'STOPPED'},
+          };
         });
 
-        bridge.emitMockEvent({
+        bridge.emitEvent({
           'event': 'audio_track_changed',
-          'data': {
-            'file_path': missingPath,
-            'duration': 180.0,
-          },
+          'data': {'file_path': missingPath, 'duration': 180.0},
         });
         await Future<void>.delayed(const Duration(milliseconds: 50));
 

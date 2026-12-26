@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -26,8 +26,269 @@ import 'package:ui/features/shell/sidebar.dart';
 import 'package:ui/features/works/work_detail_view.dart';
 import 'package:ui/features/works/works_view.dart';
 
+import 'helpers/stub_lyra_bridge.dart';
+
+StubLyraBridge _createSyncTestBridge() {
+  final bridge = StubLyraBridge.permissive();
+  var workSeq = 2;
+  var playlistSeq = 1;
+
+  final works = <Map<String, dynamic>>[
+    {
+      'id': 'wrk-001',
+      'title': 'So What',
+      'composer': 'Miles Davis',
+      'composition_start_year': 1959,
+      'composition_end_year': 1959,
+      'composition_date_text': '1959',
+      'iswc': 'T-070.123.456-7',
+    },
+    {
+      'id': 'wrk-002',
+      'title': 'Hotel California',
+      'composer': 'Don Felder, Don Henley, Glenn Frey',
+      'lyricist': 'Don Henley, Glenn Frey',
+      'composition_start_year': 1976,
+      'composition_end_year': 1976,
+      'composition_date_text': '1976',
+      'iswc': 'T-070.789.012-3',
+    },
+  ];
+  final tracks = <Map<String, dynamic>>[
+    {
+      'id': 'trk-001',
+      'pcm_hash':
+          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
+      'work_id': 'wrk-002',
+      'work_title': 'Hotel California',
+      'title': 'Hotel California (Live on MTV 1994)',
+      'recording_year': 1994,
+      'duration': 432000,
+      'track_number': 6,
+      'disc_number': 1,
+      'genre': 'Classic Rock',
+      'artist_name': 'Eagles',
+      'album_title': 'Hell Freezes Over',
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+    {
+      'id': 'trk-002',
+      'pcm_hash':
+          'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      'work_id': 'wrk-001',
+      'work_title': 'So What',
+      'title': 'So What',
+      'recording_year': 1959,
+      'duration': 562000,
+      'track_number': 1,
+      'disc_number': 1,
+      'genre': 'Modal Jazz',
+      'artist_name': 'Miles Davis',
+      'album_title': 'Kind of Blue',
+      'bit_depth': 24,
+      'sample_rate': 192000,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+  ];
+  final playlists = <Map<String, dynamic>>[
+    {
+      'id': 'pl-001',
+      'title': 'Audiophile Reference',
+      'description': 'High-resolution studio reference samples',
+    },
+  ];
+  final playlistTracks = <String, List<String>>{
+    'pl-001': ['trk-001'],
+  };
+
+  Map<String, dynamic> ok(Object? data, {int code = 200}) => {
+    'code': code,
+    'status': 'success',
+    'data': data,
+  };
+
+  Map<String, dynamic> page(
+    List<Map<String, dynamic>> rows,
+    Map<String, dynamic> params,
+    List<String> searchKeys,
+  ) {
+    final search = (params['search'] ?? '').toString().trim().toLowerCase();
+    final filtered = search.isEmpty
+        ? rows
+        : rows
+              .where(
+                (r) => searchKeys.any(
+                  (k) => (r[k]?.toString() ?? '').toLowerCase().contains(search),
+                ),
+              )
+              .toList();
+    final offset = ((params['offset'] as num?)?.toInt() ?? 0).clamp(
+      0,
+      filtered.length,
+    );
+    final limit = ((params['limit'] as num?)?.toInt() ?? 50).clamp(1, 1000);
+    final end = (offset + limit).clamp(0, filtered.length);
+    return {
+      'items': filtered
+          .sublist(offset, end)
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList(),
+      'total_count': filtered.length,
+      'offset': offset,
+      'limit': limit,
+    };
+  }
+
+  Map<String, dynamic> requireById(
+    List<Map<String, dynamic>> rows,
+    String id,
+    String label,
+  ) {
+    final hit = rows.where((r) => r['id'] == id).firstOrNull;
+    if (hit == null) {
+      throw LyraBridgeException('$label not found: $id', code: 404);
+    }
+    return hit;
+  }
+
+  bridge.onCommands({
+    'ListTracks': (p) => ok(page(tracks, p, ['title', 'artist_name', 'album_title'])),
+    'GetTrack': (p) =>
+        ok(Map<String, dynamic>.from(requireById(tracks, p['id'].toString(), 'Track'))),
+    'library.query_tracks': (p) {
+      final workId = (p['work_id'] ?? '').toString();
+      final playlistId = (p['playlist_id'] ?? '').toString();
+      final playlistIds = playlistId.isEmpty
+          ? null
+          : (playlistTracks[playlistId] ?? const <String>[]).toSet();
+      final filtered = tracks.where((t) {
+        if (workId.isNotEmpty && t['work_id'] != workId) return false;
+        if (playlistIds != null && !playlistIds.contains(t['id'])) return false;
+        return true;
+      }).toList();
+      return ok(page(filtered, p, ['title', 'artist_name', 'album_title']));
+    },
+    'UpdateTrack': (p) {
+      final track = requireById(tracks, p['id'].toString(), 'Track');
+      if (p.containsKey('work_id')) {
+        final rawWorkId = p['work_id']?.toString();
+        if (rawWorkId == null || rawWorkId.isEmpty) {
+          track['work_id'] = null;
+          track['work_title'] = null;
+        } else {
+          final work = requireById(works, rawWorkId, 'Work');
+          track['work_id'] = work['id'];
+          track['work_title'] = work['title'];
+        }
+      }
+      if (p.containsKey('title')) {
+        track['title'] = p['title'];
+      }
+      return ok(Map<String, dynamic>.from(track));
+    },
+    'ListWorks': (p) => ok(page(works, p, ['title', 'composer', 'iswc'])),
+    'GetWork': (p) =>
+        ok(Map<String, dynamic>.from(requireById(works, p['id'].toString(), 'Work'))),
+    'CreateWork': (p) {
+      workSeq++;
+      final work = <String, dynamic>{
+        'id': 'wrk-${workSeq.toString().padLeft(3, '0')}',
+        'title': p['title']?.toString() ?? '',
+        'composer': p['composer'],
+        'lyricist': p['lyricist'],
+        'iswc': p['iswc'],
+      };
+      works.add(work);
+      return ok(Map<String, dynamic>.from(work), code: 201);
+    },
+    'UpdateWork': (p) {
+      final work = requireById(works, p['id'].toString(), 'Work');
+      if (p.containsKey('title')) {
+        work['title'] = p['title'];
+        for (final t in tracks) {
+          if (t['work_id'] == work['id']) {
+            t['work_title'] = work['title'];
+          }
+        }
+      }
+      if (p.containsKey('composer')) work['composer'] = p['composer'];
+      if (p.containsKey('lyricist')) work['lyricist'] = p['lyricist'];
+      if (p.containsKey('iswc')) work['iswc'] = p['iswc'];
+      return ok(Map<String, dynamic>.from(work));
+    },
+    'DeleteWork': (p) {
+      final id = p['id'].toString();
+      works.removeWhere((w) => w['id'] == id);
+      for (final t in tracks) {
+        if (t['work_id'] == id) {
+          t['work_id'] = null;
+          t['work_title'] = null;
+        }
+      }
+      return ok({'id': id});
+    },
+    'ListPlaylists': (p) => ok(page(playlists, p, ['title', 'description'])),
+    'GetPlaylist': (p) => ok(
+      Map<String, dynamic>.from(
+        requireById(playlists, p['id'].toString(), 'Playlist'),
+      ),
+    ),
+    'CreatePlaylist': (p) {
+      playlistSeq++;
+      final id = 'pl-${playlistSeq.toString().padLeft(3, '0')}';
+      final playlist = <String, dynamic>{
+        'id': id,
+        'title': p['title']?.toString() ?? '',
+        'description': p['description'],
+      };
+      playlists.add(playlist);
+      playlistTracks[id] = <String>[];
+      return ok(Map<String, dynamic>.from(playlist), code: 201);
+    },
+    'UpdatePlaylist': (p) {
+      final playlist = requireById(playlists, p['id'].toString(), 'Playlist');
+      if (p.containsKey('title')) playlist['title'] = p['title'];
+      if (p.containsKey('description')) {
+        playlist['description'] = p['description'];
+      }
+      return ok(Map<String, dynamic>.from(playlist));
+    },
+    'DeletePlaylist': (p) {
+      final id = p['id'].toString();
+      playlists.removeWhere((pl) => pl['id'] == id);
+      playlistTracks.remove(id);
+      return ok({'id': id});
+    },
+    'GetPlaylistTracks': (p) {
+      final id = p['playlist_id'].toString();
+      return ok(List<String>.from(playlistTracks[id] ?? const <String>[]));
+    },
+    'AddPlaylistTrack': (p) {
+      final id = p['playlist_id'].toString();
+      final trackId = p['track_id'].toString();
+      final list = playlistTracks.putIfAbsent(id, () => <String>[]);
+      if (!list.contains(trackId)) {
+        list.add(trackId);
+      }
+      return ok({'playlist_id': id, 'track_id': trackId}, code: 201);
+    },
+    'RemovePlaylistTrack': (p) {
+      final id = p['playlist_id'].toString();
+      final trackId = p['track_id'].toString();
+      playlistTracks[id]?.remove(trackId);
+      return ok({'playlist_id': id, 'track_id': trackId});
+    },
+  });
+
+  return bridge;
+}
+
 class _StaleWorkRefreshService extends CoreMusicService {
-  _StaleWorkRefreshService() : super(bridge: MockLyraBridge());
+  _StaleWorkRefreshService() : super(bridge: _createSyncTestBridge());
 
   int _getWorksCalls = 0;
   Completer<List<Work>>? pendingRefresh;
@@ -48,7 +309,7 @@ class _StaleWorkRefreshService extends CoreMusicService {
 }
 
 class _FailingTrackWorkLinkService extends CoreMusicService {
-  _FailingTrackWorkLinkService() : super(bridge: MockLyraBridge());
+  _FailingTrackWorkLinkService() : super(bridge: _createSyncTestBridge());
 
   @override
   Future<Track> updateTrackWork(String trackId, String? workId) async {
@@ -57,7 +318,7 @@ class _FailingTrackWorkLinkService extends CoreMusicService {
 }
 
 class _PartialBatchPlaylistService extends CoreMusicService {
-  _PartialBatchPlaylistService() : super(bridge: MockLyraBridge());
+  _PartialBatchPlaylistService() : super(bridge: _createSyncTestBridge());
 
   final List<String> addCalls = [];
   bool failSecondTrackOnce = true;
@@ -75,7 +336,7 @@ class _PartialBatchPlaylistService extends CoreMusicService {
 }
 
 class _FailingCreatePlaylistService extends CoreMusicService {
-  _FailingCreatePlaylistService() : super(bridge: MockLyraBridge());
+  _FailingCreatePlaylistService() : super(bridge: _createSyncTestBridge());
 
   @override
   Future<Playlist> createPlaylist({
@@ -88,7 +349,8 @@ class _FailingCreatePlaylistService extends CoreMusicService {
 }
 
 class _UnlabeledWorkRefreshFailureService extends CoreMusicService {
-  _UnlabeledWorkRefreshFailureService() : super(bridge: MockLyraBridge());
+  _UnlabeledWorkRefreshFailureService()
+    : super(bridge: _createSyncTestBridge());
 
   bool failNextGetWorks = false;
 
@@ -121,7 +383,8 @@ class _UnlabeledWorkRefreshFailureService extends CoreMusicService {
 Widget _buildShell({MusicService? service}) {
   final themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
   const factory = ShadcnFactory();
-  final musicService = service ?? CoreMusicService(bridge: MockLyraBridge());
+  final musicService =
+      service ?? CoreMusicService(bridge: _createSyncTestBridge());
 
   return ShadApp(
     title: 'Lyra Sync Test',

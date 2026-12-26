@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/core/models/audio_version_comparison.dart';
+import 'package:ui/features/cas_pool/models/engine_config.dart';
+import 'helpers/native_test_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -86,80 +91,507 @@ class _RecordingAudioLinkService extends CoreMusicService {
   }
 }
 
+Future<Map<String, dynamic>> _dispatchAllowError(
+  NativeTestBridge native,
+  String command,
+  Map<String, dynamic> params,
+) async {
+  try {
+    return await native.executeCommand(command, params);
+  } on LyraBridgeException catch (e) {
+    return e.details ??
+        {
+          'code': e.code ?? 500,
+          'status': 'error',
+          'error': {'message': e.message},
+        };
+  }
+}
+
+void _writeSilenceWav(File file) {
+  const sampleRate = 44100;
+  const channels = 1;
+  const bitDepth = 16;
+  const sampleCount = 4410;
+  const blockAlign = channels * (bitDepth ~/ 8);
+  const byteRate = sampleRate * blockAlign;
+  const dataSize = sampleCount * blockAlign;
+  final bytes = ByteData(44 + dataSize);
+
+  void writeAscii(int offset, String value) {
+    for (var i = 0; i < value.length; i++) {
+      bytes.setUint8(offset + i, value.codeUnitAt(i));
+    }
+  }
+
+  writeAscii(0, 'RIFF');
+  bytes.setUint32(4, 36 + dataSize, Endian.little);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  bytes.setUint32(16, 16, Endian.little);
+  bytes.setUint16(20, 1, Endian.little);
+  bytes.setUint16(22, channels, Endian.little);
+  bytes.setUint32(24, sampleRate, Endian.little);
+  bytes.setUint32(28, byteRate, Endian.little);
+  bytes.setUint16(32, blockAlign, Endian.little);
+  bytes.setUint16(34, bitDepth, Endian.little);
+  writeAscii(36, 'data');
+  bytes.setUint32(40, dataSize, Endian.little);
+  file.writeAsBytesSync(bytes.buffer.asUint8List());
+}
+
+StubLyraBridge _createAudioStarStubBridge({
+  Future<void> Function()? onUpdateAudio,
+  Future<void>? Function(String pcmHash)? onGetAudioVersions,
+}) {
+  final bridge = StubLyraBridge.permissive();
+  final audios = <String, Map<String, dynamic>>{};
+  final assets = <String, Map<String, dynamic>>{};
+  final audioAssets = <String, List<String>>{};
+  final tracks = <String, Map<String, dynamic>>{};
+  var nextTrackSeq = 1;
+  var nextIngestSeq = 1;
+
+  Map<String, dynamic> ok(Object? data, {int code = 200}) => {
+    'code': code,
+    'status': 'success',
+    'data': data,
+  };
+
+  Map<String, dynamic> err(int code, String type, String message) => {
+    'code': code,
+    'status': 'error',
+    'error': {'type': type, 'message': message},
+  };
+
+  String formatForMime(String mime) {
+    final lower = mime.toLowerCase();
+    if (lower.contains('wav')) return 'WAV';
+    if (lower.contains('mpeg') || lower.contains('mp3')) return 'MP3';
+    if (lower.contains('flac')) return 'FLAC';
+    return 'FLAC';
+  }
+
+  Map<String, dynamic> hydrateAudio(String pcmHash) {
+    final row = Map<String, dynamic>.from(audios[pcmHash]!);
+    final fileHashes = audioAssets[pcmHash] ?? const <String>[];
+    row['assets'] = fileHashes
+        .where(assets.containsKey)
+        .map((h) => Map<String, dynamic>.from(assets[h]!))
+        .toList();
+    return row;
+  }
+
+  String rootOf(String pcmHash) {
+    var current = pcmHash;
+    final seen = <String>{};
+    while (seen.add(current)) {
+      final parent = (audios[current]?['parent_hash']?.toString() ?? '').trim();
+      if (parent.isEmpty || !audios.containsKey(parent)) return current;
+      current = parent;
+    }
+    return current;
+  }
+
+  List<Map<String, dynamic>> familyVersions(String pcmHash) {
+    if (!audios.containsKey(pcmHash)) return const [];
+    final root = rootOf(pcmHash);
+    final result = <Map<String, dynamic>>[hydrateAudio(root)];
+    final children =
+        audios.keys
+            .where(
+              (h) =>
+                  h != root &&
+                  (audios[h]!['parent_hash']?.toString() ?? '') == root,
+            )
+            .toList()
+          ..sort();
+    for (final child in children) {
+      result.add(hydrateAudio(child));
+    }
+    return result;
+  }
+
+  bool hasChildren(String pcmHash) =>
+      audios.values.any((a) => (a['parent_hash']?.toString() ?? '') == pcmHash);
+
+  bool hasBoundTrack(String pcmHash) => tracks.values.any(
+    (t) => (t['pcm_hash']?.toString() ?? '').trim() == pcmHash,
+  );
+
+  Map<String, dynamic> hydrateTrack(Map<String, dynamic> raw) {
+    final copy = Map<String, dynamic>.from(raw);
+    final pcm = (copy['pcm_hash']?.toString() ?? '').trim();
+    if (pcm.isNotEmpty && audios.containsKey(pcm)) {
+      final audio = audios[pcm]!;
+      copy['bit_depth'] ??= audio['bit_depth'];
+      copy['sample_rate'] ??= audio['sample_rate'];
+      copy['channels'] ??= audio['channels'];
+      final family = familyVersions(pcm);
+      copy['version_count'] = family.length;
+      final fileHashes = audioAssets[pcm] ?? const <String>[];
+      if (fileHashes.isNotEmpty && assets.containsKey(fileHashes.first)) {
+        copy['format'] ??= formatForMime(
+          assets[fileHashes.first]!['mime_type']?.toString() ?? '',
+        );
+      }
+    }
+    return copy;
+  }
+
+  final engineConfig = EngineConfig.defaults();
+
+  bridge.onCommands({
+    'CreateAudio': (params) {
+      final pcm = (params['pcm_hash']?.toString() ?? '').trim();
+      final parent = (params['parent_hash']?.toString() ?? '').trim();
+      if (audios.containsKey(pcm)) {
+        return err(409, 'Conflict', 'Audio already exists: $pcm');
+      }
+      if (parent.isNotEmpty) {
+        final parentRow = audios[parent];
+        if (parentRow == null) {
+          return err(404, 'AudioNotFound', 'Parent Audio not found: $parent');
+        }
+        if ((parentRow['parent_hash']?.toString() ?? '').isNotEmpty) {
+          return err(409, 'Conflict', 'Star topology violation: grandchild');
+        }
+      }
+      audios[pcm] = {
+        'pcm_hash': pcm,
+        'parent_hash': parent,
+        'sample_rate': (params['sample_rate'] as num?)?.toInt() ?? 44100,
+        'bit_depth': (params['bit_depth'] as num?)?.toInt() ?? 16,
+        'channels': (params['channels'] as num?)?.toInt() ?? 2,
+        'quality_score': (params['quality_score'] as num?)?.toInt() ?? 0,
+        'duration': (params['duration'] as num?)?.toDouble() ?? 180.0,
+      };
+      return ok({'pcm_hash': pcm}, code: 201);
+    },
+    'GetAudio': (params) {
+      final pcm = (params['pcm_hash']?.toString() ?? '').trim();
+      if (!audios.containsKey(pcm)) {
+        return err(404, 'AudioNotFound', 'Audio not found: $pcm');
+      }
+      return ok(hydrateAudio(pcm));
+    },
+    'UpdateAudio': (params) async {
+      if (onUpdateAudio != null) {
+        await onUpdateAudio();
+      }
+      final pcm = (params['pcm_hash']?.toString() ?? '').trim();
+      final row = audios[pcm];
+      if (row == null) {
+        return err(404, 'AudioNotFound', 'Audio not found: $pcm');
+      }
+      if (params.containsKey('parent_hash')) {
+        final newParent = (params['parent_hash']?.toString() ?? '').trim();
+        final currentParent = (row['parent_hash']?.toString() ?? '').trim();
+        if (newParent.isNotEmpty) {
+          if (newParent == pcm) {
+            return err(409, 'Conflict', 'Star topology violation: self parent');
+          }
+          final parentRow = audios[newParent];
+          if (parentRow == null) {
+            return err(
+              404,
+              'AudioNotFound',
+              'Parent Audio not found: $newParent',
+            );
+          }
+          if ((parentRow['parent_hash']?.toString() ?? '').isNotEmpty) {
+            return err(409, 'Conflict', 'Star topology violation: grandchild');
+          }
+          if (hasChildren(pcm)) {
+            return err(409, 'Conflict', 'Star topology violation: has child');
+          }
+          if (currentParent.isNotEmpty && currentParent != newParent) {
+            return err(
+              409,
+              'Conflict',
+              'Star topology violation: already linked',
+            );
+          }
+          if (hasBoundTrack(pcm)) {
+            return err(409, 'Conflict', 'Audio conflict: track bound');
+          }
+        }
+        row['parent_hash'] = newParent;
+      }
+      return ok({'pcm_hash': pcm});
+    },
+    'GetAudioVersions': (params) async {
+      var pcm = (params['pcm_hash']?.toString() ?? '').trim();
+      if (pcm.isEmpty) {
+        final trackId = (params['track_id']?.toString() ?? '').trim();
+        pcm = (tracks[trackId]?['pcm_hash']?.toString() ?? '').trim();
+      }
+      if (onGetAudioVersions != null && pcm.isNotEmpty) {
+        final wait = onGetAudioVersions(pcm);
+        if (wait != null) {
+          await wait;
+        }
+      }
+      if (pcm.isEmpty || !audios.containsKey(pcm)) {
+        return ok(<Map<String, dynamic>>[]);
+      }
+      return ok(familyVersions(pcm));
+    },
+    'audio.set_family_root': (params) {
+      final newRoot = (params['pcm_hash']?.toString() ?? '').trim();
+      if (!audios.containsKey(newRoot)) {
+        return err(404, 'AudioNotFound', 'Audio not found: $newRoot');
+      }
+      final prevRoot = rootOf(newRoot);
+      final members = audios.keys.where((h) => rootOf(h) == prevRoot).toList();
+      for (final h in members) {
+        audios[h]!['parent_hash'] = h == newRoot ? '' : newRoot;
+      }
+      return ok({
+        'root_pcm_hash': newRoot,
+        'previous_root_pcm_hash': prevRoot,
+        'versions': familyVersions(newRoot),
+      });
+    },
+    'audio.compare_versions': (params) {
+      final trackId = (params['track_id']?.toString() ?? '').trim();
+      final pcmList = params['pcm_hashes'] is List
+          ? (params['pcm_hashes'] as List).map((e) => e.toString()).toList()
+          : <String>[];
+      final targetPcm = trackId.isNotEmpty
+          ? (tracks[trackId]?['pcm_hash']?.toString() ?? '')
+          : (pcmList.isNotEmpty ? pcmList.first : '');
+      final versions = targetPcm.isNotEmpty
+          ? familyVersions(targetPcm)
+          : <Map<String, dynamic>>[];
+      final candidates =
+          versions.map((v) {
+            final assetList = (v['assets'] as List)
+                .cast<Map<String, dynamic>>();
+            final mime = assetList.isEmpty
+                ? ''
+                : (assetList.first['mime_type']?.toString() ?? '');
+            final fileSize = assetList.isEmpty
+                ? 0
+                : ((assetList.first['file_size'] as num?)?.toInt() ?? 0);
+            final format = formatForMime(mime);
+            return {
+              'pcm_hash': v['pcm_hash'],
+              'format': format,
+              'quality_score': v['quality_score'] ?? 0,
+              'is_lossless': format == 'FLAC' || format == 'WAV',
+              'file_size': fileSize,
+              'is_master': (v['parent_hash']?.toString() ?? '').isEmpty,
+            };
+          }).toList()..sort(
+            (a, b) => (b['quality_score'] as int).compareTo(
+              a['quality_score'] as int,
+            ),
+          );
+      return ok({
+        'recommended_master': candidates.isEmpty
+            ? ''
+            : candidates.first['pcm_hash'],
+        'versions': candidates,
+      });
+    },
+    'CreateAsset': (params) {
+      final fileHash = (params['file_hash']?.toString() ?? '').trim();
+      final pcm = (params['pcm_hash']?.toString() ?? '').trim();
+      assets[fileHash] = {
+        'file_hash': fileHash,
+        'mime_type': params['mime_type']?.toString() ?? 'audio/flac',
+        'asset_type': params['asset_type']?.toString() ?? 'audio',
+        'file_size': (params['file_size'] as num?)?.toInt() ?? 0,
+        'created_at': '2026-01-01T00:00:00Z',
+      };
+      if (pcm.isNotEmpty) {
+        audioAssets.putIfAbsent(pcm, () => []).add(fileHash);
+      }
+      return ok({'file_hash': fileHash}, code: 201);
+    },
+    'GetAsset': (params) {
+      final fileHash = (params['file_hash']?.toString() ?? '').trim();
+      final asset = assets[fileHash];
+      if (asset == null) {
+        return err(404, 'AssetNotFound', 'Asset not found: $fileHash');
+      }
+      return ok(Map<String, dynamic>.from(asset));
+    },
+    'IngestAsset': (params) {
+      final id = nextIngestSeq++;
+      final fileHash = (id.toString().padLeft(2, '0')) * 32;
+      final pcmHash = ('${id + 90}'.padLeft(2, '0')) * 32;
+      final asset = {
+        'file_hash': fileHash,
+        'asset_type': 'audio',
+        'mime_type': 'audio/flac',
+        'file_size': 32000000,
+        'created_at': '2026-01-01T00:00:00Z',
+      };
+      final audio = {
+        'pcm_hash': pcmHash,
+        'parent_hash': '',
+        'sample_rate': 96000,
+        'bit_depth': 24,
+        'channels': 2,
+        'quality_score': 92,
+        'duration': 180.0,
+      };
+      assets[fileHash] = asset;
+      audios[pcmHash] = audio;
+      audioAssets[pcmHash] = [fileHash];
+      return ok({'asset': asset, 'audio': audio, 'already_existed': false});
+    },
+    'CreateTrack': (params) {
+      final id = 'trk-${nextTrackSeq++}';
+      tracks[id] = {
+        'id': id,
+        'title': params['title']?.toString() ?? '',
+        'pcm_hash': (params['pcm_hash']?.toString() ?? '').trim(),
+        'duration': (params['duration'] as num?)?.toInt() ?? 180000,
+      };
+      return ok({'id': id}, code: 201);
+    },
+    'GetTrack': (params) {
+      final id = (params['id']?.toString() ?? '').trim();
+      final row = tracks[id];
+      if (row == null) {
+        return err(404, 'TrackNotFound', 'Track not found: $id');
+      }
+      return ok(hydrateTrack(row));
+    },
+    'ListTracks': (_) {
+      final items = tracks.values.map(hydrateTrack).toList();
+      return ok({
+        'items': items,
+        'total_count': items.length,
+        'offset': 0,
+        'limit': 50,
+      });
+    },
+    'library.query_tracks': (_) {
+      final items = tracks.values.map(hydrateTrack).toList();
+      return ok({
+        'items': items,
+        'total_count': items.length,
+        'offset': 0,
+        'limit': 50,
+      });
+    },
+    'track.get_by_pcm_hash': (params) {
+      final pcm = (params['pcm_hash']?.toString() ?? '').trim();
+      final matches = tracks.values
+          .where((t) => (t['pcm_hash']?.toString() ?? '').trim() == pcm)
+          .map(hydrateTrack)
+          .toList();
+      return ok({'tracks': matches});
+    },
+    'GetCollectionCoverTiles': (params) => ok({
+      'entity_id': (params['entity_id'] ?? '').toString(),
+      'entity_type': '',
+      'mode': 'empty',
+      'primary': null,
+      'tiles': <Map<String, dynamic>>[],
+    }),
+    'audio.get_waveform': (params) => ok({
+      'pcm_hash': (params['pcm_hash'] ?? '').toString(),
+      'points': 0,
+      'peaks': <List<double>>[],
+      'rms': <double>[],
+    }),
+    'audio.play': (params) => ok({
+      'state': 'PLAYING',
+      'position': 0.0,
+      'file_path': '/cas/${params['track_id'] ?? params['pcm_hash']}',
+    }),
+    'audio.queue_next': (_) => ok({'next_file_path': ''}),
+    'audio.pause': (_) => ok({'state': 'PAUSED'}),
+    'audio.resume': (_) => ok({'state': 'PLAYING'}),
+    'audio.seek': (params) => ok({'position': params['position'] ?? 0.0}),
+    'audio.stop': (_) => ok({'state': 'STOPPED', 'position': 0.0}),
+    'system.get_config': (_) => ok(engineConfig.toJson()),
+  });
+
+  return bridge;
+}
+
 void main() {
   test(
-    'MockLyraBridge enforces star topology (409/404) and setFamilyRoot',
+    'Core enforces star topology (409/404) and setFamilyRoot',
     () async {
-      final bridge = MockLyraBridge();
-      await bridge.initialize();
+      final native = await NativeTestBridge.create();
+      addTearDown(native.dispose);
 
-      final r1 = await bridge.executeCommand('CreateAudio', {
-        'pcm_hash': 'mock-star-root',
+      final r1 = await _dispatchAllowError(native, 'CreateAudio', {
+        'pcm_hash': 'core-star-root',
         'sample_rate': 44100,
         'bit_depth': 16,
         'quality_score': 70,
       });
       expect(r1['code'], 201);
 
-      final dup = await bridge.executeCommand('CreateAudio', {
-        'pcm_hash': 'mock-star-root',
+      final dup = await _dispatchAllowError(native, 'CreateAudio', {
+        'pcm_hash': 'core-star-root',
       });
       expect(dup['code'], 409);
 
-      final missingParent = await bridge.executeCommand('CreateAudio', {
-        'pcm_hash': 'mock-star-orphan',
+      final missingParent = await _dispatchAllowError(native, 'CreateAudio', {
+        'pcm_hash': 'core-star-orphan',
         'parent_hash': 'nonexistent-root',
       });
       expect(missingParent['code'], 404);
 
-      final c1 = await bridge.executeCommand('CreateAudio', {
-        'pcm_hash': 'mock-star-child-a',
-        'parent_hash': 'mock-star-root',
+      final c1 = await _dispatchAllowError(native, 'CreateAudio', {
+        'pcm_hash': 'core-star-child-a',
+        'parent_hash': 'core-star-root',
         'sample_rate': 96000,
         'bit_depth': 24,
         'quality_score': 97,
       });
       expect(c1['code'], 201);
 
-      final c2 = await bridge.executeCommand('CreateAudio', {
-        'pcm_hash': 'mock-star-child-b',
-        'parent_hash': 'mock-star-root',
+      final c2 = await _dispatchAllowError(native, 'CreateAudio', {
+        'pcm_hash': 'core-star-child-b',
+        'parent_hash': 'core-star-root',
         'sample_rate': 48000,
         'bit_depth': 16,
         'quality_score': 82,
       });
       expect(c2['code'], 201);
 
-      final gc = await bridge.executeCommand('CreateAudio', {
-        'pcm_hash': 'mock-star-gc',
-        'parent_hash': 'mock-star-child-a',
+      final gc = await _dispatchAllowError(native, 'CreateAudio', {
+        'pcm_hash': 'core-star-gc',
+        'parent_hash': 'core-star-child-a',
       });
       expect(gc['code'], 409);
 
-      final promoted = await bridge.executeCommand('audio.set_family_root', {
-        'pcm_hash': 'mock-star-child-a',
+      final promoted = await native.executeCommand('audio.set_family_root', {
+        'pcm_hash': 'core-star-child-a',
       });
       expect(promoted['code'], 200);
       final data = promoted['data'] as Map<String, dynamic>;
-      expect(data['root_pcm_hash'], 'mock-star-child-a');
-      expect(data['previous_root_pcm_hash'], 'mock-star-root');
+      expect(data['root_pcm_hash'], 'core-star-child-a');
+      expect(data['previous_root_pcm_hash'], 'core-star-root');
       final versions = (data['versions'] as List).cast<Map<String, dynamic>>();
-      expect(versions.first['pcm_hash'], 'mock-star-child-a');
+      expect(versions.first['pcm_hash'], 'core-star-child-a');
       final parentByHash = {
         for (final v in versions) v['pcm_hash']: v['parent_hash'],
       };
       expect(parentByHash, {
-        'mock-star-child-a': '',
-        'mock-star-root': 'mock-star-child-a',
-        'mock-star-child-b': 'mock-star-child-a',
+        'core-star-child-a': '',
+        'core-star-root': 'core-star-child-a',
+        'core-star-child-b': 'core-star-child-a',
       });
     },
+    skip: !NativeTestBridge.isAvailable ? 'liblyra_core.so not built' : false,
   );
 
   testWidgets('Inspector compares versions and promotes child to master', (
     tester,
   ) async {
-    final bridge = MockLyraBridge();
+    final bridge = _createAudioStarStubBridge();
+    addTearDown(bridge.dispose);
     await bridge.initialize();
     final service = CoreMusicService(bridge: bridge);
 
@@ -286,7 +718,8 @@ void main() {
   testWidgets('AudioInspector hides compare button for single-version audio', (
     tester,
   ) async {
-    final bridge = MockLyraBridge();
+    final bridge = _createAudioStarStubBridge();
+    addTearDown(bridge.dispose);
     await bridge.initialize();
     final service = CoreMusicService(bridge: bridge);
     await bridge.executeCommand('CreateAudio', {
@@ -327,7 +760,8 @@ void main() {
   testWidgets(
     'AudioFamilyLinkDialog branches cleanly when IngestAsset yields different PCM',
     (tester) async {
-      final bridge = MockLyraBridge();
+      final bridge = _createAudioStarStubBridge();
+      addTearDown(bridge.dispose);
       await bridge.initialize();
       final service = CoreMusicService(bridge: bridge);
       await bridge.executeCommand('CreateAudio', {
@@ -377,10 +811,10 @@ void main() {
   );
 
   test(
-    'MockLyraBridge enforces UpdateAudio hijack/track guards, track.get_by_pcm_hash, and already_existed',
+    'Core enforces UpdateAudio hijack/track guards, track.get_by_pcm_hash, and already_existed',
     () async {
-      final bridge = MockLyraBridge();
-      await bridge.initialize();
+      final native = await NativeTestBridge.create();
+      addTearDown(native.dispose);
 
       final rootA = 'a' * 64;
       final rootB = 'b' * 64;
@@ -389,37 +823,39 @@ void main() {
 
       for (final h in [rootA, rootB, owned]) {
         expect(
-          (await bridge.executeCommand('CreateAudio', {'pcm_hash': h}))['code'],
+          (await _dispatchAllowError(native, 'CreateAudio', {
+            'pcm_hash': h,
+          }))['code'],
           201,
         );
       }
       expect(
-        (await bridge.executeCommand('CreateAudio', {
+        (await _dispatchAllowError(native, 'CreateAudio', {
           'pcm_hash': childA,
           'parent_hash': rootA,
         }))['code'],
         201,
       );
 
-      final hijack = await bridge.executeCommand('UpdateAudio', {
+      final hijack = await _dispatchAllowError(native, 'UpdateAudio', {
         'pcm_hash': ' $childA ',
         'parent_hash': ' $rootB ',
       });
       expect(hijack['code'], 409);
 
-      final createTrack = await bridge.executeCommand('CreateTrack', {
+      final createTrack = await native.executeCommand('CreateTrack', {
         'title': 'Bound Song',
         'pcm_hash': owned,
       });
       expect(createTrack['code'], 201);
 
-      final trackBlocked = await bridge.executeCommand('UpdateAudio', {
+      final trackBlocked = await _dispatchAllowError(native, 'UpdateAudio', {
         'pcm_hash': owned,
         'parent_hash': rootA,
       });
       expect(trackBlocked['code'], 409);
 
-      final byPcm = await bridge.executeCommand('track.get_by_pcm_hash', {
+      final byPcm = await native.executeCommand('track.get_by_pcm_hash', {
         'pcm_hash': ' $owned ',
       });
       expect(byPcm['code'], 200);
@@ -428,8 +864,11 @@ void main() {
       expect(tracks.length, 1);
       expect(tracks.first['title'], 'Bound Song');
 
-      final firstIngest = await bridge.executeCommand('IngestAsset', {
-        'source_path': '/music/dedup_check.flac',
+      final wavFile = File('${native.tempDir.path}/dedup_check.wav');
+      _writeSilenceWav(wavFile);
+
+      final firstIngest = await native.executeCommand('IngestAsset', {
+        'source_path': wavFile.path,
       });
       expect(firstIngest['code'], 200);
       expect(
@@ -437,8 +876,8 @@ void main() {
         isFalse,
       );
 
-      final secondIngest = await bridge.executeCommand('IngestAsset', {
-        'source_path': '/music/dedup_check.flac',
+      final secondIngest = await native.executeCommand('IngestAsset', {
+        'source_path': wavFile.path,
       });
       expect(secondIngest['code'], 200);
       expect(
@@ -446,12 +885,14 @@ void main() {
         isTrue,
       );
     },
+    skip: !NativeTestBridge.isAvailable ? 'liblyra_core.so not built' : false,
   );
 
   testWidgets(
     'AudioFamilyLinkDialog Link Existing PCM requires lookup preview and blocks track-bound stream',
     (tester) async {
-      final bridge = MockLyraBridge();
+      final bridge = _createAudioStarStubBridge();
+      addTearDown(bridge.dispose);
       await bridge.initialize();
       final service = CoreMusicService(bridge: bridge);
 
@@ -578,7 +1019,8 @@ void main() {
   testWidgets(
     'Inspector confirms detach and warns when detaching active child version',
     (tester) async {
-      final bridge = MockLyraBridge();
+      final bridge = _createAudioStarStubBridge();
+      addTearDown(bridge.dispose);
       await bridge.initialize();
       final service = CoreMusicService(bridge: bridge);
 
@@ -665,7 +1107,8 @@ void main() {
   testWidgets(
     'AudioFamilyLinkDialog Discard deletes only new asset when target Audio has multiple assets',
     (tester) async {
-      final bridge = MockLyraBridge();
+      final bridge = StubLyraBridge.permissive();
+      addTearDown(bridge.dispose);
       const targetPcm = 'ui-discard-multi-pcm';
       final existingFileHash = 'a1' * 32;
       final newFileHash = 'b2' * 32;
@@ -764,7 +1207,8 @@ void main() {
   testWidgets(
     'AudioFamilyLinkDialog hides Discard for single-asset Audio belonging to another family',
     (tester) async {
-      final bridge = MockLyraBridge();
+      final bridge = StubLyraBridge.permissive();
+      addTearDown(bridge.dispose);
       const targetPcm = 'ui-discard-child-pcm';
       final newFileHash = 'c3' * 32;
       final candidate = Audio(
@@ -839,7 +1283,8 @@ void main() {
   testWidgets(
     'AudioFamilyLinkDialog hides Discard when pending preview lookup fails',
     (tester) async {
-      final bridge = MockLyraBridge();
+      final bridge = StubLyraBridge.permissive();
+      addTearDown(bridge.dispose);
       const targetPcm = 'ui-discard-err-pcm';
       final newFileHash = 'd4' * 32;
       final service = _RecordingAudioLinkService(
@@ -906,7 +1351,8 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final bridge = MockLyraBridge();
+      final bridge = _createAudioStarStubBridge();
+      addTearDown(bridge.dispose);
       await bridge.initialize();
       final service = CoreMusicService(bridge: bridge);
 
@@ -980,7 +1426,8 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final bridge = MockLyraBridge();
+      final bridge = _createAudioStarStubBridge();
+      addTearDown(bridge.dispose);
       await bridge.initialize();
       final service = CoreMusicService(bridge: bridge);
 
@@ -1023,10 +1470,10 @@ void main() {
 
       expect(find.text('16-bit/44.1kHz · 3 versions'), findsNWidgets(2));
 
-      // Double-tap NP Sync Master to start playback so NowPlayingView shows it.
-      await tester.tap(find.text('NP Sync Master'));
+      // Double-tap NP Sync Master in the track list to start playback so NowPlayingView shows it.
+      await tester.tap(find.text('NP Sync Master').first);
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.tap(find.text('NP Sync Master'));
+      await tester.tap(find.text('NP Sync Master').first);
       await tester.pumpAndSettle();
 
       // Open NowPlayingView via the player bar expand button.
@@ -1074,9 +1521,10 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       final detachGate = Completer<void>();
-      final bridge = _DelayedAudioBridge(
+      final bridge = _createAudioStarStubBridge(
         onUpdateAudio: () => detachGate.future,
       );
+      addTearDown(bridge.dispose);
       await bridge.initialize();
       final service = CoreMusicService(bridge: bridge);
 
@@ -1119,10 +1567,10 @@ void main() {
 
       expect(find.text('16-bit/44.1kHz · 3 versions'), findsNWidgets(2));
 
-      // Double-tap Unmount Sync Master to start playback.
-      await tester.tap(find.text('Unmount Sync Master'));
+      // Double-tap Unmount Sync Master in the track list to start playback.
+      await tester.tap(find.text('Unmount Sync Master').first);
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.tap(find.text('Unmount Sync Master'));
+      await tester.tap(find.text('Unmount Sync Master').first);
       await tester.pumpAndSettle();
 
       // Open NowPlayingView and switch to Details tab.
@@ -1174,9 +1622,10 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       final detachGate = Completer<void>();
-      final bridge = _DelayedAudioBridge(
+      final bridge = _createAudioStarStubBridge(
         onUpdateAudio: () => detachGate.future,
       );
+      addTearDown(bridge.dispose);
       await bridge.initialize();
       final service = CoreMusicService(bridge: bridge);
 
@@ -1271,7 +1720,7 @@ void main() {
 
       final famAGate = Completer<void>();
       var gateArmed = false;
-      final bridge = _DelayedAudioBridge(
+      final bridge = _createAudioStarStubBridge(
         onGetAudioVersions: (pcmHash) {
           if (gateArmed && pcmHash == 'ovl-a-root' && !famAGate.isCompleted) {
             return famAGate.future;
@@ -1279,6 +1728,7 @@ void main() {
           return null;
         },
       );
+      addTearDown(bridge.dispose);
       await bridge.initialize();
       final service = CoreMusicService(bridge: bridge);
 
@@ -1380,28 +1830,4 @@ void main() {
       expect(find.text('24-bit/48kHz · 2 versions'), findsNothing);
     },
   );
-}
-
-class _DelayedAudioBridge extends MockLyraBridge {
-  final Future<void> Function()? onUpdateAudio;
-  final Future<void>? Function(String pcmHash)? onGetAudioVersions;
-
-  _DelayedAudioBridge({this.onUpdateAudio, this.onGetAudioVersions});
-
-  @override
-  Future<Map<String, dynamic>> executeCommand(
-    String action, [
-    Map<String, dynamic>? params,
-  ]) async {
-    if (action == 'UpdateAudio' && onUpdateAudio != null) {
-      await onUpdateAudio!();
-    } else if (action == 'GetAudioVersions' && onGetAudioVersions != null) {
-      final pcmHash = params?['pcm_hash']?.toString() ?? '';
-      final wait = onGetAudioVersions!(pcmHash);
-      if (wait != null) {
-        await wait;
-      }
-    }
-    return super.executeCommand(action, params);
-  }
 }

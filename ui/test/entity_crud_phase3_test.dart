@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -29,6 +29,158 @@ import 'package:ui/features/tags/tag_detail_view.dart';
 import 'package:ui/features/tags/tags_view.dart';
 import 'package:ui/features/tracks/tracks_view.dart';
 import 'package:ui/features/works/works_view.dart';
+
+import 'helpers/stub_lyra_bridge.dart';
+
+StubLyraBridge _createPhase3StubBridge() {
+  final bridge = StubLyraBridge.permissive();
+  final albums = <Map<String, dynamic>>[
+    {
+      'id': 'alb-001',
+      'title': 'Kind of Blue',
+      'artist_name': 'Miles Davis',
+      'release_year': 1959,
+    },
+  ];
+  final artists = <Map<String, dynamic>>[
+    {'id': 'art-001', 'name': 'Miles Davis'},
+  ];
+  final playlists = <Map<String, dynamic>>[
+    {
+      'id': 'pl-001',
+      'title': 'Reference Picks',
+      'description': 'Studio masters',
+    },
+  ];
+  final works = <Map<String, dynamic>>[
+    {'id': 'wrk-001', 'title': 'So What'},
+    {'id': 'wrk-002', 'title': 'Hotel California'},
+  ];
+  final tracks = <Map<String, dynamic>>[
+    {
+      'id': 'trk-001',
+      'pcm_hash': 'pcm-001',
+      'title': 'So What',
+      'artist_name': 'Miles Davis',
+      'album_title': 'Kind of Blue',
+      'work_id': 'wrk-002',
+      'work_title': 'Hotel California',
+    },
+  ];
+  final tags = <Map<String, dynamic>>[];
+  final tagLinks = <({String tagId, String entityId, String entityType})>[];
+  var nextTagId = 1;
+
+  Map<String, dynamic> ok(Object? data, {int code = 200}) => {
+    'code': code,
+    'status': 'success',
+    'data': data,
+  };
+  Map<String, dynamic> page(List<Map<String, dynamic>> items) => ok({
+    'items': items.map((e) => Map<String, dynamic>.from(e)).toList(),
+    'total_count': items.length,
+    'offset': 0,
+    'limit': 50,
+  });
+
+  bridge.onCommands({
+    'ListAlbums': (_) => page(albums),
+    'ListArtists': (_) => page(artists),
+    'ListPlaylists': (_) => page(playlists),
+    'ListWorks': (_) => page(works),
+    'ListTracks': (_) => page(tracks),
+    'tag.list': (_) => page(tags),
+    'tag.create': (p) {
+      final tag = <String, dynamic>{
+        'id': 'tag-${nextTagId++}',
+        'name': p['name']?.toString() ?? '',
+        'category': p['category']?.toString() ?? 'general',
+      };
+      tags.add(tag);
+      return ok(Map<String, dynamic>.from(tag), code: 201);
+    },
+    'tag.assign': (p) {
+      final tagId = p['tag_id']?.toString() ?? '';
+      final entityId = p['entity_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString() ?? 'track';
+      tagLinks.removeWhere(
+        (l) =>
+            l.tagId == tagId &&
+            l.entityId == entityId &&
+            l.entityType == entityType,
+      );
+      tagLinks.add((tagId: tagId, entityId: entityId, entityType: entityType));
+      return ok(<String, dynamic>{});
+    },
+    'tag.remove': (p) {
+      final tagId = p['tag_id']?.toString() ?? '';
+      final entityId = p['entity_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString();
+      tagLinks.removeWhere(
+        (l) =>
+            l.tagId == tagId &&
+            l.entityId == entityId &&
+            (entityType == null ||
+                entityType.isEmpty ||
+                l.entityType == entityType),
+      );
+      return ok(<String, dynamic>{});
+    },
+    'tag.get_entity_tags': (p) {
+      final entityId = p['entity_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString();
+      final matchedIds = tagLinks
+          .where(
+            (l) =>
+                l.entityId == entityId &&
+                (entityType == null ||
+                    entityType.isEmpty ||
+                    l.entityType == entityType),
+          )
+          .map((l) => l.tagId)
+          .toSet();
+      return ok(
+        tags
+            .where((t) => matchedIds.contains(t['id']))
+            .map((t) => Map<String, dynamic>.from(t))
+            .toList(),
+      );
+    },
+    'tag.get_entities': (p) {
+      final tagId = p['tag_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString();
+      return ok(
+        tagLinks
+            .where(
+              (l) =>
+                  l.tagId == tagId &&
+                  (entityType == null ||
+                      entityType.isEmpty ||
+                      l.entityType == entityType),
+            )
+            .map((l) => {'entity_id': l.entityId, 'entity_type': l.entityType})
+            .toList(),
+      );
+    },
+    'UpdateTrack': (p) {
+      final id = p['id']?.toString() ?? '';
+      final idx = tracks.indexWhere((t) => t['id'] == id);
+      if (idx == -1) {
+        throw const LyraBridgeException('Track not found', code: 404);
+      }
+      final updated = Map<String, dynamic>.from(tracks[idx]);
+      if (p.containsKey('work_id')) {
+        final workId = p['work_id']?.toString();
+        updated['work_id'] = (workId == null || workId.isEmpty) ? null : workId;
+        final work = works.where((w) => w['id'] == workId).firstOrNull;
+        updated['work_title'] = work?['title'];
+      }
+      tracks[idx] = updated;
+      return ok(Map<String, dynamic>.from(updated));
+    },
+  });
+  return bridge;
+}
 
 Widget _buildTestApp({
   required Widget child,
@@ -388,12 +540,12 @@ void main() {
   });
 
   group('Phase 3 Detail Headers, Cross-Entity TagDetailView & Inspector', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late CoreMusicService service;
 
     setUp(() async {
-      bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
+      bridge = _createPhase3StubBridge();
+      await bridge.initialize();
       service = CoreMusicService(bridge: bridge);
     });
 

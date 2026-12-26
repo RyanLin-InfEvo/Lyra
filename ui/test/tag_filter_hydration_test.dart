@@ -7,7 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -19,6 +19,288 @@ import 'package:ui/features/shell/app_shell.dart';
 import 'package:ui/features/tags/tag_detail_view.dart';
 import 'package:ui/features/tags/tags_view.dart';
 import 'package:ui/features/tracks/tracks_view.dart';
+
+import 'helpers/stub_lyra_bridge.dart';
+
+StubLyraBridge _createTagTestBridge() {
+  final bridge = StubLyraBridge.permissive();
+  var tagSeq = 1;
+
+  final tracks = <Map<String, dynamic>>[
+    {
+      'id': 'trk-001',
+      'pcm_hash':
+          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
+      'title': 'Hotel California (Live on MTV 1994)',
+      'recording_year': 1994,
+      'duration': 432000,
+      'track_number': 6,
+      'disc_number': 1,
+      'genre': 'Jazz',
+      'artist_name': 'Eagles',
+      'album_title': 'Hell Freezes Over',
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+    {
+      'id': 'trk-002',
+      'pcm_hash':
+          'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      'title': 'So What',
+      'recording_year': 1959,
+      'duration': 562000,
+      'track_number': 1,
+      'disc_number': 1,
+      'genre': 'Modal Jazz',
+      'artist_name': 'Miles Davis',
+      'album_title': 'Kind of Blue',
+      'bit_depth': 24,
+      'sample_rate': 192000,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+    {
+      'id': 'trk-003',
+      'pcm_hash':
+          'a591a6d40bf420404a011733cfb7b190d62c65bf0bcda32b57b277d9ad9f146e',
+      'title': 'Giorgio by Moroder',
+      'recording_year': 2013,
+      'duration': 544000,
+      'track_number': 3,
+      'disc_number': 1,
+      'genre': 'Electronic / Disco',
+      'artist_name': 'Daft Punk',
+      'album_title': 'Random Access Memories',
+      'bit_depth': 24,
+      'sample_rate': 88200,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+    {
+      'id': 'trk-004',
+      'pcm_hash':
+          '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae',
+      'title': 'Time',
+      'recording_year': 1973,
+      'duration': 413000,
+      'track_number': 4,
+      'disc_number': 1,
+      'genre': 'Progressive Rock',
+      'artist_name': 'Pink Floyd',
+      'album_title': 'The Dark Side of the Moon',
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'format': 'WAV',
+    },
+    {
+      'id': 'trk-005',
+      'pcm_hash':
+          '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+      'title': 'Take Five',
+      'recording_year': 1959,
+      'duration': 324000,
+      'track_number': 3,
+      'disc_number': 1,
+      'genre': 'Cool Jazz',
+      'artist_name': 'Dave Brubeck',
+      'album_title': 'Time Out',
+      'bit_depth': 24,
+      'sample_rate': 96000,
+      'channels': 2,
+      'format': 'FLAC',
+    },
+  ];
+  final tags = <Map<String, dynamic>>[
+    {'id': 'tag-001', 'name': 'Audiophile', 'category': 'quality'},
+  ];
+  // Each link stores (tagId, entityId, entityType).
+  final tagLinks = <({String tagId, String entityId, String entityType})>[
+    (tagId: 'tag-001', entityId: 'trk-001', entityType: 'track'),
+    (tagId: 'tag-001', entityId: 'trk-002', entityType: 'track'),
+  ];
+
+  Map<String, dynamic> ok(Object? data, {int code = 200}) => {
+    'code': code,
+    'status': 'success',
+    'data': data,
+  };
+
+  Map<String, dynamic> page(
+    List<Map<String, dynamic>> rows,
+    Map<String, dynamic> params,
+    List<String> searchKeys,
+  ) {
+    final search = (params['search'] ?? '').toString().trim().toLowerCase();
+    final filtered = search.isEmpty
+        ? rows
+        : rows
+              .where(
+                (r) => searchKeys.any(
+                  (k) => (r[k]?.toString() ?? '').toLowerCase().contains(search),
+                ),
+              )
+              .toList();
+    final offset = ((params['offset'] as num?)?.toInt() ?? 0).clamp(
+      0,
+      filtered.length,
+    );
+    final limit = ((params['limit'] as num?)?.toInt() ?? 50).clamp(1, 1000);
+    final end = (offset + limit).clamp(0, filtered.length);
+    return {
+      'items': filtered
+          .sublist(offset, end)
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList(),
+      'total_count': filtered.length,
+      'offset': offset,
+      'limit': limit,
+    };
+  }
+
+  bridge.onCommands({
+    'ListTracks': (p) =>
+        ok(page(tracks, p, ['title', 'artist_name', 'album_title'])),
+    'GetTrack': (p) {
+      final id = p['id'].toString();
+      final hit = tracks.where((t) => t['id'] == id).firstOrNull;
+      if (hit == null) {
+        throw LyraBridgeException('Track not found: $id', code: 404);
+      }
+      return ok(Map<String, dynamic>.from(hit));
+    },
+    'library.query_tracks': (p) {
+      final tagId = (p['tag_id'] ?? '').toString();
+      final taggedIds = tagId.isEmpty
+          ? null
+          : tagLinks
+                .where((l) => l.tagId == tagId && l.entityType == 'track')
+                .map((l) => l.entityId)
+                .toSet();
+      final filtered = taggedIds == null
+          ? tracks
+          : tracks.where((t) => taggedIds.contains(t['id'])).toList();
+      final paged = page(filtered, p, ['title', 'artist_name', 'album_title']);
+      final items = (paged['items'] as List<Map<String, dynamic>>).map((row) {
+        final trackId = row['id']?.toString() ?? '';
+        final rowTagIds = tagLinks
+            .where((l) => l.entityType == 'track' && l.entityId == trackId)
+            .map((l) => l.tagId)
+            .toList();
+        return {...row, 'tag_ids': rowTagIds};
+      }).toList();
+      return ok({...paged, 'items': items});
+    },
+    'tag.list': (p) {
+      final category = (p['category'] ?? '').toString();
+      final filtered = category.isEmpty
+          ? tags
+          : tags.where((t) => t['category'] == category).toList();
+      return ok(page(filtered, p, ['name', 'category']));
+    },
+    'tag.create': (p) {
+      tagSeq++;
+      final tag = <String, dynamic>{
+        'id': 'tag-${tagSeq.toString().padLeft(3, '0')}',
+        'name': p['name']?.toString() ?? '',
+        'category': p['category']?.toString() ?? 'general',
+      };
+      tags.add(tag);
+      return ok(Map<String, dynamic>.from(tag), code: 201);
+    },
+    'tag.update': (p) {
+      final id = p['id'].toString();
+      final tag = tags.where((t) => t['id'] == id).firstOrNull;
+      if (tag == null) {
+        throw LyraBridgeException('Tag not found: $id', code: 404);
+      }
+      if (p.containsKey('name')) tag['name'] = p['name'];
+      if (p.containsKey('category')) tag['category'] = p['category'];
+      return ok(Map<String, dynamic>.from(tag));
+    },
+    'tag.delete': (p) {
+      final id = p['id'].toString();
+      tags.removeWhere((t) => t['id'] == id);
+      tagLinks.removeWhere((l) => l.tagId == id);
+      return ok({'id': id});
+    },
+    'tag.assign': (p) {
+      final tagId = p['tag_id'].toString();
+      final entityId = p['entity_id'].toString();
+      final entityType = (p['entity_type'] ?? 'track').toString();
+      final exists = tagLinks.any(
+        (l) =>
+            l.tagId == tagId &&
+            l.entityId == entityId &&
+            l.entityType == entityType,
+      );
+      if (!exists) {
+        tagLinks.add((
+          tagId: tagId,
+          entityId: entityId,
+          entityType: entityType,
+        ));
+      }
+      return ok({
+        'tag_id': tagId,
+        'entity_id': entityId,
+        'entity_type': entityType,
+      }, code: 201);
+    },
+    'tag.remove': (p) {
+      final tagId = p['tag_id'].toString();
+      final entityId = p['entity_id'].toString();
+      final entityType = p['entity_type']?.toString();
+      tagLinks.removeWhere(
+        (l) =>
+            l.tagId == tagId &&
+            l.entityId == entityId &&
+            (entityType == null ||
+                entityType.isEmpty ||
+                l.entityType == entityType),
+      );
+      return ok({'tag_id': tagId, 'entity_id': entityId});
+    },
+    'tag.get_entity_tags': (p) {
+      final entityId = p['entity_id'].toString();
+      final entityType = p['entity_type']?.toString();
+      final tagIds = tagLinks
+          .where(
+            (l) =>
+                l.entityId == entityId &&
+                (entityType == null ||
+                    entityType.isEmpty ||
+                    l.entityType == entityType),
+          )
+          .map((l) => l.tagId)
+          .toSet();
+      final matched = tags
+          .where((t) => tagIds.contains(t['id']))
+          .map((t) => Map<String, dynamic>.from(t))
+          .toList();
+      return ok(matched);
+    },
+    'tag.get_entities': (p) {
+      final tagId = p['tag_id'].toString();
+      final entityType = p['entity_type']?.toString();
+      final matched = tagLinks
+          .where(
+            (l) =>
+                l.tagId == tagId &&
+                (entityType == null ||
+                    entityType.isEmpty ||
+                    l.entityType == entityType),
+          )
+          .map((l) => {'entity_id': l.entityId, 'entity_type': l.entityType})
+          .toList();
+      return ok(matched);
+    },
+  });
+
+  return bridge;
+}
 
 class _ControllableTagMusicService extends CoreMusicService {
   final Set<String> failingTagIds = {};
@@ -77,12 +359,12 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Tag hydration, strict Entity_Tag filtering, and live sync', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late CoreMusicService service;
 
     setUp(() async {
-      bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
+      bridge = _createTagTestBridge();
+      await bridge.initialize();
       service = CoreMusicService(bridge: bridge);
     });
 

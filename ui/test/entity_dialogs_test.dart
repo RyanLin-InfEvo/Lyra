@@ -5,12 +5,138 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
 import 'package:ui/features/common/dialogs/dialogs.dart';
 import 'package:ui/features/services/core_music_service.dart';
+
+import 'helpers/stub_lyra_bridge.dart';
+
+StubLyraBridge _createDialogsStubBridge() {
+  final bridge = StubLyraBridge.permissive();
+  final tracks = <Map<String, dynamic>>[
+    {
+      'id': 'trk-001',
+      'pcm_hash': 'pcm-001',
+      'title': 'So What',
+      'artist_name': 'Miles Davis',
+      'album_title': 'Kind of Blue',
+      'work_id': null,
+      'work_title': null,
+    },
+  ];
+  final tags = <Map<String, dynamic>>[
+    {'id': 'tag-001', 'name': 'Audiophile', 'category': 'quality'},
+    {'id': 'tag-002', 'name': 'Hi-Res', 'category': 'quality'},
+  ];
+  final works = <Map<String, dynamic>>[
+    {'id': 'wrk-001', 'title': 'So What'},
+    {'id': 'wrk-002', 'title': 'Flamenco Sketches'},
+  ];
+  final tagLinks = <({String tagId, String entityId, String entityType})>[];
+  var nextId = 10;
+
+  Map<String, dynamic> ok(Object? data, {int code = 200}) => {
+    'code': code,
+    'status': 'success',
+    'data': data,
+  };
+  Map<String, dynamic> page(List<Map<String, dynamic>> items) => ok({
+    'items': items.map((e) => Map<String, dynamic>.from(e)).toList(),
+    'total_count': items.length,
+    'offset': 0,
+    'limit': 50,
+  });
+
+  bridge.onCommands({
+    'ListTracks': (_) => page(tracks),
+    'tag.list': (_) => page(tags),
+    'ListWorks': (_) => page(works),
+    'tag.create': (p) {
+      final tag = <String, dynamic>{
+        'id': 'tag-${nextId++}',
+        'name': p['name']?.toString() ?? '',
+        'category': p['category']?.toString() ?? 'general',
+      };
+      tags.add(tag);
+      return ok(Map<String, dynamic>.from(tag), code: 201);
+    },
+    'tag.assign': (p) {
+      final tagId = p['tag_id']?.toString() ?? '';
+      final entityId = p['entity_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString() ?? 'track';
+      tagLinks.removeWhere(
+        (l) =>
+            l.tagId == tagId &&
+            l.entityId == entityId &&
+            l.entityType == entityType,
+      );
+      tagLinks.add((tagId: tagId, entityId: entityId, entityType: entityType));
+      return ok(<String, dynamic>{});
+    },
+    'tag.remove': (p) {
+      final tagId = p['tag_id']?.toString() ?? '';
+      final entityId = p['entity_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString();
+      tagLinks.removeWhere(
+        (l) =>
+            l.tagId == tagId &&
+            l.entityId == entityId &&
+            (entityType == null ||
+                entityType.isEmpty ||
+                l.entityType == entityType),
+      );
+      return ok(<String, dynamic>{});
+    },
+    'tag.get_entity_tags': (p) {
+      final entityId = p['entity_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString();
+      final matched = tagLinks
+          .where(
+            (l) =>
+                l.entityId == entityId &&
+                (entityType == null ||
+                    entityType.isEmpty ||
+                    l.entityType == entityType),
+          )
+          .map((l) => l.tagId)
+          .toSet();
+      return ok(
+        tags
+            .where((t) => matched.contains(t['id']))
+            .map((t) => Map<String, dynamic>.from(t))
+            .toList(),
+      );
+    },
+    'CreateWork': (p) {
+      final work = <String, dynamic>{
+        'id': 'wrk-${nextId++}',
+        'title': p['title']?.toString() ?? '',
+      };
+      works.add(work);
+      return ok(Map<String, dynamic>.from(work), code: 201);
+    },
+    'UpdateTrack': (p) {
+      final id = p['id']?.toString() ?? '';
+      final idx = tracks.indexWhere((t) => t['id'] == id);
+      if (idx == -1) {
+        throw const LyraBridgeException('Track not found', code: 404);
+      }
+      final updated = Map<String, dynamic>.from(tracks[idx]);
+      if (p.containsKey('work_id')) {
+        final workId = p['work_id']?.toString();
+        updated['work_id'] = (workId == null || workId.isEmpty) ? null : workId;
+        final work = works.where((w) => w['id'] == workId).firstOrNull;
+        updated['work_title'] = work?['title'];
+      }
+      tracks[idx] = updated;
+      return ok(Map<String, dynamic>.from(updated));
+    },
+  });
+  return bridge;
+}
 
 Widget _buildDialogHarness({required Widget child, bool darkMode = true}) {
   const factory = ShadcnFactory();
@@ -234,12 +360,12 @@ void main() {
   });
 
   group('ManageEntityTagsDialog', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late CoreMusicService service;
 
     setUp(() async {
-      bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
+      bridge = _createDialogsStubBridge();
+      await bridge.initialize();
       service = CoreMusicService(bridge: bridge);
     });
 
@@ -342,12 +468,12 @@ void main() {
   });
 
   group('AssignWorkDialog', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late CoreMusicService service;
 
     setUp(() async {
-      bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
+      bridge = _createDialogsStubBridge();
+      await bridge.initialize();
       service = CoreMusicService(bridge: bridge);
     });
 

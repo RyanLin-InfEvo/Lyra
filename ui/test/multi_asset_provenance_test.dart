@@ -6,9 +6,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
-import 'helpers/_legacy_mock/mock_lyra_seed.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/core/repositories/source_data_repository.dart';
+import 'helpers/native_test_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -25,7 +26,8 @@ import 'package:ui/features/models/track.dart';
 import 'package:ui/features/models/track_probe.dart';
 import 'package:ui/features/services/core_music_service.dart';
 
-class _MultiAssetBridge extends MockLyraBridge {
+class _MultiAssetBridge implements LyraBridge {
+  final StubLyraBridge _inner = StubLyraBridge.permissive();
   final bool singleAsset;
   final Map<String, Map<String, dynamic>> sources;
   final Set<String> failSourceGetWith500;
@@ -56,95 +58,127 @@ class _MultiAssetBridge extends MockLyraBridge {
                'note': 'Qobuz 16/44.1',
              },
            },
-       failSourceGetWith500 = failSourceGetWith500 ?? {};
+       failSourceGetWith500 = failSourceGetWith500 ?? {} {
+    _inner.onCommands({
+      'GetAudioVersions': (_) {
+        final assets = <Map<String, dynamic>>[
+          if (!singleAsset)
+            {
+              'file_hash': 'hash_flac_0000002',
+              'mime_type': 'audio/flac',
+              'file_size': 25000000,
+              'created_at': '2026-01-02T00:00:00Z',
+            },
+          {
+            'file_hash': 'hash_wav_00000001',
+            'mime_type': 'audio/wav',
+            'file_size': 42000000,
+            'created_at': '2026-01-01T00:00:00Z',
+          },
+        ];
+        return {
+          'status': 'ok',
+          'code': 200,
+          'data': [
+            {
+              'pcm_hash': 'pcm-dual',
+              'parent_hash': '',
+              'bit_depth': 16,
+              'sample_rate': 44100,
+              'duration_ms': 180000.0,
+              'assets': assets,
+            },
+          ],
+        };
+      },
+      'GetAsset': (params) {
+        final hash = params['file_hash']?.toString() ?? '';
+        return {
+          'status': 'ok',
+          'code': 200,
+          'data': hash == 'hash_wav_00000001'
+              ? {
+                  'file_hash': hash,
+                  'mime_type': 'audio/wav',
+                  'file_size': 42000000,
+                  'created_at': '2026-01-01T00:00:00Z',
+                }
+              : {
+                  'file_hash': hash,
+                  'mime_type': 'audio/flac',
+                  'file_size': 25000000,
+                  'created_at': '2026-01-02T00:00:00Z',
+                },
+        };
+      },
+      'source_data.get_by_asset': (params) {
+        final hash = params['file_hash']?.toString() ?? '';
+        sourceGetCounts[hash] = (sourceGetCounts[hash] ?? 0) + 1;
+        if (this.failSourceGetWith500.contains(hash)) {
+          return {
+            'status': 'error',
+            'code': 500,
+            'error': {'type': 'DatabaseError', 'message': 'Temporary failure'},
+          };
+        }
+        final src = sources[hash];
+        if (src == null) {
+          return {'status': 'error', 'code': 404, 'error_type': 'NotFound'};
+        }
+        return {'status': 'ok', 'code': 200, 'data': src};
+      },
+      'source_data.create': (params) {
+        lastCreatePayload = Map<String, dynamic>.from(params);
+        final created = {
+          'id': 'src-new',
+          'file_hash': params['file_hash'] ?? '',
+          'source_type': params['source_type'] ?? '',
+          'original_path': params['original_path'] ?? '',
+          'created_at': '2026-01-03T00:00:00Z',
+          'note': params['note'] ?? '',
+        };
+        sources[created['file_hash'] as String] = created;
+        return {'status': 'ok', 'code': 201, 'data': created};
+      },
+    });
+  }
+
+  @override
+  bool get isMockMode => _inner.isMockMode;
+
+  @override
+  bool get isInitialized => _inner.isInitialized;
+
+  @override
+  Stream<Map<String, dynamic>> get events => _inner.events;
+
+  @override
+  Future<void> initialize({String? storageRoot, String? dynamicLibraryPath}) =>
+      _inner.initialize(
+        storageRoot: storageRoot,
+        dynamicLibraryPath: dynamicLibraryPath,
+      );
 
   @override
   Future<Map<String, dynamic>> executeCommand(
     String action, [
     Map<String, dynamic>? params,
-  ]) async {
-    if (action == 'GetAudioVersions') {
-      final assets = <Map<String, dynamic>>[
-        if (!singleAsset)
-          {
-            'file_hash': 'hash_flac_0000002',
-            'mime_type': 'audio/flac',
-            'file_size': 25000000,
-            'created_at': '2026-01-02T00:00:00Z',
-          },
-        {
-          'file_hash': 'hash_wav_00000001',
-          'mime_type': 'audio/wav',
-          'file_size': 42000000,
-          'created_at': '2026-01-01T00:00:00Z',
-        },
-      ];
-      return {
-        'status': 'ok',
-        'code': 200,
-        'data': [
-          {
-            'pcm_hash': 'pcm-dual',
-            'parent_hash': '',
-            'bit_depth': 16,
-            'sample_rate': 44100,
-            'duration_ms': 180000.0,
-            'assets': assets,
-          },
-        ],
-      };
-    }
-    if (action == 'GetAsset') {
-      final hash = params?['file_hash']?.toString() ?? '';
-      return {
-        'status': 'ok',
-        'code': 200,
-        'data': hash == 'hash_wav_00000001'
-            ? {
-                'file_hash': hash,
-                'mime_type': 'audio/wav',
-                'file_size': 42000000,
-                'created_at': '2026-01-01T00:00:00Z',
-              }
-            : {
-                'file_hash': hash,
-                'mime_type': 'audio/flac',
-                'file_size': 25000000,
-                'created_at': '2026-01-02T00:00:00Z',
-              },
-      };
-    }
-    if (action == 'source_data.get_by_asset') {
-      final hash = params?['file_hash']?.toString() ?? '';
-      sourceGetCounts[hash] = (sourceGetCounts[hash] ?? 0) + 1;
-      if (failSourceGetWith500.contains(hash)) {
-        return {
-          'status': 'error',
-          'code': 500,
-          'error': {'type': 'DatabaseError', 'message': 'Temporary failure'},
-        };
-      }
-      final src = sources[hash];
-      if (src == null) {
-        return {'status': 'error', 'code': 404, 'error_type': 'NotFound'};
-      }
-      return {'status': 'ok', 'code': 200, 'data': src};
-    }
-    if (action == 'source_data.create') {
-      lastCreatePayload = Map<String, dynamic>.from(params ?? const {});
-      final created = {
-        'id': 'src-new',
-        'file_hash': params?['file_hash'] ?? '',
-        'source_type': params?['source_type'] ?? '',
-        'original_path': params?['original_path'] ?? '',
-        'created_at': '2026-01-03T00:00:00Z',
-        'note': params?['note'] ?? '',
-      };
-      sources[created['file_hash'] as String] = created;
-      return {'status': 'ok', 'code': 201, 'data': created};
-    }
-    return super.executeCommand(action, params);
-  }
+  ]) => _inner.executeCommand(action, params);
+
+  @override
+  Future<Map<String, dynamic>> rawDispatch(
+    Map<dynamic, dynamic> requestPayload,
+  ) => _inner.rawDispatch(requestPayload);
+
+  @override
+  Future<Map<String, dynamic>> listAudioDevices() => _inner.listAudioDevices();
+
+  @override
+  Future<Map<String, dynamic>> setAudioOutputDevice(String deviceId) =>
+      _inner.setAudioOutputDevice(deviceId);
+
+  @override
+  Future<void> dispose() => _inner.dispose();
 }
 
 Widget _wrap(Widget child) {
@@ -166,7 +200,12 @@ Widget _wrap(Widget child) {
 
 EditableText _editableInside(WidgetTester tester, Key inputKey) {
   return tester.widget<EditableText>(
-    find.descendant(of: find.byKey(inputKey), matching: find.byType(EditableText)).first,
+    find
+        .descendant(
+          of: find.byKey(inputKey),
+          matching: find.byType(EditableText),
+        )
+        .first,
   );
 }
 
@@ -199,19 +238,22 @@ void main() {
     },
   );
 
-  test('deriveAssetShortFormat supports DSD, DSF, DFF, and fallback tokens', () {
-    Asset make(String mime) => Asset(
-      fileHash: 'hash_test',
-      mimeType: mime,
-      fileSize: 1024,
-      createdAt: DateTime.utc(2026),
-    );
-    expect(deriveAssetShortFormat(make('audio/x-dsf')), 'DSF');
-    expect(deriveAssetShortFormat(make('audio/x-dff')), 'DFF');
-    expect(deriveAssetShortFormat(make('audio/dsd')), 'DSD');
-    expect(deriveAssetShortFormat(make('audio/flac')), 'FLAC');
-    expect(deriveAssetShortFormat(make('')), 'FILE');
-  });
+  test(
+    'deriveAssetShortFormat supports DSD, DSF, DFF, and fallback tokens',
+    () {
+      Asset make(String mime) => Asset(
+        fileHash: 'hash_test',
+        mimeType: mime,
+        fileSize: 1024,
+        createdAt: DateTime.utc(2026),
+      );
+      expect(deriveAssetShortFormat(make('audio/x-dsf')), 'DSF');
+      expect(deriveAssetShortFormat(make('audio/x-dff')), 'DFF');
+      expect(deriveAssetShortFormat(make('audio/dsd')), 'DSD');
+      expect(deriveAssetShortFormat(make('audio/flac')), 'FLAC');
+      expect(deriveAssetShortFormat(make('')), 'FILE');
+    },
+  );
 
   testWidgets(
     'AudioAssetListSection hides single asset, renders compact rows, decouples delete, and shows shortHash only on format+size collision',
@@ -277,7 +319,8 @@ void main() {
       final selectedCard = tester.widget<Container>(
         find.byKey(Key('audio_asset_card_${wav.fileHash}')),
       );
-      final border = (selectedCard.decoration! as BoxDecoration).border! as Border;
+      final border =
+          (selectedCard.decoration! as BoxDecoration).border! as Border;
       expect(border.top.width, 1.5);
       expect(border.top.color, tokens.primary);
 
@@ -345,10 +388,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      final bridge = _MultiAssetBridge(
-        singleAsset: true,
-        initialSources: {},
-      );
+      final bridge = _MultiAssetBridge(singleAsset: true, initialSources: {});
       addTearDown(bridge.dispose);
       final service = CoreMusicService(bridge: bridge);
       const track = Track(
@@ -369,16 +409,24 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Add Record'), findsOneWidget);
-      expect(find.byKey(const Key('inspector_amend_source_button')), findsNothing);
+      expect(
+        find.byKey(const Key('inspector_amend_source_button')),
+        findsNothing,
+      );
 
       await tester.ensureVisible(
         find.byKey(const Key('inspector_add_source_button')).first,
       );
-      await tester.tap(find.byKey(const Key('inspector_add_source_button')).first);
+      await tester.tap(
+        find.byKey(const Key('inspector_add_source_button')).first,
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('Close'), findsNothing);
-      expect(find.byKey(const Key('inspector_add_source_button')), findsNothing);
+      expect(
+        find.byKey(const Key('inspector_add_source_button')),
+        findsNothing,
+      );
       expect(find.text('Cancel'), findsOneWidget);
       expect(find.text('Review & Save…'), findsOneWidget);
 
@@ -400,22 +448,26 @@ void main() {
       await tester.tap(studioChip);
       await tester.pump();
       expect(
-        _editableInside(tester, const Key('provenance_source_type_input'))
-            .controller
-            .text,
+        _editableInside(
+          tester,
+          const Key('provenance_source_type_input'),
+        ).controller.text,
         'studio_master',
       );
       await tester.tap(studioChip);
       await tester.pump();
       expect(
-        _editableInside(tester, const Key('provenance_source_type_input'))
-            .controller
-            .text,
+        _editableInside(
+          tester,
+          const Key('provenance_source_type_input'),
+        ).controller.text,
         isEmpty,
       );
 
       // Choose web_dl and enter a note, then cancel and confirm via diff dialog.
-      await tester.tap(find.byKey(const Key('provenance_source_preset_web_dl')));
+      await tester.tap(
+        find.byKey(const Key('provenance_source_preset_web_dl')),
+      );
       await tester.enterText(
         find.byKey(const Key('provenance_note_input')).first,
         'Bandcamp 24/48',
@@ -432,14 +484,18 @@ void main() {
       expect(find.byKey(const Key('diff_dialog_warning_banner')), findsNothing);
       expect(bridge.lastCreatePayload, isNull);
 
-      await tester.tap(find.byKey(const Key('diff_dialog_cancel_button')).first);
+      await tester.tap(
+        find.byKey(const Key('diff_dialog_cancel_button')).first,
+      );
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('asset_provenance_form')), findsOneWidget);
       expect(bridge.lastCreatePayload, isNull);
 
       await tester.tap(find.byKey(const Key('provenance_save_button')).first);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('diff_dialog_confirm_button')).first);
+      await tester.tap(
+        find.byKey(const Key('diff_dialog_confirm_button')).first,
+      );
       await tester.pumpAndSettle();
 
       expect(bridge.lastCreatePayload?['file_hash'], 'hash_wav_00000001');
@@ -495,7 +551,9 @@ void main() {
       await tester.ensureVisible(
         find.byKey(const Key('audio_asset_row_hash_flac_0000002')),
       );
-      await tester.tap(find.byKey(const Key('audio_asset_row_hash_flac_0000002')));
+      await tester.tap(
+        find.byKey(const Key('audio_asset_row_hash_flac_0000002')),
+      );
       await tester.pumpAndSettle();
       expect(find.text('Qobuz 16/44.1'), findsOneWidget);
       expect(find.text('Add Record'), findsNothing);
@@ -514,9 +572,10 @@ void main() {
       expect(find.text('Close'), findsNothing);
       expect(find.text('Review Amendment…'), findsOneWidget);
       expect(
-        _editableInside(tester, const Key('provenance_original_path_input'))
-            .controller
-            .text,
+        _editableInside(
+          tester,
+          const Key('provenance_original_path_input'),
+        ).controller.text,
         isEmpty,
       );
 
@@ -542,7 +601,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('metadata_diff_dialog')), findsOneWidget);
-      expect(find.byKey(const Key('diff_dialog_warning_banner')), findsOneWidget);
+      expect(
+        find.byKey(const Key('diff_dialog_warning_banner')),
+        findsOneWidget,
+      );
       expect(
         find.textContaining('immutable provenance revision'),
         findsOneWidget,
@@ -551,7 +613,9 @@ void main() {
       expect(find.text('Append Revision'), findsOneWidget);
       expect(bridge.lastCreatePayload, isNull);
 
-      await tester.tap(find.byKey(const Key('diff_dialog_confirm_button')).first);
+      await tester.tap(
+        find.byKey(const Key('diff_dialog_confirm_button')).first,
+      );
       await tester.pumpAndSettle();
 
       expect(bridge.lastCreatePayload?['file_hash'], 'hash_flac_0000002');
@@ -591,12 +655,15 @@ void main() {
       await tester.ensureVisible(
         find.byKey(const Key('inspector_add_source_button')).first,
       );
-      await tester.tap(find.byKey(const Key('inspector_add_source_button')).first);
+      await tester.tap(
+        find.byKey(const Key('inspector_add_source_button')).first,
+      );
       await tester.pumpAndSettle();
 
-      _editableInside(tester, const Key('provenance_source_type_input'))
-          .controller
-          .text = 'cd\nrip';
+      _editableInside(
+        tester,
+        const Key('provenance_source_type_input'),
+      ).controller.text = 'cd\nrip';
       await tester.pump();
       await tester.ensureVisible(
         find.byKey(const Key('provenance_save_button')).first,
@@ -608,12 +675,14 @@ void main() {
       expect(find.byKey(const Key('metadata_diff_dialog')), findsNothing);
       expect(bridge.lastCreatePayload, isNull);
 
-      _editableInside(tester, const Key('provenance_source_type_input'))
-          .controller
-          .text = 'cd_rip';
-      _editableInside(tester, const Key('provenance_original_path_input'))
-          .controller
-          .text = '/rips/track\n01.flac';
+      _editableInside(
+        tester,
+        const Key('provenance_source_type_input'),
+      ).controller.text = 'cd_rip';
+      _editableInside(
+        tester,
+        const Key('provenance_original_path_input'),
+      ).controller.text = '/rips/track\n01.flac';
       await tester.pump();
       await tester.tap(find.byKey(const Key('provenance_save_button')).first);
       await tester.pumpAndSettle();
@@ -634,7 +703,11 @@ void main() {
       final bridge404 = _MultiAssetBridge(initialSources: {});
       addTearDown(bridge404.dispose);
       final service404 = CoreMusicService(bridge: bridge404);
-      const track = Track(id: 't-cache', title: 'Cache Test', pcmHash: 'pcm-dual');
+      const track = Track(
+        id: 't-cache',
+        title: 'Cache Test',
+        pcmHash: 'pcm-dual',
+      );
 
       await tester.pumpWidget(
         _wrap(
@@ -651,7 +724,9 @@ void main() {
       await tester.ensureVisible(
         find.byKey(const Key('audio_asset_row_hash_flac_0000002')),
       );
-      await tester.tap(find.byKey(const Key('audio_asset_row_hash_flac_0000002')));
+      await tester.tap(
+        find.byKey(const Key('audio_asset_row_hash_flac_0000002')),
+      );
       await tester.pumpAndSettle();
       expect(bridge404.sourceGetCounts['hash_flac_0000002'], 1);
 
@@ -659,7 +734,9 @@ void main() {
       await tester.ensureVisible(
         find.byKey(const Key('inspector_add_source_button')).first,
       );
-      await tester.tap(find.byKey(const Key('inspector_add_source_button')).first);
+      await tester.tap(
+        find.byKey(const Key('inspector_add_source_button')).first,
+      );
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('asset_provenance_form')), findsOneWidget);
 
@@ -690,37 +767,47 @@ void main() {
       await tester.ensureVisible(
         find.byKey(const Key('audio_asset_row_hash_flac_0000002')),
       );
-      await tester.tap(find.byKey(const Key('audio_asset_row_hash_flac_0000002')));
+      await tester.tap(
+        find.byKey(const Key('audio_asset_row_hash_flac_0000002')),
+      );
       await tester.pumpAndSettle();
       expect(bridge500.sourceGetCounts['hash_flac_0000002'], 2);
     },
   );
 
   test(
-    'MockLyraBridge source_data.get_by_asset returns the latest appended revision',
+    'Core source_data.get_by_asset returns the latest appended revision',
     () async {
-      final bridge = MockLyraBridge(playbackTickInterval: Duration.zero);
-      addTearDown(bridge.dispose);
-      await bridge.initialize();
+      final native = await NativeTestBridge.create();
+      addTearDown(native.dispose);
 
-      final first = await bridge.executeCommand('source_data.create', {
-        'file_hash': MockLyraSeed.orphanDbAudioHash,
+      const fileHash =
+          'aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff00112233';
+      await native.executeCommand('CreateAsset', {
+        'file_hash': fileHash,
+        'mime_type': 'audio/flac',
+        'asset_type': 'audio',
+        'file_size': 1024,
+      });
+
+      final first = await native.executeCommand('source_data.create', {
+        'file_hash': fileHash,
         'source_type': 'web_dl',
         'original_path': '/dl/v1.flac',
         'note': 'First revision',
       });
       expect(first['code'], 201);
 
-      final second = await bridge.executeCommand('source_data.create', {
-        'file_hash': MockLyraSeed.orphanDbAudioHash,
+      final second = await native.executeCommand('source_data.create', {
+        'file_hash': fileHash,
         'source_type': 'studio_master',
         'original_path': '/master/v2.flac',
         'note': 'Latest revision',
       });
       expect(second['code'], 201);
 
-      final fetched = await bridge.executeCommand('source_data.get_by_asset', {
-        'file_hash': MockLyraSeed.orphanDbAudioHash,
+      final fetched = await native.executeCommand('source_data.get_by_asset', {
+        'file_hash': fileHash,
       });
       expect(fetched['code'], 200);
       final data = fetched['data'] as Map<String, dynamic>;
@@ -728,6 +815,7 @@ void main() {
       expect(data['source_type'], 'studio_master');
       expect(data['note'], 'Latest revision');
     },
+    skip: !NativeTestBridge.isAvailable ? 'liblyra_core.so not built' : false,
   );
 
   testWidgets(
@@ -756,7 +844,9 @@ void main() {
       await tester.pump();
       expect(find.text('Source Provenance (optional)'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('import_source_disclosure_toggle')));
+      await tester.tap(
+        find.byKey(const Key('import_source_disclosure_toggle')),
+      );
       await tester.pumpAndSettle();
       expect(
         find.byKey(const Key('import_source_batch_helper_note')),
@@ -778,10 +868,11 @@ void main() {
           ImportAudioModal(
             isMockMode: false,
             onClose: () {},
-            onImportFile: ({
-              required sourcePath,
-              bool importEmbeddedLyrics = true,
-            }) async => const Track(id: 't-legacy', title: 'Legacy'),
+            onImportFile:
+                ({
+                  required sourcePath,
+                  bool importEmbeddedLyrics = true,
+                }) async => const Track(id: 't-legacy', title: 'Legacy'),
           ),
         ),
       );
@@ -809,17 +900,15 @@ void main() {
           ImportAudioModal(
             isMockMode: false,
             onClose: () {},
-            onImportTrackWithOptions: ({
-              required sourcePath,
-              required flags,
-            }) async {
-              capturedFlags = flags;
-              return const Track(
-                id: 't-new',
-                title: 'Imported',
-                pcmHash: 'pcm-new',
-              );
-            },
+            onImportTrackWithOptions:
+                ({required sourcePath, required flags}) async {
+                  capturedFlags = flags;
+                  return const Track(
+                    id: 't-new',
+                    title: 'Imported',
+                    pcmHash: 'pcm-new',
+                  );
+                },
             onBatchComplete: (_) async {},
           ),
         ),
@@ -833,7 +922,9 @@ void main() {
       // Collapsed by default.
       expect(find.byKey(const Key('import_source_type_input')), findsNothing);
 
-      await tester.tap(find.byKey(const Key('import_source_disclosure_toggle')));
+      await tester.tap(
+        find.byKey(const Key('import_source_disclosure_toggle')),
+      );
       await tester.pumpAndSettle();
       expect(
         find.byKey(const Key('import_source_batch_helper_note')),
@@ -876,25 +967,28 @@ void main() {
               pickerAvailable: true,
               paths: ['/music/01.flac', '/music/02.flac', '/music/03.flac'],
             ),
-            onProbeTrack: ({
-              required sourcePath,
-              bool includeCoverThumbnail = false,
-            }) async => TrackProbeMetadata(
-              sourcePath: sourcePath,
-              fileName: sourcePath.split('/').last,
-              fallbackTitle: sourcePath.split('/').last,
-              alreadyInCas: sourcePath.endsWith('02.flac'),
-            ),
-            onImportTrackWithOptions: ({
-              required sourcePath,
-              required flags,
-            }) async {
-              captured[sourcePath] = flags;
-              if (sourcePath.endsWith('01.flac')) {
-                return firstImport.future;
-              }
-              return const Track(id: 't-2', title: 'Track 2', pcmHash: 'pcm-2');
-            },
+            onProbeTrack:
+                ({
+                  required sourcePath,
+                  bool includeCoverThumbnail = false,
+                }) async => TrackProbeMetadata(
+                  sourcePath: sourcePath,
+                  fileName: sourcePath.split('/').last,
+                  fallbackTitle: sourcePath.split('/').last,
+                  alreadyInCas: sourcePath.endsWith('02.flac'),
+                ),
+            onImportTrackWithOptions:
+                ({required sourcePath, required flags}) async {
+                  captured[sourcePath] = flags;
+                  if (sourcePath.endsWith('01.flac')) {
+                    return firstImport.future;
+                  }
+                  return const Track(
+                    id: 't-2',
+                    title: 'Track 2',
+                    pcmHash: 'pcm-2',
+                  );
+                },
             onBatchComplete: (_) async {},
           ),
         ),
@@ -907,9 +1001,14 @@ void main() {
       await tester.tap(find.byKey(const Key('import_browse_files_option')));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('import_source_cas_skip_hint')), findsNothing);
+      expect(
+        find.byKey(const Key('import_source_cas_skip_hint')),
+        findsNothing,
+      );
 
-      await tester.tap(find.byKey(const Key('import_source_disclosure_toggle')));
+      await tester.tap(
+        find.byKey(const Key('import_source_disclosure_toggle')),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('import_source_preset_cd_rip')));
       await tester.enterText(
@@ -926,12 +1025,14 @@ void main() {
       await tester.pump();
 
       // Mutate controllers mid-batch; queued file 2 must still receive initial snapshot.
-      _editableInside(tester, const Key('import_source_type_input'))
-          .controller
-          .text = 'vinyl_rip';
-      _editableInside(tester, const Key('import_source_note_input'))
-          .controller
-          .text = 'Mutated mid-batch';
+      _editableInside(
+        tester,
+        const Key('import_source_type_input'),
+      ).controller.text = 'vinyl_rip';
+      _editableInside(
+        tester,
+        const Key('import_source_note_input'),
+      ).controller.text = 'Mutated mid-batch';
       await tester.pump();
 
       firstImport.complete(

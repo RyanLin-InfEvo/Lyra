@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:ui/core/bridge/lyra_bridge.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/core/repositories/repositories.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
@@ -25,6 +24,239 @@ import 'package:ui/features/models/work.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/shell/app_shell.dart';
 import 'package:ui/features/tags/tag_detail_view.dart';
+
+import 'helpers/stub_lyra_bridge.dart';
+
+StubLyraBridge _createRemediationStubBridge() {
+  final bridge = StubLyraBridge.permissive();
+  final albums = <Map<String, dynamic>>[
+    {
+      'id': 'alb-001',
+      'title': 'Kind of Blue',
+      'artist_name': 'Miles Davis',
+      'release_year': 1959,
+    },
+    {
+      'id': 'alb-002',
+      'title': 'Time Out',
+      'artist_name': 'Dave Brubeck',
+      'release_year': 1959,
+    },
+  ];
+  final artists = <Map<String, dynamic>>[
+    {'id': 'art-001', 'name': 'Miles Davis'},
+    {'id': 'art-002', 'name': 'Dave Brubeck'},
+  ];
+  final works = <Map<String, dynamic>>[
+    {'id': 'wrk-001', 'title': 'So What'},
+  ];
+  final playlists = <Map<String, dynamic>>[
+    {'id': 'pl-001', 'title': 'Late Night Jazz', 'description': 'Quiet hours'},
+  ];
+  final tracks = <Map<String, dynamic>>[
+    {
+      'id': 'trk-001',
+      'pcm_hash': 'pcm-001',
+      'title': 'So What',
+      'artist_name': 'Miles Davis',
+      'album_title': 'Kind of Blue',
+      'album_id': 'alb-001',
+      'work_id': null,
+      'work_title': null,
+    },
+    {
+      'id': 'trk-002',
+      'pcm_hash': 'pcm-002',
+      'title': 'Take Five',
+      'artist_name': 'Dave Brubeck',
+      'album_title': 'Time Out',
+      'album_id': 'alb-002',
+      'work_id': null,
+      'work_title': null,
+    },
+  ];
+  final tags = <Map<String, dynamic>>[
+    {'id': 'tag-001', 'name': 'Audiophile', 'category': 'quality'},
+  ];
+  final tagLinks = <({String tagId, String entityId, String entityType})>[];
+  var nextId = 10;
+
+  Map<String, dynamic> ok(Object? data, {int code = 200}) => {
+    'code': code,
+    'status': 'success',
+    'data': data,
+  };
+  Map<String, dynamic> page(List<Map<String, dynamic>> items) => ok({
+    'items': items.map((e) => Map<String, dynamic>.from(e)).toList(),
+    'total_count': items.length,
+    'offset': 0,
+    'limit': 50,
+  });
+
+  bridge.onCommands({
+    'ListAlbums': (_) => page(albums),
+    'ListArtists': (_) => page(artists),
+    'ListWorks': (_) => page(works),
+    'ListPlaylists': (_) => page(playlists),
+    'ListTracks': (_) => page(tracks),
+    'library.query_tracks': (_) => page(
+      tracks
+          .map(
+            (t) => {
+              ...t,
+              'tag_ids': tagLinks
+                  .where(
+                    (l) => l.entityId == t['id'] && l.entityType == 'track',
+                  )
+                  .map((l) => l.tagId)
+                  .toList(),
+            },
+          )
+          .toList(),
+    ),
+    'tag.list': (_) => page(tags),
+    'tag.create': (p) {
+      final tag = <String, dynamic>{
+        'id': 'tag-${nextId++}',
+        'name': p['name']?.toString() ?? '',
+        'category': p['category']?.toString() ?? 'general',
+      };
+      tags.add(tag);
+      return ok(Map<String, dynamic>.from(tag), code: 201);
+    },
+    'tag.update': (p) {
+      final id = p['id']?.toString() ?? '';
+      final idx = tags.indexWhere((t) => t['id'] == id);
+      if (idx == -1) {
+        throw const LyraBridgeException('Tag not found', code: 404);
+      }
+      final updated = Map<String, dynamic>.from(tags[idx]);
+      if (p['name'] != null) updated['name'] = p['name'].toString();
+      if (p['category'] != null) updated['category'] = p['category'].toString();
+      tags[idx] = updated;
+      return ok(Map<String, dynamic>.from(updated));
+    },
+    'tag.delete': (p) {
+      final id = p['id']?.toString() ?? '';
+      tags.removeWhere((t) => t['id'] == id);
+      tagLinks.removeWhere((l) => l.tagId == id);
+      return ok(<String, dynamic>{});
+    },
+    'tag.assign': (p) {
+      final tagId = p['tag_id']?.toString() ?? '';
+      final entityId = p['entity_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString() ?? 'track';
+      tagLinks.removeWhere(
+        (l) =>
+            l.tagId == tagId &&
+            l.entityId == entityId &&
+            l.entityType == entityType,
+      );
+      tagLinks.add((tagId: tagId, entityId: entityId, entityType: entityType));
+      return ok(<String, dynamic>{});
+    },
+    'tag.remove': (p) {
+      final tagId = p['tag_id']?.toString() ?? '';
+      final entityId = p['entity_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString();
+      tagLinks.removeWhere(
+        (l) =>
+            l.tagId == tagId &&
+            l.entityId == entityId &&
+            (entityType == null ||
+                entityType.isEmpty ||
+                l.entityType == entityType),
+      );
+      return ok(<String, dynamic>{});
+    },
+    'tag.get_entity_tags': (p) {
+      final entityId = p['entity_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString();
+      final matched = tagLinks
+          .where(
+            (l) =>
+                l.entityId == entityId &&
+                (entityType == null ||
+                    entityType.isEmpty ||
+                    l.entityType == entityType),
+          )
+          .map((l) => l.tagId)
+          .toSet();
+      return ok(
+        tags
+            .where((t) => matched.contains(t['id']))
+            .map((t) => Map<String, dynamic>.from(t))
+            .toList(),
+      );
+    },
+    'tag.get_entities': (p) {
+      final tagId = p['tag_id']?.toString() ?? '';
+      final entityType = p['entity_type']?.toString();
+      return ok(
+        tagLinks
+            .where(
+              (l) =>
+                  l.tagId == tagId &&
+                  (entityType == null ||
+                      entityType.isEmpty ||
+                      l.entityType == entityType),
+            )
+            .map((l) => {'entity_id': l.entityId, 'entity_type': l.entityType})
+            .toList(),
+      );
+    },
+    'CreatePlaylist': (p) {
+      final pl = <String, dynamic>{
+        'id': 'pl-${nextId++}',
+        'title': p['title']?.toString() ?? '',
+        'description': p['description']?.toString() ?? '',
+      };
+      playlists.add(pl);
+      return ok(Map<String, dynamic>.from(pl), code: 201);
+    },
+    'UpdatePlaylist': (p) {
+      final id = p['id']?.toString() ?? '';
+      final idx = playlists.indexWhere((pl) => pl['id'] == id);
+      if (idx == -1) {
+        throw const LyraBridgeException('Playlist not found', code: 404);
+      }
+      final updated = Map<String, dynamic>.from(playlists[idx]);
+      if (p.containsKey('title')) {
+        updated['title'] = p['title']?.toString() ?? '';
+      }
+      if (p.containsKey('description')) {
+        updated['description'] = p['description']?.toString() ?? '';
+      }
+      playlists[idx] = updated;
+      return ok(Map<String, dynamic>.from(updated));
+    },
+    'CreateWork': (p) {
+      final work = <String, dynamic>{
+        'id': 'wrk-${nextId++}',
+        'title': p['title']?.toString() ?? '',
+      };
+      works.add(work);
+      return ok(Map<String, dynamic>.from(work), code: 201);
+    },
+    'UpdateTrack': (p) {
+      final id = p['id']?.toString() ?? '';
+      final idx = tracks.indexWhere((t) => t['id'] == id);
+      if (idx == -1) {
+        throw const LyraBridgeException('Track not found', code: 404);
+      }
+      final updated = Map<String, dynamic>.from(tracks[idx]);
+      if (p.containsKey('work_id')) {
+        final workId = p['work_id']?.toString();
+        updated['work_id'] = (workId == null || workId.isEmpty) ? null : workId;
+        final work = works.where((w) => w['id'] == workId).firstOrNull;
+        updated['work_title'] = work?['title'];
+      }
+      tracks[idx] = updated;
+      return ok(Map<String, dynamic>.from(updated));
+    },
+  });
+  return bridge;
+}
 
 class _RemediationTestMusicService extends CoreMusicService {
   bool failUpdateTag = false;
@@ -169,11 +401,11 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Finding #1: Minimal Core Update*/CreateAlbum response hydration', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
 
     setUp(() async {
-      bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
+      bridge = _createRemediationStubBridge();
+      await bridge.initialize();
     });
 
     tearDown(() async {
@@ -194,7 +426,7 @@ void main() {
         final seededPlaylist = (await playlistRepo.listPlaylists()).first;
 
         // Stub minimal Core C++ responses
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'CreateAlbum',
           (p) => {
             'code': 201,
@@ -202,7 +434,7 @@ void main() {
             'data': {'id': 'alb-core-minimal', 'title': p['title']},
           },
         );
-        bridge.registerMockHandler('GetAlbum', (p) {
+        bridge.onCommand('GetAlbum', (p) {
           if (p['id'] == 'alb-core-minimal') {
             return {
               'code': 404,
@@ -220,7 +452,7 @@ void main() {
             },
           };
         });
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'UpdateAlbum',
           (p) => {
             'code': 200,
@@ -228,7 +460,7 @@ void main() {
             'data': {'id': p['id']},
           },
         );
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'UpdateArtist',
           (p) => {
             'code': 200,
@@ -236,7 +468,7 @@ void main() {
             'data': {'id': p['id']},
           },
         );
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'GetArtist',
           (p) => {
             'code': 200,
@@ -244,7 +476,7 @@ void main() {
             'data': {'id': seededArtist.id, 'name': 'Hydrated Artist'},
           },
         );
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'UpdateWork',
           (p) => {
             'code': 200,
@@ -252,7 +484,7 @@ void main() {
             'data': {'id': p['id']},
           },
         );
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'GetWork',
           (p) => {
             'code': 200,
@@ -260,7 +492,7 @@ void main() {
             'data': {'id': seededWork.id, 'title': 'Hydrated Work'},
           },
         );
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'UpdatePlaylist',
           (p) => {
             'code': 200,
@@ -268,7 +500,7 @@ void main() {
             'data': {'id': p['id']},
           },
         );
-        bridge.registerMockHandler(
+        bridge.onCommand(
           'GetPlaylist',
           (p) => {
             'code': 200,
@@ -319,12 +551,12 @@ void main() {
   group(
     'Finding #2, #3, #4: AppShell error handling, clear description, mounted guard',
     () {
-      late MockLyraBridge bridge;
+      late StubLyraBridge bridge;
       late _RemediationTestMusicService service;
 
       setUp(() async {
-        bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
+        bridge = _createRemediationStubBridge();
+        await bridge.initialize();
         service = _RemediationTestMusicService(bridge: bridge);
       });
 
@@ -459,12 +691,12 @@ void main() {
   );
 
   group('Finding #6: Partial-failure recovery & Esc guard in dialogs', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late _RemediationTestMusicService service;
 
     setUp(() async {
-      bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
+      bridge = _createRemediationStubBridge();
+      await bridge.initialize();
       service = _RemediationTestMusicService(bridge: bridge);
     });
 
@@ -586,12 +818,12 @@ void main() {
   group(
     'Finding #8: Stale _trackTags cleared on track switch in AudioInspectorDrawer',
     () {
-      late MockLyraBridge bridge;
+      late StubLyraBridge bridge;
       late _RemediationTestMusicService service;
 
       setUp(() async {
-        bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
+        bridge = _createRemediationStubBridge();
+        await bridge.initialize();
         service = _RemediationTestMusicService(bridge: bridge);
       });
 
@@ -658,12 +890,12 @@ void main() {
   );
 
   group('Finding #3 (Album), #5 (Batch Tag), #7 (TagDetailView Works)', () {
-    late MockLyraBridge bridge;
+    late StubLyraBridge bridge;
     late _RemediationTestMusicService service;
 
     setUp(() async {
-      bridge = MockLyraBridge();
-      await bridge.initialize(forceMock: true);
+      bridge = _createRemediationStubBridge();
+      await bridge.initialize();
       service = _RemediationTestMusicService(bridge: bridge);
     });
 

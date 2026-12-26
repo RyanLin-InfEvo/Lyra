@@ -7,7 +7,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/demo_lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -19,22 +20,78 @@ import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/settings/services/preferences_service.dart';
 import 'package:ui/features/shell/app_shell.dart';
 
-class _RecordingMockBridge extends MockLyraBridge {
+import 'helpers/stub_lyra_bridge.dart';
+
+class _RecordingDemoBridge implements LyraBridge {
+  final DemoLyraBridge _delegate = DemoLyraBridge();
+  final Map<String, StubCommandHandler> _overrides = {};
   final List<String> recordedCommands = [];
+
+  void onCommand(String action, StubCommandHandler handler) {
+    _overrides[action] = handler;
+  }
+
+  void clearOverrides() => _overrides.clear();
+
+  @override
+  bool get isMockMode => _delegate.isMockMode;
+
+  @override
+  bool get isInitialized => _delegate.isInitialized;
+
+  @override
+  Stream<Map<String, dynamic>> get events => _delegate.events;
+
+  @override
+  Future<void> initialize({String? storageRoot, String? dynamicLibraryPath}) =>
+      _delegate.initialize(
+        storageRoot: storageRoot,
+        dynamicLibraryPath: dynamicLibraryPath,
+      );
 
   @override
   Future<Map<String, dynamic>> executeCommand(
     String action, [
     Map<String, dynamic>? params,
-  ]) {
+  ]) async {
     recordedCommands.add(action);
-    return super.executeCommand(action, params);
+    final handler = _overrides[action];
+    if (handler != null) {
+      return await handler(params ?? const <String, dynamic>{});
+    }
+    return _delegate.executeCommand(action, params);
   }
+
+  @override
+  Future<Map<String, dynamic>> rawDispatch(
+    Map<dynamic, dynamic> requestPayload,
+  ) {
+    final action =
+        requestPayload['command']?.toString() ??
+        requestPayload['action']?.toString() ??
+        '';
+    final rawParams = requestPayload['params'];
+    final params = rawParams is Map
+        ? rawParams.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, dynamic>{};
+    return executeCommand(action, params);
+  }
+
+  @override
+  Future<Map<String, dynamic>> listAudioDevices() =>
+      executeCommand('audio.list_devices');
+
+  @override
+  Future<Map<String, dynamic>> setAudioOutputDevice(String deviceId) =>
+      executeCommand('audio.set_output_device', {'device_id': deviceId});
+
+  @override
+  Future<void> dispose() => _delegate.dispose();
 }
 
 Widget _wrapShell({
   required CoreMusicService service,
-  required MockLyraBridge bridge,
+  required LyraBridge bridge,
 }) {
   final tokens = LyraThemeTokens.dark();
   final shadTheme = ShadThemeData(
@@ -64,8 +121,8 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = _RecordingMockBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = _RecordingDemoBridge();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
 
         final service = CoreMusicService(bridge: bridge);
@@ -136,12 +193,12 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = _RecordingMockBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = _RecordingDemoBridge();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
 
         bool failQuery = true;
-        bridge.registerMockHandler('library.query_tracks', (params) {
+        bridge.onCommand('library.query_tracks', (params) {
           if (failQuery) {
             return {
               'code': 500,
@@ -149,7 +206,7 @@ void main() {
               'error': {'type': 'DatabaseError', 'message': 'Disk I/O error'},
             };
           }
-          bridge.clearMockHandlers();
+          bridge.clearOverrides();
           return bridge.executeCommand('library.query_tracks', params);
         });
 
@@ -279,8 +336,8 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = _RecordingMockBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = _RecordingDemoBridge();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
 
         final service = CoreMusicService(bridge: bridge);
@@ -334,13 +391,13 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = _RecordingMockBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = _RecordingDemoBridge();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
 
         final firstListAssets = Completer<Map<String, dynamic>>();
         var listAssetsCalls = 0;
-        bridge.registerMockHandler('ListAssets', (_) {
+        bridge.onCommand('ListAssets', (_) {
           listAssetsCalls++;
           if (listAssetsCalls == 1) {
             return firstListAssets.future;

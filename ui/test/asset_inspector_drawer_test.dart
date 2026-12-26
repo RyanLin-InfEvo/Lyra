@@ -13,7 +13,7 @@ import 'package:ui/features/models/audio.dart';
 import 'package:ui/features/models/cas_object.dart';
 import 'package:ui/features/models/source_data.dart';
 import 'package:ui/features/models/track.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 
@@ -435,14 +435,70 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final service = CoreMusicService(bridge: MockLyraBridge());
+      final bridge = StubLyraBridge.permissive();
+      addTearDown(bridge.dispose);
+      final audioJson = {
+        'pcm_hash': sampleAudio.pcmHash,
+        'parent_hash': sampleAudio.parentHash,
+        'quality_score': sampleAudio.qualityScore,
+        'bit_depth': sampleAudio.bitDepth,
+        'sample_rate': sampleAudio.sampleRate,
+        'channels': sampleAudio.channels,
+        'duration_ms': sampleAudio.durationMs,
+        'integrated_loudness': sampleAudio.integratedLoudness,
+        'true_peak': sampleAudio.truePeak,
+      };
+      final assetJson = {
+        'file_hash': sampleAsset.fileHash,
+        'file_size': sampleAsset.fileSize,
+        'mime_type': sampleAsset.mimeType,
+        'asset_type': sampleAsset.assetType,
+        'created_at': sampleAsset.createdAt.toIso8601String(),
+        'verified': sampleAsset.verified,
+      };
+      final sourceJson = {
+        'id': sampleSourceData.id,
+        'file_hash': sampleSourceData.fileHash,
+        'source_type': sampleSourceData.sourceType,
+        'original_path': sampleSourceData.originalPath,
+        'created_at': sampleSourceData.createdAt.toIso8601String(),
+        'note': sampleSourceData.note,
+      };
+      bridge.onCommands({
+        'GetAudio': (_) => {
+          'code': 200,
+          'status': 'success',
+          'data': audioJson,
+        },
+        'GetAudioVersions': (_) => {
+          'code': 200,
+          'status': 'success',
+          'data': [
+            {
+              ...audioJson,
+              'assets': [assetJson],
+            },
+          ],
+        },
+        'GetAsset': (_) => {
+          'code': 200,
+          'status': 'success',
+          'data': assetJson,
+        },
+        'source_data.get_by_asset': (_) => {
+          'code': 200,
+          'status': 'success',
+          'data': sourceJson,
+        },
+      });
+      final service = CoreMusicService(bridge: bridge);
 
       await tester.pumpWidget(
         _buildInspectorTestWidget(track: sampleTrack, musicService: service),
       );
       await tester.pumpAndSettle();
 
-      // Verify data was fetched asynchronously from CoreMusicService + MockLyraBridge
+      // Verify data was fetched asynchronously from CoreMusicService + StubLyraBridge
       expect(find.text('Audio Specifications'), findsOneWidget);
       expect(find.text('-14.2 LUFS'), findsOneWidget);
       expect(find.text('CD-Rip'), findsOneWidget);

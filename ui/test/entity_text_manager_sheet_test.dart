@@ -6,7 +6,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/core/repositories/text_repository.dart';
 import 'package:ui/design_system/contracts/lyra_contracts.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
@@ -23,7 +22,130 @@ import 'package:ui/features/player/models/lyrics.dart';
 import 'package:ui/features/player/views/components/lyrics_tab.dart';
 import 'package:ui/features/services/core_music_service.dart';
 
-class _TextManagerBridge extends MockLyraBridge {
+import 'helpers/stub_lyra_bridge.dart';
+
+class _TextManagerBridge extends StubLyraBridge {
+  _TextManagerBridge() : super(isMockMode: true) {
+    onCommands({
+      'text.get_entity_texts': (params) {
+        final role = params['role']?.toString();
+        final filtered = role == null
+            ? records
+            : records.where((r) => r['role'] == role).toList();
+        return {
+          'status': 'ok',
+          'code': 200,
+          'data': filtered
+              .map((r) => Map<String, dynamic>.from(r)..remove('content'))
+              .toList(),
+        };
+      },
+      'text.get': (params) {
+        final hash = params['text_hash']?.toString();
+        if (hash != null) {
+          final found = records
+              .where((r) => r['text_hash'] == hash)
+              .firstOrNull;
+          if (found == null) {
+            return {'status': 'error', 'code': 404, 'error_type': 'NotFound'};
+          }
+          return {
+            'status': 'ok',
+            'code': 200,
+            'data': Map<String, dynamic>.from(found),
+          };
+        }
+        entityGetByRoleCalls++;
+        if (return409OnEntityGet) {
+          return {
+            'status': 'error',
+            'code': 409,
+            'error_type': 'Conflict',
+            'message': 'Multiple text variants match query',
+          };
+        }
+        final role = params['role']?.toString();
+        final matches = records
+            .where((r) => role == null || r['role'] == role)
+            .toList();
+        if (matches.isEmpty) {
+          return {'status': 'error', 'code': 404, 'error_type': 'NotFound'};
+        }
+        if (matches.length > 1) {
+          return {
+            'status': 'error',
+            'code': 409,
+            'error_type': 'Conflict',
+            'message': 'Ambiguous',
+          };
+        }
+        return {
+          'status': 'ok',
+          'code': 200,
+          'data': Map<String, dynamic>.from(matches.first),
+        };
+      },
+      'text.save': (params) {
+        final copy = Map<String, dynamic>.from(params);
+        saveCalls.add(copy);
+        final isAttach = copy.containsKey('text_hash');
+        final newHash = isAttach
+            ? copy['text_hash'] as String
+            : 'hash_new_${saveCalls.length}';
+        final existing = records
+            .where((r) => r['text_hash'] == newHash)
+            .firstOrNull;
+        final role = copy['role'] as String;
+        final lang = isAttach
+            ? (existing?['language']?.toString() ?? '')
+            : (copy['language']?.toString() ?? '');
+        final existingCount =
+            forcedExistingSameSlotCount ??
+            records
+                .where(
+                  (r) =>
+                      r['role'] == role &&
+                      r['language'] == lang &&
+                      r['text_hash'] != newHash,
+                )
+                .length;
+        final rec = {
+          'text_hash': newHash,
+          'file_hash': existing?['file_hash'] ?? 'file_$newHash',
+          'role': role,
+          'format': isAttach
+              ? (existing?['format'] ?? 'txt')
+              : (copy['format'] ?? 'txt'),
+          'language': lang,
+          'content': isAttach
+              ? (existing?['content'] ?? 'Attached text body')
+              : copy['content'],
+        };
+        records.removeWhere((r) => r['text_hash'] == newHash);
+        records.add(rec);
+        return {
+          'status': 'ok',
+          'code': 201,
+          'data': {...rec, 'existing_same_slot_count': existingCount},
+        };
+      },
+      'text.unlink': (params) async {
+        final hash = params['text_hash']?.toString() ?? '';
+        unlinkedHashes.add(hash);
+        final gate = unlinkCompleter;
+        if (gate != null && !gate.isCompleted) {
+          await gate.future;
+        }
+        records.removeWhere((r) => r['text_hash'] == hash);
+        return {
+          'status': 'ok',
+          'code': 200,
+          'data': {'text_hash': hash},
+        };
+      },
+    });
+  }
+
   final List<Map<String, dynamic>> records = [
     {
       'text_hash': 'hash_old_ja',
@@ -40,128 +162,6 @@ class _TextManagerBridge extends MockLyraBridge {
   bool return409OnEntityGet = false;
   int? forcedExistingSameSlotCount;
   Completer<void>? unlinkCompleter;
-
-  @override
-  Future<Map<String, dynamic>> executeCommand(
-    String action, [
-    Map<String, dynamic>? params,
-  ]) async {
-    if (action == 'text.get_entity_texts') {
-      final role = params?['role']?.toString();
-      final filtered = role == null
-          ? records
-          : records.where((r) => r['role'] == role).toList();
-      return {
-        'status': 'ok',
-        'code': 200,
-        'data': filtered
-            .map((r) => Map<String, dynamic>.from(r)..remove('content'))
-            .toList(),
-      };
-    }
-    if (action == 'text.get') {
-      final hash = params?['text_hash']?.toString();
-      if (hash != null) {
-        final found = records.where((r) => r['text_hash'] == hash).firstOrNull;
-        if (found == null) {
-          return {'status': 'error', 'code': 404, 'error_type': 'NotFound'};
-        }
-        return {
-          'status': 'ok',
-          'code': 200,
-          'data': Map<String, dynamic>.from(found),
-        };
-      }
-      entityGetByRoleCalls++;
-      if (return409OnEntityGet) {
-        return {
-          'status': 'error',
-          'code': 409,
-          'error_type': 'Conflict',
-          'message': 'Multiple text variants match query',
-        };
-      }
-      final role = params?['role']?.toString();
-      final matches = records
-          .where((r) => role == null || r['role'] == role)
-          .toList();
-      if (matches.isEmpty) {
-        return {'status': 'error', 'code': 404, 'error_type': 'NotFound'};
-      }
-      if (matches.length > 1) {
-        return {
-          'status': 'error',
-          'code': 409,
-          'error_type': 'Conflict',
-          'message': 'Ambiguous',
-        };
-      }
-      return {
-        'status': 'ok',
-        'code': 200,
-        'data': Map<String, dynamic>.from(matches.first),
-      };
-    }
-    if (action == 'text.save') {
-      final copy = Map<String, dynamic>.from(params ?? const {});
-      saveCalls.add(copy);
-      final isAttach = copy.containsKey('text_hash');
-      final newHash = isAttach
-          ? copy['text_hash'] as String
-          : 'hash_new_${saveCalls.length}';
-      final existing = records
-          .where((r) => r['text_hash'] == newHash)
-          .firstOrNull;
-      final role = copy['role'] as String;
-      final lang = isAttach
-          ? (existing?['language']?.toString() ?? '')
-          : (copy['language']?.toString() ?? '');
-      final existingCount =
-          forcedExistingSameSlotCount ??
-          records
-              .where(
-                (r) =>
-                    r['role'] == role &&
-                    r['language'] == lang &&
-                    r['text_hash'] != newHash,
-              )
-              .length;
-      final rec = {
-        'text_hash': newHash,
-        'file_hash': existing?['file_hash'] ?? 'file_$newHash',
-        'role': role,
-        'format': isAttach
-            ? (existing?['format'] ?? 'txt')
-            : (copy['format'] ?? 'txt'),
-        'language': lang,
-        'content': isAttach
-            ? (existing?['content'] ?? 'Attached text body')
-            : copy['content'],
-      };
-      records.removeWhere((r) => r['text_hash'] == newHash);
-      records.add(rec);
-      return {
-        'status': 'ok',
-        'code': 201,
-        'data': {...rec, 'existing_same_slot_count': existingCount},
-      };
-    }
-    if (action == 'text.unlink') {
-      final hash = params?['text_hash']?.toString() ?? '';
-      unlinkedHashes.add(hash);
-      final gate = unlinkCompleter;
-      if (gate != null && !gate.isCompleted) {
-        await gate.future;
-      }
-      records.removeWhere((r) => r['text_hash'] == hash);
-      return {
-        'status': 'ok',
-        'code': 200,
-        'data': {'text_hash': hash},
-      };
-    }
-    return super.executeCommand(action, params);
-  }
 }
 
 Widget _wrap(Widget child) {

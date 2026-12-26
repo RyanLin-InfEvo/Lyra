@@ -4,7 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -23,6 +23,21 @@ import 'package:ui/features/shell/app_shell.dart';
 import 'package:ui/features/shell/player_bar.dart';
 import 'package:ui/features/tracks/tracks_view.dart';
 import 'package:ui/widgets/threshold_reorderable_drag_start_listener.dart';
+
+import 'helpers/native_test_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
+
+String _hex64(String char) => List.filled(64, char).join();
+
+Future<void> _seedAudio(NativeTestBridge native, String pcmHash) async {
+  final resp = await native.executeCommand('CreateAudio', {
+    'pcm_hash': pcmHash,
+    'bit_depth': 24,
+    'sample_rate': 96000,
+    'channels': 2,
+  });
+  expect(resp['code'], anyOf(200, 201));
+}
 
 void _invokeReorder(ReorderCallback? callback, int oldIndex, int newIndex) {
   if (callback == null) {
@@ -94,7 +109,7 @@ class _FakeMultiDiscMusicService extends CoreMusicService {
     required this.catalogTracks,
     required this.albums,
     required this.albumTracks,
-  }) : super(bridge: MockLyraBridge());
+  }) : super(bridge: StubLyraBridge.permissive());
 
   @override
   bool get supportsLibraryTrackProjection => false;
@@ -410,41 +425,62 @@ void main() {
     });
   });
 
-  group('MockLyraBridge multi-disc primary selection and position sort', () {
+  group('NativeTestBridge multi-disc primary selection and position sort', () {
+    late NativeTestBridge native;
+
+    setUp(() async {
+      native = await NativeTestBridge.create();
+    });
+
+    tearDown(() async {
+      await native.dispose();
+    });
+
     test(
       'persists, sorts, updates, clears, and validates disc_number',
       () async {
-        final bridge = MockLyraBridge();
-        await bridge.initialize();
-        final albumResp = await bridge.executeCommand('CreateAlbum', {
+        final pcmHash = _hex64('a');
+        await _seedAudio(native, pcmHash);
+
+        final albumResp = await native.executeCommand('CreateAlbum', {
           'title': 'Multi-Disc Box',
         });
         final albumId = (albumResp['data'] as Map)['id'] as String;
-        final tracksResp = await bridge.executeCommand('ListTracks', {
-          'limit': 2,
-          'offset': 0,
-        });
-        final items =
-            ((tracksResp['data'] as Map)['items'] as List).cast<Map>();
-        final t1 = items[0]['id'] as String;
-        final t2 = items[1]['id'] as String;
+        final t1 =
+            ((await native.executeCommand('CreateTrack', {
+                      'pcm_hash': pcmHash,
+                      'title': 'Track One',
+                    }))['data']
+                    as Map)['id']
+                as String;
+        final t2 =
+            ((await native.executeCommand('CreateTrack', {
+                      'pcm_hash': pcmHash,
+                      'title': 'Track Two',
+                    }))['data']
+                    as Map)['id']
+                as String;
 
-        final invalidAdd = await bridge.executeCommand('AddTrackAlbum', {
-          'track_id': t1,
-          'album_id': albumId,
-          'position': 1,
-          'disc_number': 0,
-        });
-        expect(invalidAdd['code'], 400);
+        await expectLater(
+          () => native.executeCommand('AddTrackAlbum', {
+            'track_id': t1,
+            'album_id': albumId,
+            'position': 1,
+            'disc_number': 0,
+          }),
+          throwsA(
+            isA<LyraBridgeException>().having((e) => e.code, 'code', 400),
+          ),
+        );
 
-        final add1 = await bridge.executeCommand('AddTrackAlbum', {
+        final add1 = await native.executeCommand('AddTrackAlbum', {
           'track_id': t1,
           'album_id': albumId,
           'position': 1,
           'disc_number': 2,
         });
         expect(add1['code'], 201);
-        final add2 = await bridge.executeCommand('AddTrackAlbum', {
+        final add2 = await native.executeCommand('AddTrackAlbum', {
           'track_id': t2,
           'album_id': albumId,
           'position': 3,
@@ -452,7 +488,7 @@ void main() {
         });
         expect(add2['code'], 201);
 
-        final fetched = await bridge.executeCommand('GetAlbumTracks', {
+        final fetched = await native.executeCommand('GetAlbumTracks', {
           'album_id': albumId,
         });
         final rows = (fetched['data'] as List).cast<Map>();
@@ -460,20 +496,28 @@ void main() {
         expect(rows[0]['disc_number'], 1);
         expect(rows[1]['disc_number'], 2);
 
-        final invalidUpdate = await bridge.executeCommand('UpdateTrackAlbum', {
-          'track_id': t1,
-          'album_id': albumId,
-          'disc_number': 0,
-        });
-        expect(invalidUpdate['code'], 400);
+        await expectLater(
+          () => native.executeCommand('UpdateTrackAlbum', {
+            'track_id': t1,
+            'album_id': albumId,
+            'disc_number': 0,
+          }),
+          throwsA(
+            isA<LyraBridgeException>().having((e) => e.code, 'code', 400),
+          ),
+        );
 
-        final missingParams = await bridge.executeCommand('UpdateTrackAlbum', {
-          'track_id': t1,
-          'album_id': albumId,
-        });
-        expect(missingParams['code'], 400);
+        await expectLater(
+          () => native.executeCommand('UpdateTrackAlbum', {
+            'track_id': t1,
+            'album_id': albumId,
+          }),
+          throwsA(
+            isA<LyraBridgeException>().having((e) => e.code, 'code', 400),
+          ),
+        );
 
-        final clearResp = await bridge.executeCommand('UpdateTrackAlbum', {
+        final clearResp = await native.executeCommand('UpdateTrackAlbum', {
           'track_id': t1,
           'album_id': albumId,
           'disc_number': null,
@@ -481,7 +525,7 @@ void main() {
         expect(clearResp['code'], 200);
         expect((clearResp['data'] as Map)['disc_number'], isNull);
 
-        final afterClear = await bridge.executeCommand('GetAlbumTracks', {
+        final afterClear = await native.executeCommand('GetAlbumTracks', {
           'album_id': albumId,
         });
         final clearedRow = (afterClear['data'] as List)
@@ -492,62 +536,53 @@ void main() {
     );
 
     test(
-      'selects primary album by disc_number ?? 1, position nulls last, album_id and writes explicit null disc_number',
+      'selects primary album by disc_number ?? 1, position nulls last, album_id and preserves explicit null disc_number',
       () async {
-        final bridge = MockLyraBridge();
-        await bridge.initialize();
-        final listResp = await bridge.executeCommand('ListTracks', {
-          'limit': 1,
-          'offset': 0,
-        });
-        final pcmHash =
-            (((listResp['data'] as Map)['items'] as List).first
-                    as Map)['pcm_hash']
-                as String;
+        final pcmHash = _hex64('b');
+        await _seedAudio(native, pcmHash);
 
-        final created = await bridge.executeCommand('CreateTrack', {
+        final created = await native.executeCommand('CreateTrack', {
           'pcm_hash': pcmHash,
           'title': 'PrimaryAlbumTieTrack',
-          'disc_number': 9,
         });
         final trackId = (created['data'] as Map)['id'] as String;
         final albDisc2 =
-            ((await bridge.executeCommand('CreateAlbum', {
+            ((await native.executeCommand('CreateAlbum', {
                       'title': 'Disc Two First Inserted',
                     }))['data']
                     as Map)['id']
                 as String;
         final albNullPos =
-            ((await bridge.executeCommand('CreateAlbum', {
+            ((await native.executeCommand('CreateAlbum', {
                       'title': 'Disc One Null Pos',
                     }))['data']
                     as Map)['id']
                 as String;
         final albPrimary =
-            ((await bridge.executeCommand('CreateAlbum', {
+            ((await native.executeCommand('CreateAlbum', {
                       'title': 'Disc One Positioned',
                     }))['data']
                     as Map)['id']
                 as String;
 
-        await bridge.executeCommand('AddTrackAlbum', {
+        await native.executeCommand('AddTrackAlbum', {
           'track_id': trackId,
           'album_id': albDisc2,
           'position': 1,
           'disc_number': 2,
         });
-        await bridge.executeCommand('AddTrackAlbum', {
+        await native.executeCommand('AddTrackAlbum', {
           'track_id': trackId,
           'album_id': albNullPos,
         });
-        await bridge.executeCommand('AddTrackAlbum', {
+        await native.executeCommand('AddTrackAlbum', {
           'track_id': trackId,
           'album_id': albPrimary,
           'position': 4,
         });
 
         final hydrated =
-            (await bridge.executeCommand('GetTrack', {'id': trackId}))['data']
+            (await native.executeCommand('GetTrack', {'id': trackId}))['data']
                 as Map;
         expect(hydrated['album_title'], 'Disc One Positioned');
         expect(hydrated['track_number'], 4);
@@ -558,25 +593,18 @@ void main() {
     test(
       'library.query_tracks position sort without playlist_id orders by disc_number ?? 1 then position with nulls and unlinked last',
       () async {
-        final bridge = MockLyraBridge();
-        await bridge.initialize();
-        final listResp = await bridge.executeCommand('ListTracks', {
-          'limit': 1,
-          'offset': 0,
-        });
-        final pcmHash =
-            (((listResp['data'] as Map)['items'] as List).first
-                    as Map)['pcm_hash']
-                as String;
+        final pcmHash = _hex64('c');
+        await _seedAudio(native, pcmHash);
+
         final albumId =
-            ((await bridge.executeCommand('CreateAlbum', {
+            ((await native.executeCommand('CreateAlbum', {
                       'title': 'Position Sort Album',
                     }))['data']
                     as Map)['id']
                 as String;
 
         Future<String> makeTrack(String suffix) async {
-          final resp = await bridge.executeCommand('CreateTrack', {
+          final resp = await native.executeCommand('CreateTrack', {
             'pcm_hash': pcmHash,
             'title': 'MultiDiscPosSort $suffix',
           });
@@ -588,24 +616,24 @@ void main() {
         final tD1Null = await makeTrack('C');
         final tD1P2 = await makeTrack('D');
 
-        await bridge.executeCommand('AddTrackAlbum', {
+        await native.executeCommand('AddTrackAlbum', {
           'track_id': tD2P1,
           'album_id': albumId,
           'position': 1,
           'disc_number': 2,
         });
-        await bridge.executeCommand('AddTrackAlbum', {
+        await native.executeCommand('AddTrackAlbum', {
           'track_id': tD1Null,
           'album_id': albumId,
           'disc_number': 1,
         });
-        await bridge.executeCommand('AddTrackAlbum', {
+        await native.executeCommand('AddTrackAlbum', {
           'track_id': tD1P2,
           'album_id': albumId,
           'position': 2,
         });
 
-        final queryResp = await bridge.executeCommand('library.query_tracks', {
+        final queryResp = await native.executeCommand('library.query_tracks', {
           'search': 'MultiDiscPosSort',
           'sort_by': 'position',
           'sort_dir': 'asc',
