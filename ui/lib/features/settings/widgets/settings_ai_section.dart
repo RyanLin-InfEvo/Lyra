@@ -4351,9 +4351,9 @@ class _SettingsAiSectionState extends State<SettingsAiSection> {
           Text('Adaptive Routing & Context', style: LyraTypography.h3(tokens)),
           const SizedBox(height: LyraSpacing.lg),
           SettingsRow(
-            title: 'Group by Top-Level Import Folder',
+            title: 'Group by Folders',
             description:
-                'Run adaptive triage sampling independently per top-level folder so clean albums and messy downloads do not skew each other.',
+                'Run adaptive triage sampling independently per folder (up to 3 levels deep) so clean albums and messy downloads do not skew each other.',
             tokens: tokens,
             trailing: LyraSwitch(
               key: const ValueKey('ai_group_by_folder_switch'),

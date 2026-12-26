@@ -4,8 +4,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:shadcn_ui/shadcn_ui.dart' show ShadContextMenuItem;
 
 import '../../core/bridge/lyra_bridge.dart';
 import '../../core/utils/unicode_normalizer.dart';
@@ -15,7 +17,10 @@ import '../../design_system/tokens/lyra_tokens.dart';
 import '../../design_system/widgets/lyra_button.dart';
 import '../../design_system/widgets/lyra_input.dart';
 import '../../design_system/widgets/lyra_spinner.dart';
+import '../../design_system/widgets/lyra_tooltip.dart';
 import '../../platform/file_picker.dart';
+import '../common/entity_context_menu.dart'
+    show LyraEntityContextMenu, buildContextMenuDivider;
 import '../metadata_engine/adaptive_triage_router.dart';
 import '../metadata_engine/ai_assistant_settings.dart';
 import '../metadata_engine/deterministic_metadata_gate.dart';
@@ -23,6 +28,7 @@ import '../metadata_engine/llm_metadata_parser_service.dart';
 import '../models/artist_governance.dart';
 import '../models/track.dart';
 import '../models/track_probe.dart';
+import 'import_guide_dialog.dart';
 import 'import_queue_controller.dart';
 import 'import_staged_item.dart';
 import 'metadata_parser_view.dart';
@@ -123,9 +129,12 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
   static final RegExp _leadingDigitsPattern = RegExp(r'^\s*(\d+)');
 
   late final TextEditingController _manualPathController;
-  GlobalKey _parserViewKey = GlobalKey();
+  GlobalKey<MetadataParserViewState> _parserViewKey =
+      GlobalKey<MetadataParserViewState>();
   bool _groupByTopLevelFolder = true;
   bool _userToggledGroupByFolder = false;
+  String? _activeFolderFilter;
+  final Set<String> _collapsedFolders = <String>{};
   bool _isPicking = false;
   bool _isInspectingPath = false;
   bool _isScanning = false;
@@ -139,6 +148,7 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
   bool get _isParsing => widget.queueController.isParsing;
   bool get _isImportActive => widget.queueController.isImporting;
   String? _errorMessage;
+  String? _warningMessage;
   String? _infoMessage;
 
   Map<String, MetadataProposalDraft> _latestDraftsByPath =
@@ -401,7 +411,9 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
     if (oldWidget.queueController != widget.queueController) {
       oldWidget.queueController.removeListener(_onQueueChanged);
       widget.queueController.addListener(_onQueueChanged);
-      _parserViewKey = GlobalKey();
+      _parserViewKey = GlobalKey<MetadataParserViewState>();
+      _activeFolderFilter = null;
+      _collapsedFolders.clear();
       _latestDraftsByPath = _snapshotDrafts(
         widget.queueController.draftsByPath,
       );
@@ -410,6 +422,7 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
       _isInspectingPath = false;
       _isScanning = false;
       _errorMessage = null;
+      _warningMessage = null;
       _infoMessage = null;
       refreshStats = true;
       probeConfigChanged = true;
@@ -778,6 +791,7 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
     setState(() {
       _isScanning = true;
       _errorMessage = null;
+      _warningMessage = null;
       _infoMessage = null;
     });
     try {
@@ -807,7 +821,7 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
       final notices = <String>[];
       if (result.hitDepthLimit) {
         notices.add(
-          'Subfolders deeper than $kDefaultMaxSubfolderDepth levels were skipped.',
+          'Subfolders deeper than $kDefaultMaxSubfolderDepth levels were skipped; audio files inside those deeper folders were not queued.',
         );
       }
       if (result.skippedDirectoryCount > 0) {
@@ -818,15 +832,18 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
       }
       if (result.audioPaths.isEmpty) {
         setState(() {
-          _infoMessage = notices.isEmpty
-              ? 'No supported audio files found in $dirPath.'
-              : 'No supported audio files found in $dirPath. ${notices.join(' ')}';
+          if (notices.isEmpty) {
+            _infoMessage = 'No supported audio files found in $dirPath.';
+          } else {
+            _warningMessage =
+                'No supported audio files found in $dirPath. ${notices.join(' ')}';
+          }
         });
         return;
       }
       if (notices.isNotEmpty) {
         setState(() {
-          _infoMessage = notices.join(' ');
+          _warningMessage = notices.join(' ');
         });
       }
       targetController.enqueuePaths(
@@ -1376,6 +1393,68 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
     );
   }
 
+  Widget _buildWarningBanner(LyraThemeTokens tokens, String text) {
+    return Container(
+      key: const Key('import_workspace_warning_banner'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: LyraSpacing.md,
+        vertical: LyraSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: tokens.warning.withValues(alpha: 0.08),
+        borderRadius: LyraRadius.mdRadius,
+        border: Border.all(color: tokens.warning.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1.0),
+            child: Icon(
+              LucideIcons.triangleAlert,
+              size: 14.0,
+              color: tokens.warning,
+            ),
+          ),
+          const SizedBox(width: LyraSpacing.xs),
+          Expanded(
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                text,
+                key: const Key('import_workspace_warning_message'),
+                style: LyraTypography.small(
+                  tokens,
+                ).copyWith(color: tokens.text),
+              ),
+            ),
+          ),
+          const SizedBox(width: LyraSpacing.xs),
+          Semantics(
+            button: true,
+            label: 'Dismiss scan warning',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: const Key('import_workspace_dismiss_warning_btn'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _warningMessage = null),
+                child: Padding(
+                  padding: const EdgeInsets.all(2.0),
+                  child: Icon(
+                    LucideIcons.x,
+                    size: 14.0,
+                    color: tokens.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHeader(
     BuildContext context,
     LyraThemeTokens tokens, {
@@ -1443,7 +1522,28 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('Import', style: LyraTypography.h2(tokens)),
+              Wrap(
+                spacing: LyraSpacing.sm,
+                runSpacing: LyraSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('Import', style: LyraTypography.h2(tokens)),
+                  LyraButton.ghost(
+                    key: const Key('import_workspace_guide_btn'),
+                    size: LyraButtonSize.sm,
+                    onPressed: () => showImportGuideDialog(context),
+                    leading: Icon(
+                      LucideIcons.circleHelp,
+                      size: 14.0,
+                      color: tokens.textMuted,
+                    ),
+                    child: constrainedBtnLabel(
+                      'How Import Works',
+                      semanticsLabel: 'How Import Works guide',
+                    ),
+                  ),
+                ],
+              ),
               Wrap(
                 spacing: LyraSpacing.sm,
                 runSpacing: LyraSpacing.xs,
@@ -1491,7 +1591,10 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
                                 _isInspectingPath = false;
                                 _isScanning = false;
                                 _errorMessage = null;
+                                _warningMessage = null;
                                 _infoMessage = null;
+                                _activeFolderFilter = null;
+                                _collapsedFolders.clear();
                                 _latestDraftsByPath.clear();
                               });
                               queueController.clearAll();
@@ -1524,7 +1627,7 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
             ],
           ),
 
-        // Per-folder summary bar when grouped
+        // Interactive per-folder summary bar when grouped
         if (_groupByTopLevelFolder && folderGroups.isNotEmpty) ...[
           const SizedBox(height: LyraSpacing.sm),
           Wrap(
@@ -1533,28 +1636,13 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
             runSpacing: LyraSpacing.xs,
             children: [
               for (final entry in folderGroups.entries)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: LyraSpacing.md,
-                    vertical: LyraSpacing.xs,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.secondary,
-                    borderRadius: LyraRadius.fullRadius,
-                    border: Border.all(color: tokens.borderSubtle),
-                  ),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: maxChipWidth),
-                    child: Text(
-                      '${entry.key} (${entry.value.length})',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: LyraTypography.small(tokens).copyWith(
-                        color: tokens.secondaryForeground,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
+                _buildFolderSummaryCapsule(
+                  tokens: tokens,
+                  folderName: entry.key,
+                  items: entry.value,
+                  maxChipWidth: maxChipWidth,
+                  queueController: queueController,
+                  isImporting: isImporting,
                 ),
             ],
           ),
@@ -1588,6 +1676,10 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
         if (_errorMessage != null) ...[
           const SizedBox(height: LyraSpacing.sm),
           _buildAlertLine(tokens, _errorMessage!, bordered: true),
+        ],
+        if (_warningMessage != null) ...[
+          const SizedBox(height: LyraSpacing.sm),
+          _buildWarningBanner(tokens, _warningMessage!),
         ],
         if (_infoMessage != null) ...[
           const SizedBox(height: LyraSpacing.sm),
@@ -1700,6 +1792,141 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
             ),
         ],
       ],
+    );
+  }
+
+  void _toggleFolderFocus(String folderName) {
+    setState(() {
+      if (_activeFolderFilter == folderName) {
+        _activeFolderFilter = null;
+      } else {
+        _activeFolderFilter = folderName;
+        _collapsedFolders.remove(folderName);
+      }
+    });
+  }
+
+  Widget _buildFolderSummaryCapsule({
+    required LyraThemeTokens tokens,
+    required String folderName,
+    required List<MetadataProbeItem> items,
+    required double maxChipWidth,
+    required ImportQueueController queueController,
+    required bool isImporting,
+  }) {
+    final isFocused = _activeFolderFilter == folderName;
+    final isCollapsed = _collapsedFolders.contains(folderName);
+    final lockedPaths = <String>{
+      for (final staged in queueController.items)
+        if (staged.status == ImportItemStatus.imported ||
+            staged.status == ImportItemStatus.importing)
+          staged.sourcePath,
+    };
+    final removablePaths = <String>[
+      for (final item in items)
+        if (!lockedPaths.contains(item.sourcePath)) item.sourcePath,
+    ];
+    final canMutate = !_isParsing && !isImporting && removablePaths.isNotEmpty;
+
+    return LyraEntityContextMenu(
+      key: ValueKey<String>('import_workspace_folder_menu_$folderName'),
+      itemsBuilder: (menuContext) => <Widget>[
+        ShadContextMenuItem(
+          key: Key('import_folder_menu_focus_$folderName'),
+          leading: const Icon(LucideIcons.filter, size: 15.0),
+          onPressed: () => _toggleFolderFocus(folderName),
+          child: Text(isFocused ? 'Show All Folders' : 'Focus This Folder'),
+        ),
+        ShadContextMenuItem(
+          key: Key('import_folder_menu_collapse_$folderName'),
+          leading: Icon(
+            isCollapsed
+                ? LucideIcons.chevronsUpDown
+                : LucideIcons.chevronsDownUp,
+            size: 15.0,
+          ),
+          onPressed: () {
+            setState(() {
+              if (!_collapsedFolders.add(folderName)) {
+                _collapsedFolders.remove(folderName);
+              }
+            });
+          },
+          child: Text(isCollapsed ? 'Expand Folder' : 'Collapse Folder'),
+        ),
+        ShadContextMenuItem(
+          key: Key('import_folder_menu_include_$folderName'),
+          enabled: canMutate,
+          leading: const Icon(LucideIcons.squareCheck, size: 15.0),
+          onPressed: canMutate
+              ? () => _parserViewKey.currentState?.setGroupInclusion(
+                  folderName,
+                  true,
+                )
+              : null,
+          child: const Text('Include All in Folder'),
+        ),
+        ShadContextMenuItem(
+          key: Key('import_folder_menu_exclude_$folderName'),
+          enabled: canMutate,
+          leading: const Icon(LucideIcons.square, size: 15.0),
+          onPressed: canMutate
+              ? () => _parserViewKey.currentState?.setGroupInclusion(
+                  folderName,
+                  false,
+                )
+              : null,
+          child: const Text('Exclude All in Folder'),
+        ),
+        buildContextMenuDivider(tokens),
+        ShadContextMenuItem(
+          key: Key('import_folder_menu_remove_$folderName'),
+          enabled: canMutate,
+          leading: Icon(
+            LucideIcons.trash2,
+            size: 15.0,
+            color: canMutate ? tokens.destructive : tokens.textMuted,
+          ),
+          onPressed: canMutate
+              ? () {
+                  if (!mounted || _isParsing || _isImportActive) return;
+                  final liveLockedPaths = <String>{
+                    for (final staged in queueController.items)
+                      if (staged.status == ImportItemStatus.imported ||
+                          staged.status == ImportItemStatus.importing)
+                        staged.sourcePath,
+                  };
+                  for (final path in removablePaths) {
+                    if (!liveLockedPaths.contains(path)) {
+                      queueController.removeItem(path);
+                    }
+                  }
+                  setState(() {
+                    _collapsedFolders.remove(folderName);
+                    if (_activeFolderFilter == folderName) {
+                      _activeFolderFilter = null;
+                    }
+                  });
+                }
+              : null,
+          child: Text(
+            'Remove Folder from Queue',
+            style: TextStyle(
+              color: canMutate ? tokens.destructive : tokens.textMuted,
+            ),
+          ),
+        ),
+      ],
+      child: _FolderSummaryCapsule(
+        key: Key('import_workspace_folder_chip_$folderName'),
+        folderName: folderName,
+        trackCount: items.length,
+        isFocused: isFocused,
+        isCollapsed: isCollapsed,
+        maxChipWidth: maxChipWidth,
+        tokens: tokens,
+        onTap: () => _toggleFolderFocus(folderName),
+      ),
     );
   }
 
@@ -1909,6 +2136,33 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
             setState(() {
               _userToggledGroupByFolder = true;
               _groupByTopLevelFolder = val;
+              if (!val) {
+                _activeFolderFilter = null;
+                _collapsedFolders.clear();
+              }
+            });
+          },
+          activeFolderFilter:
+              (_activeFolderFilter != null &&
+                  folderGroups.containsKey(_activeFolderFilter))
+              ? _activeFolderFilter
+              : null,
+          onClearFolderFilter: () => setState(() => _activeFolderFilter = null),
+          collapsedFolders: _collapsedFolders,
+          onToggleFolderCollapsed: (folderKey) {
+            setState(() {
+              if (!_collapsedFolders.add(folderKey)) {
+                _collapsedFolders.remove(folderKey);
+              }
+            });
+          },
+          onSetAllFoldersCollapsed: (collapsed) {
+            setState(() {
+              if (collapsed) {
+                _collapsedFolders.addAll(folderGroups.keys);
+              } else {
+                _collapsedFolders.clear();
+              }
             });
           },
           initialDrafts: _latestDraftsByPath,
@@ -2052,6 +2306,143 @@ class _ImportWorkspaceState extends State<ImportWorkspace> {
           ],
         );
       },
+    );
+  }
+}
+
+class _FolderSummaryCapsule extends StatefulWidget {
+  final String folderName;
+  final int trackCount;
+  final bool isFocused;
+  final bool isCollapsed;
+  final double maxChipWidth;
+  final LyraThemeTokens tokens;
+  final VoidCallback onTap;
+
+  const _FolderSummaryCapsule({
+    super.key,
+    required this.folderName,
+    required this.trackCount,
+    required this.isFocused,
+    required this.isCollapsed,
+    required this.maxChipWidth,
+    required this.tokens,
+    required this.onTap,
+  });
+
+  @override
+  State<_FolderSummaryCapsule> createState() => _FolderSummaryCapsuleState();
+}
+
+class _FolderSummaryCapsuleState extends State<_FolderSummaryCapsule> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    final bgColor = widget.isFocused
+        ? tokens.primary
+        : (_hovered ? tokens.surfaceElevatedHover : tokens.secondary);
+    final fgColor = widget.isFocused
+        ? tokens.primaryForeground
+        : tokens.secondaryForeground;
+    final borderColor = _focused
+        ? tokens.ring
+        : (widget.isFocused ? tokens.primary : tokens.borderSubtle);
+
+    return LyraTooltip(
+      message: widget.isFocused
+          ? 'Focused folder — click to show all · Right-click for actions'
+          : 'Click to focus folder · Right-click for actions',
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        selected: widget.isFocused,
+        label:
+            '${widget.folderName}, ${widget.trackCount} track${widget.trackCount == 1 ? '' : 's'}',
+        onTap: widget.onTap,
+        child: FocusableActionDetector(
+          mouseCursor: SystemMouseCursors.click,
+          onShowHoverHighlight: (hovered) {
+            if (mounted && _hovered != hovered) {
+              setState(() => _hovered = hovered);
+            }
+          },
+          onShowFocusHighlight: (focused) {
+            if (mounted && _focused != focused) {
+              setState(() => _focused = focused);
+            }
+          },
+          shortcuts: const <ShortcutActivator, Intent>{
+            SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+            SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
+            SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+          },
+          actions: <Type, Action<Intent>>{
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (_) {
+                widget.onTap();
+                return null;
+              },
+            ),
+            ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+              onInvoke: (_) {
+                widget.onTap();
+                return null;
+              },
+            ),
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: widget.maxChipWidth,
+                minHeight: 28.0,
+              ),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: LyraSpacing.md,
+                  vertical: LyraSpacing.xs,
+                ),
+                decoration: BoxDecoration(
+                  color: bgColor,
+                  borderRadius: LyraRadius.fullRadius,
+                  border: Border.all(color: borderColor, width: 1.5),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.isCollapsed && !widget.isFocused) ...[
+                      Icon(
+                        LucideIcons.chevronRight,
+                        size: 12.0,
+                        color: fgColor,
+                      ),
+                      const SizedBox(width: 2.0),
+                    ],
+                    Flexible(
+                      child: Text(
+                        '${widget.folderName} (${widget.trackCount})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: LyraTypography.small(tokens).copyWith(
+                          color: fgColor,
+                          fontWeight: widget.isFocused
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

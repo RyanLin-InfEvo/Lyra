@@ -289,6 +289,70 @@ class LlmHttpResponse {
   bool get isSuccess => statusCode >= 200 && statusCode < 300;
 }
 
+/// Snapshot of an outbound LLM API request prepared for optional pre-send
+/// inspection before network transmission.
+///
+/// Sensitive authentication headers (such as `Authorization` and
+/// `x-goog-api-key`) are always redacted before constructing this snapshot.
+class LlmOutboundRequestSnapshot {
+  final String stageLabel;
+  final LlmProviderType provider;
+  final String modelId;
+  final Uri uri;
+  final Map<String, String> redactedHeaders;
+  final String systemPrompt;
+  final String userPrompt;
+  final Map<String, dynamic> requestBody;
+  final int trackCount;
+
+  const LlmOutboundRequestSnapshot({
+    required this.stageLabel,
+    required this.provider,
+    required this.modelId,
+    required this.uri,
+    required this.redactedHeaders,
+    required this.systemPrompt,
+    required this.userPrompt,
+    required this.requestBody,
+    required this.trackCount,
+  });
+
+  /// Returns a redacted copy of [headers] safe for UI inspection and copying.
+  static Map<String, String> redactHeaders(Map<String, String> headers) {
+    final result = <String, String>{};
+    for (final entry in headers.entries) {
+      final lower = entry.key.trim().toLowerCase();
+      if (lower == 'authorization') {
+        final trimmed = entry.value.trim();
+        final spaceIdx = trimmed.indexOf(' ');
+        if (spaceIdx > 0) {
+          final scheme = trimmed.substring(0, spaceIdx);
+          result[entry.key] = '$scheme ••••••••';
+        } else {
+          result[entry.key] = '••••••••';
+        }
+      } else if (lower == 'x-goog-api-key' ||
+          lower == 'x-api-key' ||
+          lower == 'api-key' ||
+          lower.contains('token') ||
+          lower.contains('secret') ||
+          lower.contains('key')) {
+        result[entry.key] = '••••••••';
+      } else {
+        result[entry.key] = entry.value;
+      }
+    }
+    return Map<String, String>.unmodifiable(result);
+  }
+}
+
+/// Optional async gate invoked right before an outbound LLM HTTP POST.
+///
+/// Return `true` to transmit the request, or `false` to abort it with
+/// [LlmRequestCancelledException] prior to billed completion.
+typedef LlmBeforeSendInspector =
+    Future<bool> Function(LlmOutboundRequestSnapshot snapshot);
+
 /// Testable HTTP transport abstraction backed by `package:http` [http.Client].
 abstract class LlmHttpTransport {
   Future<LlmHttpResponse> postJson(
@@ -1198,6 +1262,7 @@ class LlmMetadataParserService {
     PathContextMode pathContextMode = PathContextMode.relative,
     String? commonRoot,
     CancellationToken? cancellationToken,
+    LlmBeforeSendInspector? beforeSend,
   }) async {
     if (cancellationToken?.isCancelled ?? false) {
       throw const LlmRequestCancelledException();
@@ -1252,8 +1317,11 @@ class LlmMetadataParserService {
       config: config,
       systemPrompt: systemPrompt,
       userPrompt: userPrompt,
+      stageLabel: 'Tier 1 Triage',
+      trackCount: batch.length,
       apiKey: apiKey,
       cancellationToken: cancellationToken,
+      beforeSend: beforeSend,
     );
 
     final decoded = _tryDecodeJsonObject(rawText, requiredKey: 'needs_parse');
@@ -1296,6 +1364,7 @@ class LlmMetadataParserService {
     PathContextMode pathContextMode = PathContextMode.relative,
     String? commonRoot,
     CancellationToken? cancellationToken,
+    LlmBeforeSendInspector? beforeSend,
   }) async {
     if (cancellationToken?.isCancelled ?? false) {
       throw const LlmRequestCancelledException();
@@ -1461,8 +1530,11 @@ class LlmMetadataParserService {
           config: config,
           systemPrompt: systemPrompt,
           userPrompt: userPrompt,
+          stageLabel: 'Tier 2 Parser',
+          trackCount: itemsToQuery.length,
           apiKey: apiKey,
           cancellationToken: cancellationToken,
+          beforeSend: beforeSend,
         );
 
         final parsedBatch = _parseAndGuardBatchResponse(
@@ -1616,8 +1688,11 @@ class LlmMetadataParserService {
     required LlmEndpointConfig config,
     required String systemPrompt,
     required String userPrompt,
+    required String stageLabel,
+    required int trackCount,
     String? apiKey,
     CancellationToken? cancellationToken,
+    LlmBeforeSendInspector? beforeSend,
   }) async {
     if (cancellationToken?.isCancelled ?? false) {
       throw const LlmRequestCancelledException();
@@ -1642,16 +1717,22 @@ class LlmMetadataParserService {
           config: config,
           systemPrompt: systemPrompt,
           userPrompt: userPrompt,
+          stageLabel: stageLabel,
+          trackCount: trackCount,
           apiKey: apiKey,
           cancellationToken: cancellationToken,
+          beforeSend: beforeSend,
         );
       }
       return await _invokeOpenAiCompatible(
         config: config,
         systemPrompt: systemPrompt,
         userPrompt: userPrompt,
+        stageLabel: stageLabel,
+        trackCount: trackCount,
         apiKey: apiKey,
         cancellationToken: cancellationToken,
+        beforeSend: beforeSend,
       );
     } on LlmRequestCancelledException {
       rethrow;
@@ -1861,12 +1942,89 @@ class LlmMetadataParserService {
     }
   }
 
+  Future<void> _confirmBeforeSend({
+    required LlmBeforeSendInspector? beforeSend,
+    required String stageLabel,
+    required LlmEndpointConfig config,
+    required Uri uri,
+    required Map<String, String> headers,
+    required String systemPrompt,
+    required String userPrompt,
+    required Map<String, dynamic> body,
+    required int trackCount,
+    CancellationToken? cancellationToken,
+  }) async {
+    if (beforeSend == null) return;
+    if (cancellationToken?.isCancelled ?? false) {
+      throw const LlmRequestCancelledException();
+    }
+    final snapshot = LlmOutboundRequestSnapshot(
+      stageLabel: stageLabel,
+      provider: config.provider,
+      modelId: config.modelId,
+      uri: uri,
+      redactedHeaders: LlmOutboundRequestSnapshot.redactHeaders(
+        <String, String>{'Content-Type': 'application/json', ...headers},
+      ),
+      systemPrompt: systemPrompt,
+      userPrompt: userPrompt,
+      requestBody: Map<String, dynamic>.unmodifiable(body),
+      trackCount: trackCount,
+    );
+    final bool approved;
+    if (cancellationToken == null) {
+      approved = await beforeSend(snapshot);
+    } else {
+      final completer = Completer<bool>();
+      void onCancel() {
+        if (!completer.isCompleted) {
+          completer.completeError(
+            const LlmRequestCancelledException(
+              'LLM request cancelled in pre-send payload inspector.',
+            ),
+          );
+        }
+      }
+
+      cancellationToken.addListener(onCancel);
+      try {
+        if (completer.isCompleted) {
+          approved = await completer.future;
+        } else {
+          Future<bool>.sync(() => beforeSend(snapshot)).then(
+            (value) {
+              if (!completer.isCompleted) {
+                completer.complete(value);
+              }
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              if (!completer.isCompleted) {
+                completer.completeError(error, stackTrace);
+              }
+            },
+          );
+          approved = await completer.future;
+        }
+      } finally {
+        cancellationToken.removeListener(onCancel);
+      }
+    }
+    if (!approved || (cancellationToken?.isCancelled ?? false)) {
+      throw const LlmRequestCancelledException(
+        'LLM request cancelled in pre-send payload inspector.',
+      );
+    }
+  }
+
   Future<String> _invokeOpenAiCompatible({
     required LlmEndpointConfig config,
     required String systemPrompt,
     required String userPrompt,
+    required String stageLabel,
+    required int trackCount,
     String? apiKey,
     CancellationToken? cancellationToken,
+    LlmBeforeSendInspector? beforeSend,
   }) async {
     final uri = _joinUri(config.baseUrl, 'chat/completions');
     final headers = <String, String>{};
@@ -1885,6 +2043,19 @@ class LlmMetadataParserService {
         <String, String>{'role': 'user', 'content': userPrompt},
       ],
     };
+
+    await _confirmBeforeSend(
+      beforeSend: beforeSend,
+      stageLabel: stageLabel,
+      config: config,
+      uri: uri,
+      headers: headers,
+      systemPrompt: systemPrompt,
+      userPrompt: userPrompt,
+      body: body,
+      trackCount: trackCount,
+      cancellationToken: cancellationToken,
+    );
 
     final sharedRetries = <int>[0];
     var response = await _postJsonWithRetry(
@@ -1941,8 +2112,11 @@ class LlmMetadataParserService {
     required LlmEndpointConfig config,
     required String systemPrompt,
     required String userPrompt,
+    required String stageLabel,
+    required int trackCount,
     String? apiKey,
     CancellationToken? cancellationToken,
+    LlmBeforeSendInspector? beforeSend,
   }) async {
     final trimmedKey = apiKey?.trim() ?? '';
     final base = config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
@@ -1976,6 +2150,19 @@ class LlmMetadataParserService {
         'responseMimeType': 'application/json',
       },
     };
+
+    await _confirmBeforeSend(
+      beforeSend: beforeSend,
+      stageLabel: stageLabel,
+      config: config,
+      uri: uri,
+      headers: headers,
+      systemPrompt: systemPrompt,
+      userPrompt: userPrompt,
+      body: body,
+      trackCount: trackCount,
+      cancellationToken: cancellationToken,
+    );
 
     final response = await _postJsonWithRetry(
       uri,

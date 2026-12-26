@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -212,6 +213,7 @@ class _StubLlmMetadataParserService extends LlmMetadataParserService {
     PathContextMode pathContextMode = PathContextMode.relative,
     String? commonRoot,
     CancellationToken? cancellationToken,
+    LlmBeforeSendInspector? beforeSend,
   }) async {
     triageCallCount++;
     seenTriageConfigs.add(config);
@@ -231,6 +233,7 @@ class _StubLlmMetadataParserService extends LlmMetadataParserService {
     PathContextMode pathContextMode = PathContextMode.relative,
     String? commonRoot,
     CancellationToken? cancellationToken,
+    LlmBeforeSendInspector? beforeSend,
   }) async {
     parseCallCount++;
     seenParserConfigs.add(config);
@@ -397,6 +400,7 @@ class _SpyParserService extends LlmMetadataParserService {
     PathContextMode pathContextMode = PathContextMode.relative,
     String? commonRoot,
     CancellationToken? cancellationToken,
+    LlmBeforeSendInspector? beforeSend,
   }) async {
     triageBatchCalls++;
     lastTriageToken = cancellationToken;
@@ -417,6 +421,7 @@ class _SpyParserService extends LlmMetadataParserService {
     PathContextMode pathContextMode = PathContextMode.relative,
     String? commonRoot,
     CancellationToken? cancellationToken,
+    LlmBeforeSendInspector? beforeSend,
   }) async {
     parseBatchCalls++;
     lastParseToken = cancellationToken;
@@ -1382,7 +1387,7 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(
-            find.bySemanticsLabel(RegExp('Group by Top-Level Folder')),
+            find.bySemanticsLabel(RegExp('Group by Folders')),
             findsAtLeastNWidgets(1),
           );
           expect(
@@ -2780,6 +2785,8 @@ void main() {
         await tester.pumpAndSettle();
 
         final titleB = find.byKey(const Key('metadata_title_input_row-b'));
+        await tester.ensureVisible(titleB.first);
+        await tester.pumpAndSettle();
         await tester.tap(titleB.first);
         await tester.pump();
 
@@ -2860,8 +2867,8 @@ void main() {
           await tester.pump();
           expect(find.bySemanticsLabel(RegExp('Add artist')), findsOneWidget);
 
-          // Tapping 'Group by Top-Level Folder' text toggles switch.
-          await tester.tap(find.text('Group by Top-Level Folder'));
+          // Tapping 'Group by Folders' text toggles switch.
+          await tester.tap(find.text('Group by Folders'));
           await tester.pump();
           expect(latestGrouped, isFalse);
         } finally {
@@ -3122,8 +3129,8 @@ void main() {
 
         final tokens = LyraThemeTokens.dark();
 
-        // Group by Top-Level Folder label GestureDetector excludes semantics and dims text.
-        final groupTextFinder = find.text('Group by Top-Level Folder');
+        // Group by Folders label GestureDetector excludes semantics and dims text.
+        final groupTextFinder = find.text('Group by Folders');
         final groupGesture = tester.widget<GestureDetector>(
           find
               .ancestor(
@@ -3610,7 +3617,7 @@ void main() {
         try {
           await tester.pumpWidget(
             _wrapTestApp(
-              height: 1400.0,
+              height: 1600.0,
               child: MetadataParserView(
                 items: <MetadataProbeItem>[itemA, itemB],
                 groupByTopLevelFolder: false,
@@ -4171,9 +4178,8 @@ void main() {
         final chipFinder = find.byKey(
           const Key('metadata_artist_chip_hover-1_solo artist'),
         );
-        final roleTextFinder = find.descendant(
-          of: chipFinder,
-          matching: find.text('Solo Artist'),
+        final roleSelectFinder = find.byKey(
+          const Key('metadata_artist_role_select_hover-1_solo artist'),
         );
         final removeIconFinder = find.descendant(
           of: chipFinder,
@@ -4202,11 +4208,11 @@ void main() {
         await tester.pump();
         expect(hoverCount(), 0);
 
-        await gesture.moveTo(tester.getCenter(roleTextFinder));
+        await gesture.moveTo(tester.getCenter(roleSelectFinder));
         await tester.pump();
         expect(hoverCount(), 1);
 
-        // Moving to remove icon clears hover on role target (onExit) and
+        // Moving to remove icon clears hover on role dropdown (onExit) and
         // activates hover on remove target (onEnter) -> still exactly 1 target.
         await gesture.moveTo(tester.getCenter(removeIconFinder));
         await tester.pump();
@@ -4218,7 +4224,7 @@ void main() {
         expect(hoverCount(), 0);
 
         // Re-hover then lock via isImporting -> suppresses hover decoration.
-        await gesture.moveTo(tester.getCenter(roleTextFinder));
+        await gesture.moveTo(tester.getCenter(roleSelectFinder));
         await tester.pump();
         expect(hoverCount(), 1);
         await tester.pumpWidget(buildView(isImporting: true));
@@ -4240,7 +4246,7 @@ void main() {
         try {
           await tester.pumpWidget(
             _wrapTestApp(
-              height: 1400.0,
+              height: 1600.0,
               child: MetadataParserView(
                 items: <MetadataProbeItem>[itemA, itemB],
                 groupByTopLevelFolder: false,
@@ -4273,10 +4279,20 @@ void main() {
             ),
             findsOneWidget,
           );
+          await tester.drag(
+            find.byType(CustomScrollView).first,
+            const Offset(0, -400),
+          );
+          await tester.pumpAndSettle();
           expect(
             find.bySemanticsLabel(RegExp('Add new artist to Track Beta')),
             findsOneWidget,
           );
+          await tester.drag(
+            find.byType(CustomScrollView).first,
+            const Offset(0, 400),
+          );
+          await tester.pumpAndSettle();
 
           await tester.tap(
             find.byKey(const Key('metadata_rerun_row_a11y-a')).first,
@@ -4563,22 +4579,27 @@ void main() {
           'Edited Night Journey',
         );
 
-        // Click artist chip to cycle role (main -> featured)
+        // Open artist role dropdown and select Featured
         final initialRole = latestDrafts
             .firstWhere((d) => d.probeItem.itemId == 'track_1')
             .artists
             .first
             .role;
         await tester.tap(
-          find.byKey(const Key('metadata_artist_chip_track_1_yorushika')),
+          find.byKey(
+            const Key('metadata_artist_role_select_track_1_yorushika'),
+          ),
         );
         await tester.pumpAndSettle();
-        final cycledRole = latestDrafts
+        await tester.tap(find.text('Featured').last);
+        await tester.pumpAndSettle();
+        final selectedRole = latestDrafts
             .firstWhere((d) => d.probeItem.itemId == 'track_1')
             .artists
             .first
             .role;
-        expect(cycledRole, isNot(initialRole));
+        expect(selectedRole, isNot(initialRole));
+        expect(selectedRole, ArtistCreditRole.featured);
 
         // One-click Revert to Raw Tag restores raw title and raw single artist
         await tester.tap(
@@ -5246,7 +5267,7 @@ void main() {
         );
         final removeIcon = find.descendant(
           of: chipFinder,
-          matching: find.byType(Icon),
+          matching: find.byIcon(LucideIcons.x),
         );
         await tester.tap(removeIcon);
         await tester.pumpAndSettle();
@@ -5814,7 +5835,7 @@ void main() {
         // Attempt to remove artist chip -> must not remove
         final removeIcon = find.descendant(
           of: find.byKey(const Key('metadata_artist_chip_lock_1_yorushika')),
-          matching: find.byType(Icon),
+          matching: find.byIcon(LucideIcons.x),
         );
         await tester.tap(removeIcon, warnIfMissed: false);
         await tester.pumpAndSettle();
@@ -7694,44 +7715,55 @@ void main() {
 
         final semanticsHandle = tester.ensureSemantics();
         try {
-          final cycleFinder = find.bySemanticsLabel(
-            'Miles Davis, Main role, activate to change role',
-          );
+          final roleFinder = find.bySemanticsLabel('Role for Miles Davis');
           final removeFinder = find.bySemanticsLabel('Remove Miles Davis');
-          expect(cycleFinder, findsOneWidget);
+          expect(roleFinder, findsOneWidget);
           expect(removeFinder, findsOneWidget);
 
-          // Verify button semantics flags are exposed on both chip targets.
+          // Verify button semantics flags, tap action, and active role value are exposed on chip targets.
+          final roleSemantics = tester.getSemantics(roleFinder);
+          expect(roleSemantics.flagsCollection.isButton, isTrue);
           expect(
-            tester.getSemantics(cycleFinder).flagsCollection.isButton,
+            roleSemantics.getSemanticsData().hasAction(SemanticsAction.tap),
             isTrue,
           );
+          expect(roleSemantics.value, 'Main');
           expect(
             tester.getSemantics(removeFinder).flagsCollection.isButton,
             isTrue,
           );
 
-          // Focus role-cycle target and activate via Enter key.
-          final cycleNode = Focus.of(
+          // Focus role dropdown trigger and open via Enter key, then choose Featured.
+          await tester.ensureVisible(roleFinder);
+          await tester.pumpAndSettle();
+          final roleSelectNode = Focus.of(
             tester.element(
               find
                   .descendant(
-                    of: cycleFinder,
+                    of: roleFinder,
                     matching: find.byType(GestureDetector),
                   )
                   .first,
             ),
           );
-          cycleNode.requestFocus();
+          roleSelectNode.requestFocus();
           await tester.pump();
           await tester.sendKeyEvent(LogicalKeyboardKey.enter);
           await tester.pumpAndSettle();
+          final featuredOption = find.text('Featured').last;
+          expect(featuredOption, findsOneWidget);
+          await tester.tap(featuredOption, warnIfMissed: false);
+          await tester.pumpAndSettle();
           expect(
-            find.bySemanticsLabel(
-              'Miles Davis, Featured role, activate to change role',
+            find.descendant(
+              of: find.byKey(
+                const Key('metadata_artist_chip_chip-a11y-1_miles davis'),
+              ),
+              matching: find.text('Featured'),
             ),
             findsOneWidget,
           );
+          expect(tester.getSemantics(roleFinder).value, 'Featured');
 
           // Focus remove target and activate via Space key.
           final removeNode = Focus.of(

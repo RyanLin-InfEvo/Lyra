@@ -1001,35 +1001,48 @@ class _SettingsViewState extends State<SettingsView>
           id: SettingsNavSection.debug,
           label: 'Debug & Diagnostics',
           icon: LucideIcons.terminal,
-          builder: (context) => SettingsDebugSection(
-            tokens: tokens,
-            showDestructiveBanner: _showDebugDestructiveBanner,
-            showWarningBanner: _showDebugWarningBanner,
-            showInfoBanner: _showDebugInfoBanner,
-            onToggleDestructiveBanner: () {
-              setState(() {
-                _showDebugDestructiveBanner = !_showDebugDestructiveBanner;
-              });
-            },
-            onDismissDestructiveBanner: () {
-              setState(() => _showDebugDestructiveBanner = false);
-            },
-            onToggleWarningBanner: () {
-              setState(() {
-                _showDebugWarningBanner = !_showDebugWarningBanner;
-              });
-            },
-            onDismissWarningBanner: () {
-              setState(() => _showDebugWarningBanner = false);
-            },
-            onToggleInfoBanner: () {
-              setState(() {
-                _showDebugInfoBanner = !_showDebugInfoBanner;
-              });
-            },
-            onDismissInfoBanner: () {
-              setState(() => _showDebugInfoBanner = false);
-            },
+          builder: (context) => ListenableBuilder(
+            listenable: _aiSettingsController,
+            builder: (context, _) => SettingsDebugSection(
+              tokens: tokens,
+              showDestructiveBanner: _showDebugDestructiveBanner,
+              showWarningBanner: _showDebugWarningBanner,
+              showInfoBanner: _showDebugInfoBanner,
+              onToggleDestructiveBanner: () {
+                setState(() {
+                  _showDebugDestructiveBanner = !_showDebugDestructiveBanner;
+                });
+              },
+              onDismissDestructiveBanner: () {
+                setState(() => _showDebugDestructiveBanner = false);
+              },
+              onToggleWarningBanner: () {
+                setState(() {
+                  _showDebugWarningBanner = !_showDebugWarningBanner;
+                });
+              },
+              onDismissWarningBanner: () {
+                setState(() => _showDebugWarningBanner = false);
+              },
+              onToggleInfoBanner: () {
+                setState(() {
+                  _showDebugInfoBanner = !_showDebugInfoBanner;
+                });
+              },
+              onDismissInfoBanner: () {
+                setState(() => _showDebugInfoBanner = false);
+              },
+              inspectAiRequestsBeforeSend:
+                  _aiSettingsController.settings.inspectRequestsBeforeSend,
+              onToggleInspectAiRequestsBeforeSend: (enabled) {
+                final pending = _aiSettingsController.updateSettings(
+                  _aiSettingsController.settings.copyWith(
+                    inspectRequestsBeforeSend: enabled,
+                  ),
+                );
+                _trackAiControllerFlush(_aiSettingsController, pending);
+              },
+            ),
           ),
         ),
       ],

@@ -2092,13 +2092,18 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        final nonEmptyInfo = tester
+        expect(
+          find.byKey(const Key('import_workspace_warning_banner')),
+          findsOneWidget,
+        );
+        final nonEmptyWarning = tester
             .widget<Text>(
-              find.byKey(const Key('import_workspace_info_message')),
+              find.byKey(const Key('import_workspace_warning_message')),
             )
             .data!;
-        expect(nonEmptyInfo, contains('$kDefaultMaxSubfolderDepth'));
-        expect(nonEmptyInfo, contains('2 unreadable subfolders skipped'));
+        expect(nonEmptyWarning, contains('$kDefaultMaxSubfolderDepth'));
+        expect(nonEmptyWarning, contains('were not queued'));
+        expect(nonEmptyWarning, contains('2 unreadable subfolders skipped'));
 
         // 2. Empty scan with truncation/skipped directories.
         scanResult = const DirectoryScanResult(
@@ -2110,14 +2115,18 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        final emptyInfo = tester
+        expect(
+          find.byKey(const Key('import_workspace_warning_banner')),
+          findsOneWidget,
+        );
+        final emptyWarning = tester
             .widget<Text>(
-              find.byKey(const Key('import_workspace_info_message')),
+              find.byKey(const Key('import_workspace_warning_message')),
             )
             .data!;
-        expect(emptyInfo, contains('No supported audio files found'));
-        expect(emptyInfo, contains('$kDefaultMaxSubfolderDepth'));
-        expect(emptyInfo, contains('1 unreadable subfolder skipped'));
+        expect(emptyWarning, contains('No supported audio files found'));
+        expect(emptyWarning, contains('$kDefaultMaxSubfolderDepth'));
+        expect(emptyWarning, contains('1 unreadable subfolder skipped'));
       },
     );
 
@@ -3286,7 +3295,7 @@ void main() {
         await tester.ensureVisible(artistChip2);
         final removeIcon2 = find.descendant(
           of: artistChip2,
-          matching: find.byType(Icon),
+          matching: find.byIcon(LucideIcons.x),
         );
         await tester.tap(removeIcon2);
         await tester.pumpAndSettle();

@@ -18,12 +18,15 @@ import '../../design_system/widgets/lyra_input.dart';
 import '../../design_system/widgets/lyra_spinner.dart';
 import '../../design_system/widgets/lyra_switch.dart';
 import '../../design_system/widgets/lyra_tooltip.dart';
+import '../common/artist_autocomplete_input.dart';
+import '../common/metadata_autocomplete_field.dart';
 import '../metadata_engine/adaptive_triage_router.dart';
 import '../metadata_engine/ai_assistant_settings.dart';
 import '../metadata_engine/deterministic_metadata_gate.dart';
 import '../metadata_engine/llm_metadata_parser_service.dart';
 import '../metadata_engine/model_cost_registry.dart';
 import '../models/artist_governance.dart';
+import 'ai_request_inspector_dialog.dart';
 import 'metadata_parser_models.dart';
 
 export 'metadata_parser_models.dart';
@@ -77,6 +80,21 @@ class MetadataParserView extends StatefulWidget {
   /// Optional callback to remove an individual staged item from the queue.
   final ValueChanged<String>? onRemoveItem;
 
+  /// Optional top-level folder filter applied when [groupByTopLevelFolder] is active.
+  final String? activeFolderFilter;
+
+  /// Optional callback to clear [activeFolderFilter].
+  final VoidCallback? onClearFolderFilter;
+
+  /// Optional externally managed set of collapsed top-level folder group keys.
+  final Set<String>? collapsedFolders;
+
+  /// Optional callback invoked when a folder group header's collapse state toggles.
+  final ValueChanged<String>? onToggleFolderCollapsed;
+
+  /// Optional callback invoked when Collapse All / Expand All is clicked.
+  final ValueChanged<bool>? onSetAllFoldersCollapsed;
+
   const MetadataParserView({
     super.key,
     required this.items,
@@ -99,10 +117,15 @@ class MetadataParserView extends StatefulWidget {
     this.onParsingStateChanged,
     this.onOpenAiSettings,
     this.onRemoveItem,
+    this.activeFolderFilter,
+    this.onClearFolderFilter,
+    this.collapsedFolders,
+    this.onToggleFolderCollapsed,
+    this.onSetAllFoldersCollapsed,
   });
 
   @override
-  State<MetadataParserView> createState() => _MetadataParserViewState();
+  State<MetadataParserView> createState() => MetadataParserViewState();
 }
 
 class _RowControllers {
@@ -111,6 +134,9 @@ class _RowControllers {
   final TextEditingController work;
   final TextEditingController trackNumber;
   final TextEditingController newArtist;
+  final FocusNode albumFocusNode;
+  final FocusNode workFocusNode;
+  final FocusNode newArtistFocusNode;
 
   _RowControllers({
     required String titleText,
@@ -121,7 +147,10 @@ class _RowControllers {
        album = TextEditingController(text: albumText),
        work = TextEditingController(text: workText),
        trackNumber = TextEditingController(text: trackNumberText),
-       newArtist = TextEditingController();
+       newArtist = TextEditingController(),
+       albumFocusNode = FocusNode(),
+       workFocusNode = FocusNode(),
+       newArtistFocusNode = FocusNode();
 
   void syncFromDraft(MetadataProposalDraft draft) {
     final nextTitle = draft.title ?? '';
@@ -142,10 +171,13 @@ class _RowControllers {
     work.dispose();
     trackNumber.dispose();
     newArtist.dispose();
+    albumFocusNode.dispose();
+    workFocusNode.dispose();
+    newArtistFocusNode.dispose();
   }
 }
 
-class _MetadataParserViewState extends State<MetadataParserView> {
+class MetadataParserViewState extends State<MetadataParserView> {
   static const DeterministicMetadataGate _gate = DeterministicMetadataGate();
 
   late AdaptiveTriageRouter _router;
@@ -161,6 +193,51 @@ class _MetadataParserViewState extends State<MetadataParserView> {
 
   late bool _groupByTopLevelFolder;
   MetadataParseScope _scope = MetadataParseScope.tier0AmbiguousOnly;
+  String? _lastSelectionAnchorItemId;
+  final Set<String> _localCollapsedFolders = <String>{};
+
+  Set<String> get _effectiveCollapsedFolders =>
+      widget.collapsedFolders ?? _localCollapsedFolders;
+
+  void _toggleFolderCollapsed(String groupKey) {
+    if (widget.onToggleFolderCollapsed != null) {
+      widget.onToggleFolderCollapsed!(groupKey);
+      return;
+    }
+    setState(() {
+      if (!_localCollapsedFolders.add(groupKey)) {
+        _localCollapsedFolders.remove(groupKey);
+      }
+    });
+  }
+
+  void _setAllFoldersCollapsed(bool collapsed, Iterable<String> groupKeys) {
+    if (widget.onSetAllFoldersCollapsed != null) {
+      widget.onSetAllFoldersCollapsed!(collapsed);
+      return;
+    }
+    setState(() {
+      if (collapsed) {
+        _localCollapsedFolders.addAll(groupKeys);
+      } else {
+        _localCollapsedFolders.clear();
+      }
+    });
+  }
+
+  /// Includes or excludes all unlocked tracks belonging to top-level folder
+  /// [groupKey]. Exposed for parent workspace folder capsule actions.
+  void setGroupInclusion(String groupKey, bool included) {
+    if (!_groupByTopLevelFolder || _activeItems.isEmpty) return;
+    final grouped = _router.groupCandidates(
+      _activeItems,
+      groupByTopLevelFolder: true,
+      commonRoot: widget.commonRoot,
+    );
+    final items = grouped[groupKey];
+    if (items == null || items.isEmpty) return;
+    _setInclusionForItemIds(items.map((item) => item.itemId), included);
+  }
 
   String _selectedTriageKey = _kTriageDisabledKey;
   String _selectedParserKey = '';
@@ -1128,6 +1205,31 @@ class _MetadataParserViewState extends State<MetadataParserView> {
           : null;
       if (!mounted || token.isCancelled) return;
 
+      var skipRemainingInspectors = false;
+      final LlmBeforeSendInspector? beforeSendInspector =
+          settings.inspectRequestsBeforeSend
+          ? (snapshot) async {
+              if (skipRemainingInspectors) return true;
+              if (!mounted || token.isCancelled) return false;
+              final decision = await showAiRequestInspectorDialog(
+                context,
+                snapshot: snapshot,
+                allowSkipRemaining: true,
+                cancellationToken: token,
+              );
+              if (!mounted || token.isCancelled) return false;
+              if (decision == AiRequestInspectDecision.sendAndSkipRun) {
+                skipRemainingInspectors = true;
+                return true;
+              }
+              if (decision == AiRequestInspectDecision.send) {
+                return true;
+              }
+              token.cancel();
+              return false;
+            }
+          : null;
+
       final TriageBatchExecutor? triageExec =
           customTriageExecutor ??
           (triageEndpoint == null
@@ -1139,6 +1241,7 @@ class _MetadataParserViewState extends State<MetadataParserView> {
                   pathContextMode: settings.pathContextMode,
                   commonRoot: commonRoot,
                   cancellationToken: ct,
+                  beforeSend: beforeSendInspector,
                 ));
 
       final ParserBatchExecutor<ParsedMetadataProposal> parserExec =
@@ -1151,6 +1254,7 @@ class _MetadataParserViewState extends State<MetadataParserView> {
             pathContextMode: settings.pathContextMode,
             commonRoot: commonRoot,
             cancellationToken: ct,
+            beforeSend: beforeSendInspector,
           ));
 
       final report = await _router.routeAndParse<ParsedMetadataProposal>(
@@ -1314,6 +1418,25 @@ class _MetadataParserViewState extends State<MetadataParserView> {
             ? await settingsController?.readApiKey(parserEndpoint.secretSlot)
             : null;
         if (!mounted || token.isCancelled) return;
+        final LlmBeforeSendInspector? beforeSendInspector =
+            settings.inspectRequestsBeforeSend
+            ? (snapshot) async {
+                if (!mounted || token.isCancelled) return false;
+                final decision = await showAiRequestInspectorDialog(
+                  context,
+                  snapshot: snapshot,
+                  allowSkipRemaining: false,
+                  cancellationToken: token,
+                );
+                if (!mounted || token.isCancelled) return false;
+                if (decision == AiRequestInspectDecision.send ||
+                    decision == AiRequestInspectDecision.sendAndSkipRun) {
+                  return true;
+                }
+                token.cancel();
+                return false;
+              }
+            : null;
         results = await parserService.parseMetadataBatch(
           batch: <MetadataProbeItem>[item],
           config: parserEndpoint,
@@ -1322,6 +1445,7 @@ class _MetadataParserViewState extends State<MetadataParserView> {
           pathContextMode: settings.pathContextMode,
           commonRoot: commonRoot,
           cancellationToken: token,
+          beforeSend: beforeSendInspector,
         );
       }
       if (!mounted || token.isCancelled || !identical(_singleRowToken, token)) {
@@ -1419,7 +1543,11 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     _activeToken?.cancel();
   }
 
-  void _cycleArtistRole(MetadataProposalDraft draft, int index) {
+  void _setArtistRole(
+    MetadataProposalDraft draft,
+    int index,
+    ArtistCreditRole nextRole,
+  ) {
     if (widget.isImporting ||
         _isRunning ||
         _runningSingleItemId == draft.probeItem.itemId ||
@@ -1428,8 +1556,7 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     }
     if (index < 0 || index >= draft.artists.length) return;
     final current = draft.artists[index];
-    final roles = ArtistCreditRole.values;
-    final nextRole = roles[(roles.indexOf(current.role) + 1) % roles.length];
+    if (current.role == nextRole) return;
     setState(() {
       draft.artists[index] = ProposedArtistCredit(
         name: current.name,
@@ -1440,6 +1567,86 @@ class _MetadataParserViewState extends State<MetadataParserView> {
       draft.isManuallyEdited = true;
     });
     _emitDraftsChanged();
+  }
+
+  List<String> _displayOrderTrackItemIds() {
+    final entries = _buildFlatDiffEntries();
+    return <String>[
+      for (final entry in entries)
+        if (entry is _TrackRowEntry) entry.draft.probeItem.itemId,
+    ];
+  }
+
+  void _toggleDraftInclusion(
+    MetadataProposalDraft draft, {
+    bool? explicitValue,
+    bool allowRangeSelect = true,
+  }) {
+    final itemId = draft.probeItem.itemId;
+    if (widget.isImporting ||
+        _isRunning ||
+        _runningSingleItemId == itemId ||
+        widget.lockedItemIds.contains(itemId)) {
+      return;
+    }
+    final nextVal = explicitValue ?? !draft.approved;
+    final isShiftHeld =
+        allowRangeSelect && HardwareKeyboard.instance.isShiftPressed;
+
+    if (isShiftHeld && _lastSelectionAnchorItemId != null) {
+      final orderedIds = _displayOrderTrackItemIds();
+      final anchorIdx = orderedIds.indexOf(_lastSelectionAnchorItemId!);
+      final targetIdx = orderedIds.indexOf(itemId);
+      if (anchorIdx != -1 && targetIdx != -1) {
+        final start = math.min(anchorIdx, targetIdx);
+        final end = math.max(anchorIdx, targetIdx);
+        var changed = false;
+        setState(() {
+          for (var i = start; i <= end; i++) {
+            final id = orderedIds[i];
+            if (widget.lockedItemIds.contains(id) ||
+                _runningSingleItemId == id) {
+              continue;
+            }
+            final rowDraft = _draftsById[id];
+            if (rowDraft == null) continue;
+            if (rowDraft.approved != nextVal || rowDraft.selected != nextVal) {
+              rowDraft.approved = nextVal;
+              rowDraft.selected = nextVal;
+              changed = true;
+            }
+          }
+          _lastSelectionAnchorItemId = itemId;
+        });
+        if (changed) _emitDraftsChanged();
+        return;
+      }
+    }
+
+    setState(() {
+      draft.approved = nextVal;
+      draft.selected = nextVal;
+      _lastSelectionAnchorItemId = itemId;
+    });
+    _emitDraftsChanged();
+  }
+
+  void _setInclusionForItemIds(Iterable<String> itemIds, bool included) {
+    if (widget.isImporting || _isAnyParsingActive) return;
+    var changed = false;
+    setState(() {
+      for (final id in itemIds) {
+        if (widget.lockedItemIds.contains(id)) continue;
+        final draft = _draftsById[id];
+        if (draft == null) continue;
+        if (draft.approved != included || draft.selected != included) {
+          draft.approved = included;
+          draft.selected = included;
+          changed = true;
+        }
+      }
+    });
+    if (changed) _emitDraftsChanged();
   }
 
   void _removeArtistCredit(MetadataProposalDraft draft, int index) {
@@ -1460,7 +1667,7 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     _emitDraftsChanged();
   }
 
-  void _addArtistCredit(MetadataProposalDraft draft) {
+  void _addArtistCredit(MetadataProposalDraft draft, {String? overrideName}) {
     if (widget.isImporting ||
         _isRunning ||
         _runningSingleItemId == draft.probeItem.itemId ||
@@ -1469,14 +1676,26 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     }
     final ctrl = _controllersById[draft.probeItem.itemId];
     if (ctrl == null) return;
-    final name = trimUnicodeWhitespace(
-      ctrl.newArtist.text.replaceAll('\x00', ''),
-    );
+    final rawInput = overrideName ?? ctrl.newArtist.text;
+    var name = trimUnicodeWhitespace(rawInput.replaceAll('\x00', ''));
     if (name.isEmpty) {
       if (ctrl.newArtist.text.isNotEmpty) {
         ctrl.newArtist.clear();
       }
       return;
+    }
+    // If the user typed an exact canonical name or unambiguous alias and clicked
+    // Add directly, resolve to the canonical library name automatically.
+    if (overrideName == null) {
+      final canonical = widget.libraryContext.matchArtistName(name);
+      if (canonical != null) {
+        name = canonical;
+      } else {
+        final aliasMatches = widget.libraryContext.matchAlias(name);
+        if (aliasMatches.length == 1) {
+          name = aliasMatches.first;
+        }
+      }
     }
     final normalized = normalizeArtistName(name);
     if (normalized.isEmpty) {
@@ -1525,42 +1744,6 @@ class _MetadataParserViewState extends State<MetadataParserView> {
         '\$${profile.effectiveOutputUsdPer1m.toStringAsFixed(2)} per 1M';
   }
 
-  Widget _buildLabeledField({
-    required LyraThemeTokens tokens,
-    required String label,
-    String? semanticLabel,
-    required double width,
-    required double maxAvailableWidth,
-    required Widget child,
-  }) {
-    final effectiveWidth = maxAvailableWidth.isFinite
-        ? math.min(width, maxAvailableWidth)
-        : width;
-    return SizedBox(
-      width: effectiveWidth,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ExcludeSemantics(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: LyraTypography.small(tokens).copyWith(
-                fontSize: 11.0,
-                fontWeight: FontWeight.w600,
-                color: tokens.textMuted,
-              ),
-            ),
-          ),
-          const SizedBox(height: LyraSpacing.xs),
-          Semantics(label: semanticLabel ?? label, child: child),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final tokens = LyraDesignSystemScope.of(context).tokens;
@@ -1597,6 +1780,10 @@ class _MetadataParserViewState extends State<MetadataParserView> {
       child: _buildProgressOrErrorBanner(tokens),
     );
 
+    final batchSelectionBar = _activeItems.isNotEmpty
+        ? _buildBatchSelectionBar(tokens)
+        : const SizedBox.shrink();
+
     if (widget.shrinkWrap) {
       final listContent = _activeItems.isEmpty
           ? _buildEmptyState(tokens)
@@ -1607,7 +1794,11 @@ class _MetadataParserViewState extends State<MetadataParserView> {
         children: [
           controlsCard,
           statusBanner,
-          const SizedBox(height: LyraSpacing.md),
+          if (_activeItems.isNotEmpty) ...[
+            const SizedBox(height: LyraSpacing.xs),
+            batchSelectionBar,
+          ],
+          const SizedBox(height: LyraSpacing.xs),
           listContent,
         ],
       );
@@ -1624,7 +1815,11 @@ class _MetadataParserViewState extends State<MetadataParserView> {
             children: [
               controlsCard,
               statusBanner,
-              const SizedBox(height: LyraSpacing.md),
+              if (_activeItems.isNotEmpty) ...[
+                const SizedBox(height: LyraSpacing.xs),
+                batchSelectionBar,
+              ],
+              const SizedBox(height: LyraSpacing.xs),
             ],
           ),
         ),
@@ -1636,6 +1831,176 @@ class _MetadataParserViewState extends State<MetadataParserView> {
         else
           _buildGroupedDiffSliverList(tokens, flatEntries),
       ],
+    );
+  }
+
+  Widget _buildBatchSelectionBar(LyraThemeTokens tokens) {
+    final grouped = _groupByTopLevelFolder
+        ? _router.groupCandidates(
+            _activeItems,
+            groupByTopLevelFolder: true,
+            commonRoot: widget.commonRoot,
+          )
+        : const <String, List<MetadataProbeItem>>{};
+    final activeFilter =
+        (_groupByTopLevelFolder &&
+            widget.activeFolderFilter != null &&
+            grouped.containsKey(widget.activeFolderFilter))
+        ? widget.activeFolderFilter
+        : null;
+    final visibleGroupKeys = activeFilter != null
+        ? <String>[activeFilter]
+        : grouped.keys.toList(growable: false);
+    final visibleItems = activeFilter != null
+        ? (grouped[activeFilter] ?? const <MetadataProbeItem>[])
+        : _activeItems;
+    final collapsedSet = _effectiveCollapsedFolders;
+    final showCollapseAllControl =
+        _groupByTopLevelFolder && visibleGroupKeys.isNotEmpty;
+    final allVisibleCollapsed =
+        showCollapseAllControl &&
+        visibleGroupKeys.every((k) => collapsedSet.contains(k));
+
+    final unlockedIds = <String>[
+      for (final item in visibleItems)
+        if (!widget.lockedItemIds.contains(item.itemId)) item.itemId,
+    ];
+    final includedCount = unlockedIds
+        .where((id) => _draftsById[id]?.approved ?? false)
+        .length;
+    final totalUnlocked = unlockedIds.length;
+    final controlsDisabled =
+        widget.isImporting || _isAnyParsingActive || totalUnlocked == 0;
+    final allIncluded = totalUnlocked > 0 && includedCount == totalUnlocked;
+    final noneIncluded = includedCount == 0;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth;
+        final maxBtnLabelWidth = maxWidth.isFinite
+            ? math.max(0.0, maxWidth - 48.0)
+            : double.infinity;
+
+        Widget barBtnLabel(String text) => ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxBtnLabelWidth),
+          child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
+        );
+
+        return Container(
+          key: const Key('metadata_parser_batch_selection_bar'),
+          padding: const EdgeInsets.symmetric(horizontal: LyraSpacing.xs),
+          child: Wrap(
+            spacing: LyraSpacing.sm,
+            runSpacing: LyraSpacing.xs,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: LyraSpacing.xs,
+                runSpacing: LyraSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: maxWidth.isFinite
+                          ? math.max(0.0, maxWidth - 28.0)
+                          : double.infinity,
+                    ),
+                    child: Text(
+                      '$includedCount of $totalUnlocked included',
+                      key: const Key('metadata_parser_selection_summary'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: LyraTypography.small(tokens).copyWith(
+                        color: tokens.textMuted,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                  LyraTooltip(
+                    message:
+                        'Click any track header to toggle, or Shift+Click to select a range',
+                    excludeFromSemantics: true,
+                    child: Icon(
+                      LucideIcons.info,
+                      size: 13.0,
+                      color: tokens.textMuted,
+                    ),
+                  ),
+                  if (activeFilter != null &&
+                      widget.onClearFolderFilter != null)
+                    LyraButton.ghost(
+                      key: const Key('metadata_parser_clear_folder_filter_btn'),
+                      size: LyraButtonSize.sm,
+                      onPressed: widget.onClearFolderFilter,
+                      child: barBtnLabel('Show All Folders'),
+                    ),
+                ],
+              ),
+              Wrap(
+                spacing: LyraSpacing.xs,
+                runSpacing: LyraSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (showCollapseAllControl && visibleGroupKeys.length > 1)
+                    LyraButton.ghost(
+                      key: const Key('metadata_parser_toggle_collapse_all_btn'),
+                      size: LyraButtonSize.sm,
+                      onPressed: () => _setAllFoldersCollapsed(
+                        !allVisibleCollapsed,
+                        visibleGroupKeys,
+                      ),
+                      child: barBtnLabel(
+                        allVisibleCollapsed ? 'Expand All' : 'Collapse All',
+                      ),
+                    ),
+                  LyraButton.ghost(
+                    key: const Key('metadata_parser_select_all_btn'),
+                    size: LyraButtonSize.sm,
+                    onPressed: (controlsDisabled || allIncluded)
+                        ? null
+                        : () => _setInclusionForItemIds(unlockedIds, true),
+                    child: barBtnLabel('Select All'),
+                  ),
+                  LyraButton.ghost(
+                    key: const Key('metadata_parser_clear_selection_btn'),
+                    size: LyraButtonSize.sm,
+                    onPressed: (controlsDisabled || noneIncluded)
+                        ? null
+                        : () => _setInclusionForItemIds(unlockedIds, false),
+                    child: barBtnLabel('Clear Selection'),
+                  ),
+                  LyraButton.ghost(
+                    key: const Key('metadata_parser_invert_selection_btn'),
+                    size: LyraButtonSize.sm,
+                    onPressed: controlsDisabled
+                        ? null
+                        : () {
+                            if (widget.isImporting || _isAnyParsingActive) {
+                              return;
+                            }
+                            var changed = false;
+                            setState(() {
+                              for (final id in unlockedIds) {
+                                final draft = _draftsById[id];
+                                if (draft == null) continue;
+                                final next = !draft.approved;
+                                draft.approved = next;
+                                draft.selected = next;
+                                changed = true;
+                              }
+                            });
+                            if (changed) _emitDraftsChanged();
+                          },
+                    child: barBtnLabel('Invert'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1797,7 +2162,7 @@ class _MetadataParserViewState extends State<MetadataParserView> {
                     ],
                   ),
 
-                  // Group by Top-Level Folder toggle
+                  // Group by Folders toggle
                   MergeSemantics(
                     child: Wrap(
                       crossAxisAlignment: WrapCrossAlignment.center,
@@ -1832,7 +2197,7 @@ class _MetadataParserViewState extends State<MetadataParserView> {
                                   }
                                 : null,
                             child: Text(
-                              'Group by Top-Level Folder',
+                              'Group by Folders',
                               style: LyraTypography.small(tokens).copyWith(
                                 color:
                                     (!_isAnyParsingActive &&
@@ -2356,19 +2721,33 @@ class _MetadataParserViewState extends State<MetadataParserView> {
       groupByTopLevelFolder: true,
       commonRoot: widget.commonRoot,
     );
+    final activeFilter =
+        (widget.activeFolderFilter != null &&
+            grouped.containsKey(widget.activeFolderFilter))
+        ? widget.activeFolderFilter
+        : null;
+    final collapsedSet = _effectiveCollapsedFolders;
     var groupIndex = 0;
     for (final group in grouped.entries) {
+      if (activeFilter != null && group.key != activeFilter) {
+        continue;
+      }
+      final isCollapsed = collapsedSet.contains(group.key);
       flatEntries.add(
         _GroupHeaderEntry(
           groupKey: group.key,
           trackCount: group.value.length,
+          itemIds: [for (final item in group.value) item.itemId],
           isFirstGroup: groupIndex == 0,
+          isCollapsed: isCollapsed,
         ),
       );
-      for (final item in group.value) {
-        final draft = _draftsById[item.itemId];
-        if (draft != null) {
-          flatEntries.add(_TrackRowEntry(draft));
+      if (!isCollapsed) {
+        for (final item in group.value) {
+          final draft = _draftsById[item.itemId];
+          if (draft != null) {
+            flatEntries.add(_TrackRowEntry(draft));
+          }
         }
       }
       groupIndex++;
@@ -2384,47 +2763,71 @@ class _MetadataParserViewState extends State<MetadataParserView> {
   Widget _buildDiffEntryWidget(LyraThemeTokens tokens, _DiffListEntry entry) {
     final entryKey = ValueKey<String>(_diffEntryKeyValue(entry));
     return switch (entry) {
-      _GroupHeaderEntry() => Padding(
-        key: entryKey,
-        padding: EdgeInsets.only(
-          top: entry.isFirstGroup ? 0.0 : LyraSpacing.md,
-          bottom: LyraSpacing.xs,
-        ),
-        child: LayoutBuilder(
-          builder: (context, constraints) => Row(
-            key: Key('metadata_parser_group_${entry.groupKey}'),
-            children: [
-              Icon(LucideIcons.folder, size: 14.0, color: tokens.textMuted),
-              const SizedBox(width: LyraSpacing.xs),
-              Expanded(
-                child: Text(
-                  entry.groupKey,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: LyraTypography.small(
-                    tokens,
-                  ).copyWith(fontWeight: FontWeight.w600, color: tokens.text),
-                ),
-              ),
-              const SizedBox(width: LyraSpacing.xs),
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: constraints.maxWidth * 0.4,
-                ),
-                child: Text(
-                  '${entry.trackCount} track${entry.trackCount == 1 ? '' : 's'}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: LyraTypography.small(tokens).copyWith(
-                    color: tokens.textMuted,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+      _GroupHeaderEntry() => () {
+        final unlockedGroupIds = [
+          for (final id in entry.itemIds)
+            if (!widget.lockedItemIds.contains(id)) id,
+        ];
+        final selectedInGroup = unlockedGroupIds
+            .where((id) => _draftsById[id]?.approved ?? false)
+            .length;
+        final allSelected =
+            unlockedGroupIds.isNotEmpty &&
+            selectedInGroup == unlockedGroupIds.length;
+        final indeterminate =
+            selectedInGroup > 0 && selectedInGroup < unlockedGroupIds.length;
+        final groupDisabled =
+            widget.isImporting ||
+            _isAnyParsingActive ||
+            unlockedGroupIds.isEmpty;
+
+        void toggleGroup() {
+          if (groupDisabled) return;
+          _setInclusionForItemIds(unlockedGroupIds, !allSelected);
+        }
+
+        return Padding(
+          key: entryKey,
+          padding: EdgeInsets.only(
+            top: entry.isFirstGroup ? 0.0 : LyraSpacing.md,
+            bottom: LyraSpacing.xs,
+          ),
+          child: LayoutBuilder(
+            builder: (context, constraints) => Row(
+              key: Key('metadata_parser_group_${entry.groupKey}'),
+              children: [
+                Semantics(
+                  label: 'Include all tracks in ${entry.groupKey}',
+                  child: LyraCheckbox(
+                    key: Key(
+                      'metadata_parser_group_checkbox_${entry.groupKey}',
+                    ),
+                    value: allSelected,
+                    indeterminate: indeterminate,
+                    enabled: !groupDisabled,
+                    onChanged: (_) => toggleGroup(),
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(width: LyraSpacing.xs),
+                Expanded(
+                  child: _FolderGroupHeaderToggle(
+                    toggleKey: Key(
+                      'metadata_parser_group_toggle_${entry.groupKey}',
+                    ),
+                    groupKey: entry.groupKey,
+                    trackCount: entry.trackCount,
+                    selectedInGroup: selectedInGroup,
+                    isCollapsed: entry.isCollapsed,
+                    maxCountWidth: constraints.maxWidth * 0.4,
+                    tokens: tokens,
+                    onToggle: () => _toggleFolderCollapsed(entry.groupKey),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      }(),
       _TrackRowEntry() => Padding(
         key: entryKey,
         padding: const EdgeInsets.only(bottom: LyraSpacing.sm),
@@ -2490,17 +2893,220 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     final statusLabel = widget.itemStatusLabels[item.itemId];
     final subtitle = widget.itemSubtitles[item.itemId];
 
+    final isItemLocked = widget.lockedItemIds.contains(item.itemId);
+    final isRowLocked =
+        widget.isImporting || _isRunning || isSingleRunning || isItemLocked;
+    final trackSemanticName = (item.rawTitle?.trim().isNotEmpty ?? false)
+        ? item.rawTitle!.trim()
+        : (item.relativePath.trim().isNotEmpty
+              ? item.relativePath
+              : item.sourcePath);
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final textScale = MediaQuery.textScalerOf(context).scale(1.0);
         final isWide =
             constraints.maxWidth >= 640.0 * math.max(1.0, textScale * 0.75);
-        final rawPane = _buildRawPane(tokens, item, subtitle, statusLabel);
+        final innerCardWidth = constraints.maxWidth.isFinite
+            ? math.max(0.0, constraints.maxWidth - (LyraSpacing.md * 2))
+            : double.infinity;
+        final maxHeaderButtonLabelWidth = innerCardWidth.isFinite
+            ? math.max(0.0, innerCardWidth - 64.0)
+            : double.infinity;
+
+        Widget headerButtonLabel(String text, {String? semanticsLabel}) =>
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxHeaderButtonLabelWidth),
+              child: Text(
+                text,
+                semanticsLabel: semanticsLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            );
+
+        final rawPane = _buildRawPane(tokens, item, subtitle);
         final proposedPane = _buildProposedPane(
           tokens: tokens,
           draft: draft,
           ctrl: ctrl,
           isSingleRunning: isSingleRunning,
+        );
+
+        final cardHeader = Container(
+          key: Key('metadata_row_header_${item.itemId}'),
+          padding: const EdgeInsets.only(bottom: LyraSpacing.xs),
+          margin: const EdgeInsets.only(bottom: LyraSpacing.xs),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
+          ),
+          child: Wrap(
+            spacing: LyraSpacing.sm,
+            runSpacing: LyraSpacing.xs,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              LyraTooltip(
+                message:
+                    'Controls Import Approved and Selected Only scope (Shift+Click for range)',
+                excludeFromSemantics: true,
+                child: MouseRegion(
+                  cursor: isRowLocked
+                      ? SystemMouseCursors.basic
+                      : SystemMouseCursors.click,
+                  child: GestureDetector(
+                    key: Key('metadata_row_select_strip_${item.itemId}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: isRowLocked
+                        ? null
+                        : () => _toggleDraftInclusion(draft),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2.0),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth.isFinite
+                              ? math.max(
+                                  0.0,
+                                  constraints.maxWidth - (LyraSpacing.md * 2),
+                                )
+                              : double.infinity,
+                        ),
+                        child: Wrap(
+                          spacing: LyraSpacing.xs,
+                          runSpacing: 2.0,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Semantics(
+                              label: 'Approve $trackSemanticName for import',
+                              child: LyraCheckbox(
+                                key: Key(
+                                  'metadata_approve_checkbox_${item.itemId}',
+                                ),
+                                value: draft.approved,
+                                enabled: !isRowLocked,
+                                onChanged: (val) => _toggleDraftInclusion(
+                                  draft,
+                                  explicitValue: val,
+                                ),
+                              ),
+                            ),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: maxHeaderButtonLabelWidth,
+                              ),
+                              child: Text(
+                                'Include in Import',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: LyraTypography.small(tokens).copyWith(
+                                  color: (draft.approved && !isRowLocked)
+                                      ? tokens.text
+                                      : tokens.textMuted,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            if (statusLabel != null &&
+                                statusLabel.isNotEmpty) ...[
+                              Text(
+                                '·',
+                                style: LyraTypography.small(
+                                  tokens,
+                                ).copyWith(color: tokens.textMuted),
+                              ),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: maxHeaderButtonLabelWidth,
+                                ),
+                                child: Text(
+                                  statusLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: LyraTypography.small(tokens).copyWith(
+                                    color: tokens.textMuted,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Wrap(
+                spacing: LyraSpacing.xs,
+                runSpacing: LyraSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (_isAiEnabled || isSingleRunning)
+                    LyraTooltip(
+                      message: isSingleRunning
+                          ? 'Cancel AI parser for this track'
+                          : 'Re-run AI Parser on this track',
+                      excludeFromSemantics: true,
+                      child: LyraButton.ghost(
+                        key: Key('metadata_rerun_row_${item.itemId}'),
+                        size: LyraButtonSize.sm,
+                        onPressed: isSingleRunning
+                            ? () => _singleRowToken?.cancel()
+                            : (_isRunning ||
+                                  _runningSingleItemId != null ||
+                                  widget.isImporting ||
+                                  isItemLocked)
+                            ? null
+                            : () => _rerunSingleRow(item),
+                        leading: isSingleRunning
+                            ? const LyraSpinner(size: 13.0)
+                            : const Icon(LucideIcons.sparkles, size: 13.0),
+                        child: headerButtonLabel(
+                          isSingleRunning ? 'Cancel' : 'Re-run',
+                          semanticsLabel: isSingleRunning
+                              ? 'Cancel AI parser for $trackSemanticName'
+                              : 'Re-run AI parser for $trackSemanticName',
+                        ),
+                      ),
+                    ),
+                  LyraTooltip(
+                    message: 'Revert to raw container tags',
+                    excludeFromSemantics: true,
+                    child: LyraButton.ghost(
+                      key: Key('metadata_revert_row_${item.itemId}'),
+                      size: LyraButtonSize.sm,
+                      onPressed: isRowLocked
+                          ? null
+                          : () => _revertRowToRawTag(draft),
+                      leading: const Icon(LucideIcons.rotateCcw, size: 13.0),
+                      child: headerButtonLabel(
+                        'Revert to Raw Tag',
+                        semanticsLabel: 'Revert $trackSemanticName to raw tag',
+                      ),
+                    ),
+                  ),
+                  if (widget.onRemoveItem != null)
+                    LyraTooltip(
+                      message: 'Remove from import queue',
+                      excludeFromSemantics: true,
+                      child: LyraButton.ghost(
+                        key: Key('metadata_remove_row_${item.itemId}'),
+                        size: LyraButtonSize.sm,
+                        onPressed: isRowLocked
+                            ? null
+                            : () => widget.onRemoveItem!(item.itemId),
+                        leading: const Icon(LucideIcons.x, size: 13.0),
+                        child: headerButtonLabel(
+                          'Remove',
+                          semanticsLabel:
+                              'Remove $trackSemanticName from import queue',
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
         );
 
         return Container(
@@ -2515,8 +3121,12 @@ class _MetadataParserViewState extends State<MetadataParserView> {
                   : tokens.borderSubtle.withValues(alpha: 0.6),
             ),
           ),
-          child: isWide
-              ? Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              cardHeader,
+              if (isWide)
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
@@ -2535,7 +3145,8 @@ class _MetadataParserViewState extends State<MetadataParserView> {
                     Expanded(flex: 6, child: proposedPane),
                   ],
                 )
-              : Column(
+              else
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     rawPane,
@@ -2549,6 +3160,8 @@ class _MetadataParserViewState extends State<MetadataParserView> {
                     proposedPane,
                   ],
                 ),
+            ],
+          ),
         );
       },
     );
@@ -2558,7 +3171,6 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     LyraThemeTokens tokens,
     MetadataProbeItem item,
     String? subtitle,
-    String? statusLabel,
   ) {
     final displayPath = item.relativePath.trim().isNotEmpty
         ? item.relativePath
@@ -2570,34 +3182,13 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Raw Tags & Path',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: LyraTypography.small(tokens).copyWith(
-                  color: tokens.textMuted,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            if (statusLabel != null && statusLabel.isNotEmpty) ...[
-              const SizedBox(width: LyraSpacing.xs),
-              Flexible(
-                child: Text(
-                  statusLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: LyraTypography.small(tokens).copyWith(
-                    color: tokens.textMuted,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-            ],
-          ],
+        Text(
+          'Raw Tags & Path',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: LyraTypography.small(
+            tokens,
+          ).copyWith(color: tokens.textMuted, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: LyraSpacing.xs),
         Text(
@@ -2677,12 +3268,16 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxWidth = constraints.maxWidth;
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        final stackFieldPairs =
+            !maxWidth.isFinite ||
+            maxWidth < 380.0 * math.max(1.0, textScale * 0.85);
         final maxButtonLabelWidth = maxWidth.isFinite
             ? math.max(0.0, maxWidth - 64.0)
             : double.infinity;
         final addArtistWidth = maxWidth.isFinite
-            ? math.min(148.0, maxWidth)
-            : 148.0;
+            ? math.min(180.0, maxWidth)
+            : 180.0;
         final chipMaxWidth = maxWidth.isFinite
             ? math.min(260.0, maxWidth)
             : 260.0;
@@ -2698,6 +3293,146 @@ class _MetadataParserViewState extends State<MetadataParserView> {
               ),
             );
 
+        Widget buildFluidField({
+          required String label,
+          required String semanticLabel,
+          required Widget child,
+        }) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ExcludeSemantics(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: LyraTypography.small(tokens).copyWith(
+                    fontSize: 11.0,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textMuted,
+                  ),
+                ),
+              ),
+              const SizedBox(height: LyraSpacing.xs),
+              Semantics(label: semanticLabel, child: child),
+            ],
+          );
+        }
+
+        final titleField = buildFluidField(
+          label: 'Title',
+          semanticLabel: 'Title for $trackSemanticName',
+          child: LyraInput(
+            key: Key('metadata_title_input_${item.itemId}'),
+            controller: ctrl.title,
+            enabled: !isRowLocked,
+            placeholder: 'Track title',
+            inputFormatters: [_stripNulFormatter],
+            onChanged: (val) {
+              if (isRowLocked) return;
+              final needsUiRefresh =
+                  !draft.isManuallyEdited &&
+                  (draft.isFromAi ||
+                      (draft.aiReasoning?.trim().isNotEmpty ?? false));
+              final sanitized = val.replaceAll('\x00', '');
+              draft.title = trimUnicodeWhitespace(sanitized).isEmpty
+                  ? null
+                  : sanitized;
+              draft.isManuallyEdited = true;
+              if (needsUiRefresh) setState(() {});
+              _emitDraftsChanged();
+            },
+          ),
+        );
+
+        final trackNumField = buildFluidField(
+          label: 'Track #',
+          semanticLabel: 'Track # for $trackSemanticName',
+          child: LyraInput(
+            key: Key('metadata_track_num_input_${item.itemId}'),
+            controller: ctrl.trackNumber,
+            enabled: !isRowLocked,
+            placeholder: '#',
+            keyboardType: TextInputType.number,
+            inputFormatters: [_positiveTrackNumberFormatter],
+            onChanged: (val) {
+              if (isRowLocked) return;
+              final needsUiRefresh =
+                  !draft.isManuallyEdited &&
+                  (draft.isFromAi ||
+                      (draft.aiReasoning?.trim().isNotEmpty ?? false));
+              final parsed = int.tryParse(val.trim());
+              draft.trackNumber = (parsed != null && parsed >= 1)
+                  ? parsed
+                  : null;
+              draft.isManuallyEdited = true;
+              if (needsUiRefresh) setState(() {});
+              _emitDraftsChanged();
+            },
+          ),
+        );
+
+        final albumField = buildFluidField(
+          label: 'Album',
+          semanticLabel: 'Album for $trackSemanticName',
+          child: LyraMetadataAutocompleteField(
+            inputKey: Key('metadata_album_input_${item.itemId}'),
+            controller: ctrl.album,
+            focusNode: ctrl.albumFocusNode,
+            enabled: !isRowLocked,
+            placeholder: 'Album title',
+            suggestions: widget.libraryContext.albums,
+            itemIcon: LucideIcons.disc3,
+            tokens: tokens,
+            inputFormatters: [_stripNulFormatter],
+            onChanged: (val) {
+              if (isRowLocked) return;
+              final needsUiRefresh =
+                  !draft.isManuallyEdited &&
+                  (draft.isFromAi ||
+                      (draft.aiReasoning?.trim().isNotEmpty ?? false));
+              final sanitized = val.replaceAll('\x00', '');
+              draft.album = trimUnicodeWhitespace(sanitized).isEmpty
+                  ? null
+                  : sanitized;
+              draft.isManuallyEdited = true;
+              if (needsUiRefresh) setState(() {});
+              _emitDraftsChanged();
+            },
+          ),
+        );
+
+        final workField = buildFluidField(
+          label: 'Work',
+          semanticLabel: 'Work for $trackSemanticName',
+          child: LyraMetadataAutocompleteField(
+            inputKey: Key('metadata_work_input_${item.itemId}'),
+            controller: ctrl.work,
+            focusNode: ctrl.workFocusNode,
+            enabled: !isRowLocked,
+            placeholder: 'Optional work',
+            suggestions: widget.libraryContext.works,
+            itemIcon: LucideIcons.music,
+            tokens: tokens,
+            inputFormatters: [_stripNulFormatter],
+            onChanged: (val) {
+              if (isRowLocked) return;
+              final needsUiRefresh =
+                  !draft.isManuallyEdited &&
+                  (draft.isFromAi ||
+                      (draft.aiReasoning?.trim().isNotEmpty ?? false));
+              final sanitized = val.replaceAll('\x00', '');
+              draft.work = trimUnicodeWhitespace(sanitized).isEmpty
+                  ? null
+                  : sanitized;
+              draft.isManuallyEdited = true;
+              if (needsUiRefresh) setState(() {});
+              _emitDraftsChanged();
+            },
+          ),
+        );
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2706,22 +3441,6 @@ class _MetadataParserViewState extends State<MetadataParserView> {
               spacing: LyraSpacing.xs,
               runSpacing: LyraSpacing.xs,
               children: [
-                Semantics(
-                  label: 'Approve $trackSemanticName',
-                  child: LyraCheckbox(
-                    key: Key('metadata_approve_checkbox_${item.itemId}'),
-                    value: draft.approved,
-                    enabled: !isRowLocked,
-                    onChanged: (val) {
-                      if (isRowLocked) return;
-                      setState(() {
-                        draft.approved = val;
-                        draft.selected = val;
-                      });
-                      _emitDraftsChanged();
-                    },
-                  ),
-                ),
                 Text(
                   'Proposed DB Fields',
                   style: LyraTypography.small(
@@ -2736,197 +3455,44 @@ class _MetadataParserViewState extends State<MetadataParserView> {
                       tokens,
                     ).copyWith(color: tokens.textMuted),
                   ),
-                if (_isAiEnabled || isSingleRunning)
-                  LyraTooltip(
-                    message: isSingleRunning
-                        ? 'Cancel AI parser for this track'
-                        : 'Re-run AI Parser on this track',
-                    excludeFromSemantics: true,
-                    child: LyraButton.ghost(
-                      key: Key('metadata_rerun_row_${item.itemId}'),
-                      size: LyraButtonSize.sm,
-                      onPressed: isSingleRunning
-                          ? () => _singleRowToken?.cancel()
-                          : (_isRunning ||
-                                _runningSingleItemId != null ||
-                                widget.isImporting ||
-                                isItemLocked)
-                          ? null
-                          : () => _rerunSingleRow(item),
-                      leading: isSingleRunning
-                          ? const LyraSpinner(size: 13.0)
-                          : const Icon(LucideIcons.sparkles, size: 13.0),
-                      child: rowButtonLabel(
-                        isSingleRunning ? 'Cancel' : 'Re-run',
-                        semanticsLabel: isSingleRunning
-                            ? 'Cancel AI parser for $trackSemanticName'
-                            : 'Re-run AI parser for $trackSemanticName',
-                      ),
-                    ),
-                  ),
-                LyraTooltip(
-                  message: 'Revert to raw container tags',
-                  excludeFromSemantics: true,
-                  child: LyraButton.ghost(
-                    key: Key('metadata_revert_row_${item.itemId}'),
-                    size: LyraButtonSize.sm,
-                    onPressed: isRowLocked
-                        ? null
-                        : () => _revertRowToRawTag(draft),
-                    leading: const Icon(LucideIcons.rotateCcw, size: 13.0),
-                    child: rowButtonLabel(
-                      'Revert to Raw Tag',
-                      semanticsLabel: 'Revert $trackSemanticName to raw tag',
-                    ),
-                  ),
-                ),
-                if (widget.onRemoveItem != null)
-                  LyraTooltip(
-                    message: 'Remove from import queue',
-                    excludeFromSemantics: true,
-                    child: LyraButton.ghost(
-                      key: Key('metadata_remove_row_${item.itemId}'),
-                      size: LyraButtonSize.sm,
-                      onPressed: isRowLocked
-                          ? null
-                          : () => widget.onRemoveItem!(item.itemId),
-                      leading: const Icon(LucideIcons.x, size: 13.0),
-                      child: rowButtonLabel(
-                        'Remove',
-                        semanticsLabel:
-                            'Remove $trackSemanticName from import queue',
-                      ),
-                    ),
-                  ),
               ],
             ),
             const SizedBox(height: LyraSpacing.sm),
 
-            // Title, Album, Work, Track #
-            Wrap(
-              spacing: LyraSpacing.sm,
-              runSpacing: LyraSpacing.sm,
-              children: [
-                _buildLabeledField(
-                  tokens: tokens,
-                  label: 'Title',
-                  semanticLabel: 'Title for $trackSemanticName',
-                  width: 210.0,
-                  maxAvailableWidth: maxWidth,
-                  child: LyraInput(
-                    key: Key('metadata_title_input_${item.itemId}'),
-                    controller: ctrl.title,
-                    enabled: !isRowLocked,
-                    placeholder: 'Track title',
-                    inputFormatters: [_stripNulFormatter],
-                    onChanged: (val) {
-                      if (isRowLocked) return;
-                      final needsUiRefresh =
-                          !draft.isManuallyEdited &&
-                          (draft.isFromAi ||
-                              (draft.aiReasoning?.trim().isNotEmpty ?? false));
-                      final sanitized = val.replaceAll('\x00', '');
-                      draft.title = trimUnicodeWhitespace(sanitized).isEmpty
-                          ? null
-                          : sanitized;
-                      draft.isManuallyEdited = true;
-                      if (needsUiRefresh) setState(() {});
-                      _emitDraftsChanged();
-                    },
-                  ),
-                ),
-                _buildLabeledField(
-                  tokens: tokens,
-                  label: 'Album',
-                  semanticLabel: 'Album for $trackSemanticName',
-                  width: 190.0,
-                  maxAvailableWidth: maxWidth,
-                  child: LyraInput(
-                    key: Key('metadata_album_input_${item.itemId}'),
-                    controller: ctrl.album,
-                    enabled: !isRowLocked,
-                    placeholder: 'Album title',
-                    inputFormatters: [_stripNulFormatter],
-                    onChanged: (val) {
-                      if (isRowLocked) return;
-                      final needsUiRefresh =
-                          !draft.isManuallyEdited &&
-                          (draft.isFromAi ||
-                              (draft.aiReasoning?.trim().isNotEmpty ?? false));
-                      final sanitized = val.replaceAll('\x00', '');
-                      draft.album = trimUnicodeWhitespace(sanitized).isEmpty
-                          ? null
-                          : sanitized;
-                      draft.isManuallyEdited = true;
-                      if (needsUiRefresh) setState(() {});
-                      _emitDraftsChanged();
-                    },
-                  ),
-                ),
-                _buildLabeledField(
-                  tokens: tokens,
-                  label: 'Work',
-                  semanticLabel: 'Work for $trackSemanticName',
-                  width: 170.0,
-                  maxAvailableWidth: maxWidth,
-                  child: LyraInput(
-                    key: Key('metadata_work_input_${item.itemId}'),
-                    controller: ctrl.work,
-                    enabled: !isRowLocked,
-                    placeholder: 'Optional work',
-                    inputFormatters: [_stripNulFormatter],
-                    onChanged: (val) {
-                      if (isRowLocked) return;
-                      final needsUiRefresh =
-                          !draft.isManuallyEdited &&
-                          (draft.isFromAi ||
-                              (draft.aiReasoning?.trim().isNotEmpty ?? false));
-                      final sanitized = val.replaceAll('\x00', '');
-                      draft.work = trimUnicodeWhitespace(sanitized).isEmpty
-                          ? null
-                          : sanitized;
-                      draft.isManuallyEdited = true;
-                      if (needsUiRefresh) setState(() {});
-                      _emitDraftsChanged();
-                    },
-                  ),
-                ),
-                _buildLabeledField(
-                  tokens: tokens,
-                  label: 'Track #',
-                  semanticLabel: 'Track # for $trackSemanticName',
-                  width: 96.0,
-                  maxAvailableWidth: maxWidth,
-                  child: LyraInput(
-                    key: Key('metadata_track_num_input_${item.itemId}'),
-                    controller: ctrl.trackNumber,
-                    enabled: !isRowLocked,
-                    placeholder: '#',
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [_positiveTrackNumberFormatter],
-                    onChanged: (val) {
-                      if (isRowLocked) return;
-                      final needsUiRefresh =
-                          !draft.isManuallyEdited &&
-                          (draft.isFromAi ||
-                              (draft.aiReasoning?.trim().isNotEmpty ?? false));
-                      final parsed = int.tryParse(val.trim());
-                      draft.trackNumber = (parsed != null && parsed >= 1)
-                          ? parsed
-                          : null;
-                      draft.isManuallyEdited = true;
-                      if (needsUiRefresh) setState(() {});
-                      _emitDraftsChanged();
-                    },
-                  ),
-                ),
-              ],
-            ),
+            // Aligned 2-row fluid grid: consistent field positions across every track
+            // while giving Title, Album, and Work generous horizontal room.
+            if (stackFieldPairs) ...[
+              titleField,
+              const SizedBox(height: LyraSpacing.sm),
+              albumField,
+              const SizedBox(height: LyraSpacing.sm),
+              workField,
+              const SizedBox(height: LyraSpacing.sm),
+              SizedBox(width: math.min(110.0, maxWidth), child: trackNumField),
+            ] else ...[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: titleField),
+                  const SizedBox(width: LyraSpacing.sm),
+                  SizedBox(width: 88.0, child: trackNumField),
+                ],
+              ),
+              const SizedBox(height: LyraSpacing.sm),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: albumField),
+                  const SizedBox(width: LyraSpacing.sm),
+                  Expanded(child: workField),
+                ],
+              ),
+            ],
             const SizedBox(height: LyraSpacing.sm),
 
-            // Multi-artist chips + click to change role
+            // Multi-artist chips with explicit role dropdown + autocomplete add input
             Text(
-              'Artists (select chip to cycle role)',
+              'Artists',
               style: LyraTypography.small(
                 tokens,
               ).copyWith(color: tokens.textMuted),
@@ -2948,11 +3514,18 @@ class _MetadataParserViewState extends State<MetadataParserView> {
                     chips.add(
                       _ArtistRoleChip(
                         key: Key('metadata_artist_chip_${item.itemId}_$suffix'),
+                        roleSelectKey: Key(
+                          'metadata_artist_role_select_${item.itemId}_$suffix',
+                        ),
+                        removeButtonKey: Key(
+                          'metadata_artist_remove_${item.itemId}_$suffix',
+                        ),
                         credit: draft.artists[i],
                         tokens: tokens,
                         enabled: !isRowLocked,
                         maxWidth: chipMaxWidth,
-                        onCycleRole: () => _cycleArtistRole(draft, i),
+                        onRoleChanged: (nextRole) =>
+                            _setArtistRole(draft, i, nextRole),
                         onRemove: () => _removeArtistCredit(draft, i),
                       ),
                     );
@@ -2964,15 +3537,22 @@ class _MetadataParserViewState extends State<MetadataParserView> {
                   width: addArtistWidth,
                   child: Semantics(
                     label: 'Add artist for $trackSemanticName',
-                    child: LyraInput(
-                      key: Key('metadata_add_artist_input_${item.itemId}'),
+                    child: LyraArtistAutocompleteInput(
+                      inputKey: Key('metadata_add_artist_input_${item.itemId}'),
                       controller: ctrl.newArtist,
+                      focusNode: ctrl.newArtistFocusNode,
                       enabled: !isRowLocked,
                       placeholder: 'Add artist...',
+                      knownArtistNames: widget.libraryContext.artistNames,
+                      aliasEntries: widget.libraryContext.aliasEntries,
+                      excludedNormalizedArtistNames: {
+                        for (final credit in draft.artists)
+                          normalizeArtistName(credit.name),
+                      },
+                      tokens: tokens,
                       inputFormatters: [_stripNulFormatter],
-                      onSubmitted: isRowLocked
-                          ? null
-                          : (_) => _addArtistCredit(draft),
+                      onCommitArtist: (artistName) =>
+                          _addArtistCredit(draft, overrideName: artistName),
                     ),
                   ),
                 ),
@@ -3192,20 +3772,24 @@ class _RawFieldLine extends StatelessWidget {
 }
 
 class _ArtistRoleChip extends StatelessWidget {
+  final Key? roleSelectKey;
+  final Key? removeButtonKey;
   final ProposedArtistCredit credit;
   final LyraThemeTokens tokens;
   final bool enabled;
   final double maxWidth;
-  final VoidCallback onCycleRole;
+  final ValueChanged<ArtistCreditRole> onRoleChanged;
   final VoidCallback onRemove;
 
   const _ArtistRoleChip({
     super.key,
+    this.roleSelectKey,
+    this.removeButtonKey,
     required this.credit,
     required this.tokens,
     this.enabled = true,
     this.maxWidth = 260.0,
-    required this.onCycleRole,
+    required this.onRoleChanged,
     required this.onRemove,
   });
 
@@ -3227,53 +3811,63 @@ class _ArtistRoleChip extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Flexible(
-                child: _ChipActionTarget(
-                  tokens: tokens,
-                  enabled: enabled,
-                  semanticLabel:
-                      '${credit.name}, $roleLabel role, activate to change role',
-                  onActivate: onCycleRole,
-                  child: Padding(
-                    padding: const EdgeInsets.only(
-                      left: LyraSpacing.sm,
-                      right: LyraSpacing.xs,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          flex: 2,
-                          child: Text(
-                            credit.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: LyraTypography.small(
-                              tokens,
-                            ).copyWith(fontWeight: FontWeight.w500),
+                child: Padding(
+                  padding: const EdgeInsets.only(
+                    left: LyraSpacing.sm,
+                    right: LyraSpacing.xs,
+                  ),
+                  child: Text(
+                    credit.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: LyraTypography.small(
+                      tokens,
+                    ).copyWith(fontWeight: FontWeight.w500, color: tokens.text),
+                  ),
+                ),
+              ),
+              Container(width: 1.0, height: 14.0, color: tokens.borderSubtle),
+              Flexible(
+                child: LyraTooltip(
+                  message: 'Select role for ${credit.name}',
+                  excludeFromSemantics: true,
+                  child: Semantics(
+                    container: true,
+                    button: true,
+                    enabled: enabled,
+                    label: 'Role for ${credit.name}',
+                    value: roleLabel,
+                    child: LyraSelect<ArtistCreditRole>(
+                      key: roleSelectKey,
+                      value: credit.role,
+                      enabled: enabled,
+                      popoverWidth: 140.0,
+                      items: [
+                        for (final role in ArtistCreditRole.values)
+                          LyraSelectItem<ArtistCreditRole>(
+                            value: role,
+                            label: ArtistRoleConstants.labelOf(role.name),
                           ),
-                        ),
-                        const SizedBox(width: LyraSpacing.xs),
-                        Flexible(
-                          flex: 1,
-                          child: Text(
-                            roleLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: LyraTypography.small(tokens).copyWith(
-                              fontSize: 11.0,
-                              color: tokens.secondaryForeground,
+                      ],
+                      onChanged: onRoleChanged,
+                      triggerBuilder: (context, selectedItem) =>
+                          ExcludeSemantics(
+                            child: _RoleDropdownTrigger(
+                              label: selectedItem?.label ?? roleLabel,
+                              tokens: tokens,
+                              enabled: enabled,
                             ),
                           ),
-                        ),
-                      ],
                     ),
                   ),
                 ),
               ),
+              Container(width: 1.0, height: 14.0, color: tokens.borderSubtle),
               LyraTooltip(
                 message: 'Remove artist',
                 excludeFromSemantics: true,
                 child: _ChipActionTarget(
+                  key: removeButtonKey,
                   tokens: tokens,
                   enabled: enabled,
                   semanticLabel: 'Remove ${credit.name}',
@@ -3293,8 +3887,78 @@ class _ArtistRoleChip extends StatelessWidget {
   }
 }
 
+class _RoleDropdownTrigger extends StatefulWidget {
+  final String label;
+  final LyraThemeTokens tokens;
+  final bool enabled;
+
+  const _RoleDropdownTrigger({
+    required this.label,
+    required this.tokens,
+    required this.enabled,
+  });
+
+  @override
+  State<_RoleDropdownTrigger> createState() => _RoleDropdownTriggerState();
+}
+
+class _RoleDropdownTriggerState extends State<_RoleDropdownTrigger> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    final showHover = widget.enabled && _hovered;
+    return MouseRegion(
+      onEnter: (_) {
+        if (mounted && !_hovered) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (mounted && _hovered) setState(() => _hovered = false);
+      },
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 28.0),
+        child: DecoratedBox(
+          decoration: showHover
+              ? BoxDecoration(color: tokens.surfaceElevatedHover)
+              : const BoxDecoration(),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: LyraSpacing.xs + 2.0,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: LyraTypography.small(tokens).copyWith(
+                      fontSize: 11.5,
+                      color: tokens.secondaryForeground,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2.0),
+                Icon(
+                  LucideIcons.chevronDown,
+                  size: 11.5,
+                  color: tokens.textMuted,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ChipActionTarget extends StatefulWidget {
   const _ChipActionTarget({
+    super.key,
     required this.tokens,
     required this.enabled,
     required this.semanticLabel,
@@ -3395,12 +4059,16 @@ sealed class _DiffListEntry {
 final class _GroupHeaderEntry extends _DiffListEntry {
   final String groupKey;
   final int trackCount;
+  final List<String> itemIds;
   final bool isFirstGroup;
+  final bool isCollapsed;
 
   const _GroupHeaderEntry({
     required this.groupKey,
     required this.trackCount,
+    required this.itemIds,
     required this.isFirstGroup,
+    required this.isCollapsed,
   });
 }
 
@@ -3408,4 +4076,139 @@ final class _TrackRowEntry extends _DiffListEntry {
   final MetadataProposalDraft draft;
 
   const _TrackRowEntry(this.draft);
+}
+
+class _FolderGroupHeaderToggle extends StatefulWidget {
+  final Key toggleKey;
+  final String groupKey;
+  final int trackCount;
+  final int selectedInGroup;
+  final bool isCollapsed;
+  final double maxCountWidth;
+  final LyraThemeTokens tokens;
+  final VoidCallback onToggle;
+
+  const _FolderGroupHeaderToggle({
+    required this.toggleKey,
+    required this.groupKey,
+    required this.trackCount,
+    required this.selectedInGroup,
+    required this.isCollapsed,
+    required this.maxCountWidth,
+    required this.tokens,
+    required this.onToggle,
+  });
+
+  @override
+  State<_FolderGroupHeaderToggle> createState() =>
+      _FolderGroupHeaderToggleState();
+}
+
+class _FolderGroupHeaderToggleState extends State<_FolderGroupHeaderToggle> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    final countText = widget.isCollapsed
+        ? '${widget.trackCount} track${widget.trackCount == 1 ? '' : 's'} (${widget.selectedInGroup} included)'
+        : '${widget.trackCount} track${widget.trackCount == 1 ? '' : 's'}';
+
+    return Semantics(
+      button: true,
+      expanded: !widget.isCollapsed,
+      label:
+          '${widget.isCollapsed ? 'Expand' : 'Collapse'} folder ${widget.groupKey}',
+      onTap: widget.onToggle,
+      child: FocusableActionDetector(
+        mouseCursor: SystemMouseCursors.click,
+        onShowFocusHighlight: (focused) {
+          if (mounted && _focused != focused) {
+            setState(() => _focused = focused);
+          }
+        },
+        onShowHoverHighlight: (hovered) {
+          if (mounted && _hovered != hovered) {
+            setState(() => _hovered = hovered);
+          }
+        },
+        shortcuts: const <ShortcutActivator, Intent>{
+          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+        },
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onToggle();
+              return null;
+            },
+          ),
+          ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+            onInvoke: (_) {
+              widget.onToggle();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          key: widget.toggleKey,
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onToggle,
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: LyraSpacing.xs,
+              vertical: 2.0,
+            ),
+            decoration: BoxDecoration(
+              color: _hovered ? tokens.surfaceElevatedHover : null,
+              borderRadius: LyraRadius.smRadius,
+              border: Border.all(
+                color: _focused ? tokens.ring : const Color(0x00000000),
+                width: 1.5,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  widget.isCollapsed
+                      ? LucideIcons.chevronRight
+                      : LucideIcons.chevronDown,
+                  size: 14.0,
+                  color: tokens.textMuted,
+                ),
+                const SizedBox(width: LyraSpacing.xs),
+                Icon(LucideIcons.folder, size: 14.0, color: tokens.textMuted),
+                const SizedBox(width: LyraSpacing.xs),
+                Expanded(
+                  child: Text(
+                    widget.groupKey,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: LyraTypography.small(
+                      tokens,
+                    ).copyWith(fontWeight: FontWeight.w600, color: tokens.text),
+                  ),
+                ),
+                const SizedBox(width: LyraSpacing.xs),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: widget.maxCountWidth),
+                  child: Text(
+                    countText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: LyraTypography.small(tokens).copyWith(
+                      color: tokens.textMuted,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

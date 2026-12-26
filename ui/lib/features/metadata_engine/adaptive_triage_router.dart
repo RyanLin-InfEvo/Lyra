@@ -314,14 +314,20 @@ class AdaptiveTriageRouter {
         typeName.contains('CanceledException');
   }
 
-  /// Groups [items] by their first subfolder under the common import root when
-  /// [groupByTopLevelFolder] is `true`; otherwise returns a single pool.
+  /// Default maximum number of subfolder segments kept when grouping tracks
+  /// by folder path (e.g. `Genre/Artist/Album` = 3 levels).
+  static const int defaultMaxFolderGroupDepth = 3;
+
+  /// Groups [items] by their folder path under the common import root (up to
+  /// [maxFolderDepth] levels, defaulting to [defaultMaxFolderGroupDepth] = 3)
+  /// when [groupByTopLevelFolder] is `true`; otherwise returns a single pool.
   ///
   /// The returned map and all inner lists are unmodifiable.
   Map<String, List<MetadataProbeItem>> groupCandidates(
     List<MetadataProbeItem> items, {
     required bool groupByTopLevelFolder,
     String? commonRoot,
+    int maxFolderDepth = defaultMaxFolderGroupDepth,
   }) {
     if (items.isEmpty) {
       return const <String, List<MetadataProbeItem>>{};
@@ -334,15 +340,19 @@ class AdaptiveTriageRouter {
       );
     }
 
+    final effectiveDepth = math.max(1, maxFolderDepth);
     final normalizedRoot = _normalizeRoot(commonRoot);
     final rootIsWindows = _isWindowsPath(normalizedRoot);
     final groups = <String, List<MetadataProbeItem>>{};
     final canonicalKeyByLower = <String, String>{};
     for (final item in items) {
-      final rawKey = _extractTopLevelFolder(item, normalizedRoot);
+      final rawKey = _extractFolderGroupKey(
+        item,
+        normalizedRoot,
+        maxFolderDepth: effectiveDepth,
+      );
       final lowerKey = rawKey.toLowerCase();
-      final isCaseInsensitive =
-          rootIsWindows || _itemUsesWindowsPath(item);
+      final isCaseInsensitive = rootIsWindows || _itemUsesWindowsPath(item);
       final String groupKey;
       if (isCaseInsensitive) {
         groupKey = canonicalKeyByLower.putIfAbsent(lowerKey, () => rawKey);
@@ -352,10 +362,12 @@ class AdaptiveTriageRouter {
       }
       groups.putIfAbsent(groupKey, () => <MetadataProbeItem>[]).add(item);
     }
-    return Map<String, List<MetadataProbeItem>>.unmodifiable(<String, List<MetadataProbeItem>>{
-      for (final entry in groups.entries)
-        entry.key: List<MetadataProbeItem>.unmodifiable(entry.value),
-    });
+    return Map<String, List<MetadataProbeItem>>.unmodifiable(
+      <String, List<MetadataProbeItem>>{
+        for (final entry in groups.entries)
+          entry.key: List<MetadataProbeItem>.unmodifiable(entry.value),
+      },
+    );
   }
 
   /// Executes adaptive triage + Tier 2 parsing across [candidateItems].
@@ -1220,9 +1232,15 @@ class AdaptiveTriageRouter {
     return normalized.endsWith('/') ? normalized : '$normalized/';
   }
 
-  String _extractTopLevelFolder(MetadataProbeItem item, String normalizedRoot) {
+  String _extractFolderGroupKey(
+    MetadataProbeItem item,
+    String normalizedRoot, {
+    required int maxFolderDepth,
+  }) {
     final useRelative = trimUnicodeWhitespace(item.relativePath).isNotEmpty;
-    var path = _normalizePath(useRelative ? item.relativePath : item.sourcePath);
+    var path = _normalizePath(
+      useRelative ? item.relativePath : item.sourcePath,
+    );
 
     var strippedRoot = false;
     if (normalizedRoot.isNotEmpty) {
@@ -1255,6 +1273,8 @@ class AdaptiveTriageRouter {
     if (segments.length <= 1) {
       return '(Root)';
     }
-    return segments.first;
+    final dirSegments = segments.sublist(0, segments.length - 1);
+    final depth = math.min(dirSegments.length, maxFolderDepth);
+    return dirSegments.sublist(0, depth).join('/');
   }
 }

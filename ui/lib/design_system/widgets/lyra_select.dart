@@ -70,7 +70,6 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
   final LayerLink _layerLink = LayerLink();
   final FocusNode _focusNode = FocusNode();
   final Object _tapRegionGroupId = Object();
-  double _triggerWidth = 0.0;
   bool _isHovered = false;
   bool _isFocused = false;
 
@@ -185,28 +184,63 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
       link: _layerLink,
       child: OverlayPortal(
         controller: _overlayController,
-        overlayChildBuilder: (context) {
-          final viewportSize = MediaQuery.sizeOf(context);
+        overlayChildBuilder: (overlayContext) {
+          const horizontalMargin = 12.0;
+          final viewportSize = MediaQuery.sizeOf(overlayContext);
+          final triggerBox = context.mounted
+              ? context.findRenderObject() as RenderBox?
+              : null;
+          final triggerSize =
+              _layerLink.leaderSize ??
+              ((triggerBox != null && triggerBox.hasSize)
+                  ? triggerBox.size
+                  : null);
+          final measuredTriggerWidth =
+              (triggerSize != null &&
+                  triggerSize.width > 0 &&
+                  triggerSize.width.isFinite)
+              ? triggerSize.width
+              : null;
+          final fallbackWidth =
+              (widget.width != null &&
+                  widget.width! > 0 &&
+                  widget.width!.isFinite)
+              ? widget.width!
+              : 200.0;
           final rawWidth =
-              widget.popoverWidth ??
-              ((_triggerWidth > 0 && _triggerWidth.isFinite)
-                  ? _triggerWidth
-                  : 200.0);
-          final effectiveWidth = math.min(
-            math.max(120.0, viewportSize.width - 24.0),
-            rawWidth,
+              widget.popoverWidth ?? measuredTriggerWidth ?? fallbackWidth;
+          final maxPopoverWidth = math.max(
+            0.0,
+            viewportSize.width - horizontalMargin * 2,
           );
+          final effectiveWidth = maxPopoverWidth > 0
+              ? math.min(maxPopoverWidth, rawWidth)
+              : rawWidth;
           final effectiveMaxHeight = math.min(
             widget.maxHeight,
             viewportSize.height * 0.45,
           );
+
+          var horizontalOffset = 0.0;
+          if (triggerBox != null && triggerBox.attached && triggerBox.hasSize) {
+            final triggerTopLeft = triggerBox.localToGlobal(Offset.zero);
+            final maxRight = viewportSize.width - horizontalMargin;
+            final overflowRight =
+                (triggerTopLeft.dx + effectiveWidth) - maxRight;
+            if (overflowRight > 0) {
+              horizontalOffset = -overflowRight;
+            }
+            if (triggerTopLeft.dx + horizontalOffset < horizontalMargin) {
+              horizontalOffset = horizontalMargin - triggerTopLeft.dx;
+            }
+          }
 
           return CompositedTransformFollower(
             link: _layerLink,
             showWhenUnlinked: false,
             targetAnchor: Alignment.bottomLeft,
             followerAnchor: Alignment.topLeft,
-            offset: const Offset(0, 4.0),
+            offset: Offset(horizontalOffset, 4.0),
             child: Align(
               alignment: Alignment.topLeft,
               child: _SelectMenuOverlay<T>(
@@ -227,14 +261,7 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
             ),
           );
         },
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            _triggerWidth = constraints.maxWidth.isFinite
-                ? constraints.maxWidth
-                : (widget.popoverWidth ?? 200.0);
-            return TapRegion(groupId: _tapRegionGroupId, child: trigger);
-          },
-        ),
+        child: TapRegion(groupId: _tapRegionGroupId, child: trigger),
       ),
     );
   }
@@ -243,86 +270,72 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
     LyraThemeTokens tokens,
     LyraSelectItem<T>? selectedItem,
   ) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        _triggerWidth = constraints.maxWidth.isFinite
-            ? constraints.maxWidth
-            : (widget.popoverWidth ?? 200.0);
-
-        return MouseRegion(
-          cursor: widget.enabled
-              ? SystemMouseCursors.click
-              : SystemMouseCursors.basic,
-          onEnter: (_) {
-            if (mounted && widget.enabled) setState(() => _isHovered = true);
-          },
-          onExit: (_) {
-            if (mounted && widget.enabled) setState(() => _isHovered = false);
-          },
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _handleTap,
-            child: Container(
-              width: widget.width,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10.0,
-                vertical: 6.0,
-              ),
-              decoration: BoxDecoration(
-                color:
-                    (_isHovered || _isFocused || _overlayController.isShowing)
-                    ? tokens.secondary
-                    : tokens.secondary.withValues(alpha: 0.4),
-                borderRadius: LyraRadius.smRadius,
-                border: Border.all(
-                  color:
-                      (_isHovered || _isFocused || _overlayController.isShowing)
-                      ? tokens.controlBorderHover
-                      : tokens.controlBorder,
-                  width: 1.0,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(
-                    fit: FlexFit.loose,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (widget.showLeadingInTrigger &&
-                            selectedItem?.leading != null) ...[
-                          selectedItem!.leading!,
-                          const SizedBox(width: 8.0),
-                        ],
-                        Flexible(
-                          fit: FlexFit.loose,
-                          child: Text(
-                            selectedItem?.label ?? widget.placeholder ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: LyraTypography.p(tokens).copyWith(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13.0,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6.0),
-                  Icon(
-                    LucideIcons.chevronDown,
-                    size: 14.0,
-                    color: tokens.textMuted,
-                  ),
-                ],
-              ),
+    return MouseRegion(
+      cursor: widget.enabled
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      onEnter: (_) {
+        if (mounted && widget.enabled) setState(() => _isHovered = true);
+      },
+      onExit: (_) {
+        if (mounted && widget.enabled) setState(() => _isHovered = false);
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _handleTap,
+        child: Container(
+          width: widget.width,
+          padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+          decoration: BoxDecoration(
+            color: (_isHovered || _isFocused || _overlayController.isShowing)
+                ? tokens.secondary
+                : tokens.secondary.withValues(alpha: 0.4),
+            borderRadius: LyraRadius.smRadius,
+            border: Border.all(
+              color: (_isHovered || _isFocused || _overlayController.isShowing)
+                  ? tokens.controlBorderHover
+                  : tokens.controlBorder,
+              width: 1.0,
             ),
           ),
-        );
-      },
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Flexible(
+                fit: FlexFit.loose,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.showLeadingInTrigger &&
+                        selectedItem?.leading != null) ...[
+                      selectedItem!.leading!,
+                      const SizedBox(width: 8.0),
+                    ],
+                    Flexible(
+                      fit: FlexFit.loose,
+                      child: Text(
+                        selectedItem?.label ?? widget.placeholder ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: LyraTypography.p(
+                          tokens,
+                        ).copyWith(fontWeight: FontWeight.w600, fontSize: 13.0),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6.0),
+              Icon(
+                LucideIcons.chevronDown,
+                size: 14.0,
+                color: tokens.textMuted,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

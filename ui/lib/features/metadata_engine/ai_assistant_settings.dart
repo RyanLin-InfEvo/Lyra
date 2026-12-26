@@ -31,6 +31,7 @@ class AiAssistantSettings {
   final PathContextMode pathContextMode;
   final int maxTotalCalls;
   final double maxEstimatedUsd;
+  final bool inspectRequestsBeforeSend;
 
   const AiAssistantSettings({
     this.enabled = false,
@@ -54,6 +55,7 @@ class AiAssistantSettings {
     this.pathContextMode = PathContextMode.relative,
     this.maxTotalCalls = AdaptiveTriageConfig.defaultMaxTotalCalls,
     this.maxEstimatedUsd = AdaptiveTriageConfig.defaultMaxEstimatedUsd,
+    this.inspectRequestsBeforeSend = false,
   });
 
   AiAssistantSettings copyWith({
@@ -70,6 +72,7 @@ class AiAssistantSettings {
     PathContextMode? pathContextMode,
     int? maxTotalCalls,
     double? maxEstimatedUsd,
+    bool? inspectRequestsBeforeSend,
   }) {
     return AiAssistantSettings(
       enabled: enabled ?? this.enabled,
@@ -89,6 +92,8 @@ class AiAssistantSettings {
       pathContextMode: pathContextMode ?? this.pathContextMode,
       maxTotalCalls: maxTotalCalls ?? this.maxTotalCalls,
       maxEstimatedUsd: maxEstimatedUsd ?? this.maxEstimatedUsd,
+      inspectRequestsBeforeSend:
+          inspectRequestsBeforeSend ?? this.inspectRequestsBeforeSend,
     );
   }
 
@@ -197,6 +202,7 @@ class AiAssistantSettings {
     'pathContextMode': pathContextMode.name,
     'maxTotalCalls': _sanitizeMaxTotalCalls(maxTotalCalls),
     'maxEstimatedUsd': _sanitizeMaxEstimatedUsd(maxEstimatedUsd),
+    'inspectRequestsBeforeSend': inspectRequestsBeforeSend,
   };
 
   factory AiAssistantSettings.fromJson(Map<String, dynamic> json) {
@@ -211,6 +217,7 @@ class AiAssistantSettings {
     final rawPathMode = json['pathContextMode'];
     final rawMaxTotalCalls = json['maxTotalCalls'];
     final rawMaxEstimatedUsd = json['maxEstimatedUsd'];
+    final rawInspectBeforeSend = json['inspectRequestsBeforeSend'];
 
     return AiAssistantSettings(
       enabled: rawEnabled is bool ? rawEnabled : false,
@@ -244,6 +251,9 @@ class AiAssistantSettings {
       maxEstimatedUsd: rawMaxEstimatedUsd is num
           ? _sanitizeMaxEstimatedUsd(rawMaxEstimatedUsd.toDouble())
           : AdaptiveTriageConfig.defaultMaxEstimatedUsd,
+      inspectRequestsBeforeSend: rawInspectBeforeSend is bool
+          ? rawInspectBeforeSend
+          : false,
     );
   }
 
@@ -265,7 +275,8 @@ class AiAssistantSettings {
         other.pathContextMode == pathContextMode &&
         other.maxTotalCalls == maxTotalCalls &&
         _comparableDouble(other.maxEstimatedUsd) ==
-            _comparableDouble(maxEstimatedUsd);
+            _comparableDouble(maxEstimatedUsd) &&
+        other.inspectRequestsBeforeSend == inspectRequestsBeforeSend;
   }
 
   @override
@@ -281,6 +292,7 @@ class AiAssistantSettings {
     pathContextMode,
     maxTotalCalls,
     _comparableDouble(maxEstimatedUsd),
+    inspectRequestsBeforeSend,
   );
 }
 

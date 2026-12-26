@@ -57,16 +57,23 @@ class MetadataProbeItem {
 class KnownLibraryContext {
   final Map<String, String> _normalizedArtistNames;
   final Map<String, List<String>> _normalizedAliases;
+  final Map<String, String> _aliasDisplayNames;
+  final List<({String aliasName, String canonicalName})> _aliasEntries;
   final List<String> albums;
   final List<String> works;
 
   const KnownLibraryContext._({
     required Map<String, String> normalizedArtistNames,
     required Map<String, List<String>> normalizedAliases,
+    Map<String, String> aliasDisplayNames = const <String, String>{},
+    List<({String aliasName, String canonicalName})> aliasEntries =
+        const <({String aliasName, String canonicalName})>[],
     required this.albums,
     required this.works,
   }) : _normalizedArtistNames = normalizedArtistNames,
-       _normalizedAliases = normalizedAliases;
+       _normalizedAliases = normalizedAliases,
+       _aliasDisplayNames = aliasDisplayNames,
+       _aliasEntries = aliasEntries;
 
   /// Builds a [KnownLibraryContext] from canonical artist names, alias-to-artist
   /// mappings (note: multiple artists may share the same alias), albums, and
@@ -87,10 +94,13 @@ class KnownLibraryContext {
     }
 
     final mutableAliases = <String, List<String>>{};
+    final aliasDisplayNames = <String, String>{};
     final seenTargetsByKey = <String, Set<String>>{};
     for (final entry in aliasesByAlias.entries) {
-      final key = _normalizeKey(entry.key);
+      final trimmedAlias = trimUnicodeWhitespace(entry.key);
+      final key = _normalizeKey(trimmedAlias);
       if (key.isEmpty) continue;
+      aliasDisplayNames.putIfAbsent(key, () => trimmedAlias);
       final targets = mutableAliases.putIfAbsent(key, () => <String>[]);
       final seen = seenTargetsByKey.putIfAbsent(key, () => <String>{});
       for (final target in entry.value) {
@@ -108,6 +118,20 @@ class KnownLibraryContext {
         if (entry.value.isNotEmpty)
           entry.key: List<String>.unmodifiable(entry.value),
     };
+    final keptDisplayNames = <String, String>{
+      for (final key in normalizedAliases.keys)
+        if (aliasDisplayNames.containsKey(key)) key: aliasDisplayNames[key]!,
+    };
+    final cachedAliasEntries = <({String aliasName, String canonicalName})>[];
+    for (final entry in normalizedAliases.entries) {
+      final displayAlias = keptDisplayNames[entry.key] ?? entry.key;
+      for (final canonical in entry.value) {
+        cachedAliasEntries.add((
+          aliasName: displayAlias,
+          canonicalName: canonical,
+        ));
+      }
+    }
 
     return KnownLibraryContext._(
       normalizedArtistNames: Map<String, String>.unmodifiable(
@@ -116,6 +140,11 @@ class KnownLibraryContext {
       normalizedAliases: Map<String, List<String>>.unmodifiable(
         normalizedAliases,
       ),
+      aliasDisplayNames: Map<String, String>.unmodifiable(keptDisplayNames),
+      aliasEntries:
+          List<({String aliasName, String canonicalName})>.unmodifiable(
+            cachedAliasEntries,
+          ),
       albums: List<String>.unmodifiable(
         albums.map(trimUnicodeWhitespace).where((e) => e.isNotEmpty),
       ),
@@ -137,6 +166,13 @@ class KnownLibraryContext {
 
   /// All raw alias entries mapped to their list of matching canonical artists.
   Map<String, List<String>> get normalizedAliases => _normalizedAliases;
+
+  /// Original-case display alias names keyed by normalized alias key.
+  Map<String, String> get aliasDisplayNames => _aliasDisplayNames;
+
+  /// Flattened display-friendly `(aliasName, canonicalName)` pairs for UI autocomplete.
+  List<({String aliasName, String canonicalName})> get aliasEntries =>
+      _aliasEntries;
 
   /// Returns the canonical artist name if [raw] matches an existing
   /// `Artist.name` under [normalizeArtistName] (NFC/NFD, Unicode case-folding,

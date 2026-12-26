@@ -8,6 +8,7 @@ import '../../../design_system/contracts/lyra_contracts.dart';
 import '../../../design_system/tokens/lyra_tokens.dart';
 import '../../../design_system/widgets/lyra_button.dart';
 import '../../../design_system/widgets/lyra_card.dart';
+import '../../../design_system/widgets/lyra_switch.dart';
 import '../../../design_system/widgets/lyra_toast.dart';
 
 class SettingsDebugSection extends StatelessWidget {
@@ -21,6 +22,8 @@ class SettingsDebugSection extends StatelessWidget {
   final VoidCallback onDismissWarningBanner;
   final VoidCallback onToggleInfoBanner;
   final VoidCallback onDismissInfoBanner;
+  final bool inspectAiRequestsBeforeSend;
+  final ValueChanged<bool>? onToggleInspectAiRequestsBeforeSend;
 
   const SettingsDebugSection({
     super.key,
@@ -34,6 +37,8 @@ class SettingsDebugSection extends StatelessWidget {
     required this.onDismissWarningBanner,
     required this.onToggleInfoBanner,
     required this.onDismissInfoBanner,
+    this.inspectAiRequestsBeforeSend = false,
+    this.onToggleInspectAiRequestsBeforeSend,
   });
 
   @override
@@ -50,6 +55,59 @@ class SettingsDebugSection extends StatelessWidget {
               Text('Debug & UI Diagnostics', style: LyraTypography.h3(tokens)),
             ],
           ),
+          const SizedBox(height: LyraSpacing.lg),
+
+          // 0. AI Request Payload Inspector (Pre-send Debug Gate)
+          Text(
+            'AI API Request Diagnostics',
+            style: LyraTypography.p(
+              tokens,
+            ).copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: LyraSpacing.sm),
+          Container(
+            padding: const EdgeInsets.all(LyraSpacing.md),
+            decoration: BoxDecoration(
+              color: tokens.surfaceElevated,
+              borderRadius: LyraRadius.mdRadius,
+              border: Border.all(color: tokens.borderSubtle),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Inspect AI Requests Before Sending',
+                        style: LyraTypography.small(tokens).copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: tokens.text,
+                        ),
+                      ),
+                      const SizedBox(height: 2.0),
+                      Text(
+                        'Pause before each Tier 1 / Tier 2 AI API call and display a confirmation modal with the exact outbound JSON payload and prompts (API keys are always redacted).',
+                        style: LyraTypography.small(
+                          tokens,
+                        ).copyWith(color: tokens.textMuted, height: 1.4),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: LyraSpacing.md),
+                LyraSwitch(
+                  key: const Key('debug_toggle_ai_request_inspector'),
+                  value: inspectAiRequestsBeforeSend,
+                  onChanged: onToggleInspectAiRequestsBeforeSend,
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: LyraSpacing.lg),
+          Container(height: 1.0, color: tokens.border),
           const SizedBox(height: LyraSpacing.lg),
 
           // 1. Floating SnackBars
