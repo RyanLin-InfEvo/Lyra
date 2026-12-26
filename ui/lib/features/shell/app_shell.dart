@@ -12,6 +12,7 @@ import 'package:shadcn_ui/shadcn_ui.dart' show ShadTheme;
 
 import '../../core/bridge/lyra_bridge.dart';
 import '../../core/repositories/track_repository.dart';
+import '../../core/utils/unicode_normalizer.dart';
 import '../../design_system/contracts/lyra_contracts.dart';
 import '../../design_system/factory/lyra_design_system_scope.dart';
 import '../../design_system/tokens/lyra_tokens.dart';
@@ -29,12 +30,17 @@ import '../artists/artists_view.dart';
 import '../audio/controllers/audio_device_controller.dart';
 import '../cas_pool/cas_view.dart';
 import '../common/dialogs/dialogs.dart';
-import '../import/import_modal.dart';
+import '../import/import_queue_controller.dart';
+import '../import/import_workspace.dart';
+import '../metadata_engine/ai_assistant_settings.dart';
+import '../metadata_engine/deterministic_metadata_gate.dart';
+import '../metadata_engine/llm_metadata_parser_service.dart';
 import '../inspector/audio_inspector_drawer.dart';
 import '../models/album.dart';
 import '../models/audio.dart';
 import '../models/audio_asset_selector.dart';
 import '../models/artist.dart';
+import '../models/artist_governance.dart';
 import '../models/cas_object.dart';
 import '../models/playlist.dart';
 import '../models/tag.dart';
@@ -92,6 +98,8 @@ class AppShell extends StatefulWidget {
   final Duration nowPlayingDuration;
   final PreferencesService? preferencesService;
   final Map<String, Set<String>>? initialTaggedTrackIds;
+  final ImportQueueController? importQueueController;
+  final AiAssistantSettingsController? aiSettingsController;
 
   const AppShell({
     super.key,
@@ -106,6 +114,8 @@ class AppShell extends StatefulWidget {
     this.nowPlayingDuration = LyraAnimation.normal,
     this.preferencesService,
     this.initialTaggedTrackIds,
+    this.importQueueController,
+    this.aiSettingsController,
   });
 
   @override
@@ -118,6 +128,14 @@ class AppShellState extends State<AppShell> {
   late final PlaybackQueueController _playbackController;
   late final AudioDeviceController _audioDeviceController;
   late final CasController _casController;
+  late ImportQueueController _importQueueController;
+  late bool _ownsImportQueueController;
+  bool _lastImportHasActiveWork = false;
+  late final LlmMetadataParserService _llmParserService;
+  late AiAssistantSettingsController _aiSettingsController;
+  late bool _ownsAiSettingsController;
+  SettingsNavSection? _settingsInitialSection;
+  int _settingsSectionRequestRevision = 0;
   late final DatabaseExplorerController _dbController;
   late final BackendSettingsController _backendSettingsController;
   AppTab _currentTab = AppTab.tracks;
@@ -166,6 +184,9 @@ class AppShellState extends State<AppShell> {
   List<Work> _catalogWorks = [];
   List<Artist> _artists = [];
   List<Artist> _catalogArtists = [];
+  List<ArtistAlias> _catalogArtistAliases = const <ArtistAlias>[];
+  Map<String, List<String>> _aliasesByAlias = const <String, List<String>>{};
+  KnownLibraryContext _cachedLibraryContext = KnownLibraryContext.empty;
   List<Playlist> _sidebarPlaylists = [];
   List<Playlist> _playlists = [];
   List<Tag> _tags = [];
@@ -220,7 +241,12 @@ class AppShellState extends State<AppShell> {
   bool _isTracksFilterBuilderExpanded = false;
   bool _isLoading = true;
   int _loadCatalogCallId = 0;
+  int _catalogEpoch = 0;
+  int _artistCreditRefreshSeq = 0;
+  final Set<String> _pendingCreditRefreshArtistIds = <String>{};
+  bool _pendingCreditRefreshAll = false;
   int _entityTagsRevision = 0;
+  int _catalogRevision = 0;
   Map<String, List<Track>> _albumTracksById = {};
   Map<String, String> _primaryAlbumIdByTrackId = {};
   final Map<String, int> _albumReorderRevision = <String, int>{};
@@ -391,6 +417,22 @@ class AppShellState extends State<AppShell> {
     _backendSettingsController =
         widget.backendSettingsController ??
         BackendSettingsController(bridge: bridge, autoLoad: false);
+    _llmParserService = LlmMetadataParserService();
+    _ownsImportQueueController = widget.importQueueController == null;
+    _importQueueController =
+        widget.importQueueController ?? ImportQueueController();
+    _lastImportHasActiveWork = _importQueueController.hasActiveWork;
+    if (_lastImportHasActiveWork) {
+      _visitedTabs.add(AppTab.import);
+    }
+    _importQueueController.addListener(_onImportQueueChanged);
+    _ownsAiSettingsController = widget.aiSettingsController == null;
+    _aiSettingsController =
+        widget.aiSettingsController ??
+        AiAssistantSettingsController(parserService: _llmParserService);
+    if (_ownsAiSettingsController) {
+      unawaited(_aiSettingsController.load());
+    }
     _lastSyncedAudioDeviceId = _audioDeviceController.currentDeviceId;
     _lastSyncedSettingsDeviceId =
         _backendSettingsController.config.audio.outputDeviceId;
@@ -413,6 +455,39 @@ class AppShellState extends State<AppShell> {
       );
     }
     _loadCatalog();
+  }
+
+  @override
+  void didUpdateWidget(covariant AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.importQueueController != widget.importQueueController) {
+      _importQueueController.removeListener(_onImportQueueChanged);
+      if (_ownsImportQueueController) {
+        final previous = _importQueueController;
+        WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+      }
+      _ownsImportQueueController = widget.importQueueController == null;
+      _importQueueController =
+          widget.importQueueController ?? ImportQueueController();
+      _lastImportHasActiveWork = _importQueueController.hasActiveWork;
+      if (_lastImportHasActiveWork) {
+        _visitedTabs.add(AppTab.import);
+      }
+      _importQueueController.addListener(_onImportQueueChanged);
+    }
+    if (oldWidget.aiSettingsController != widget.aiSettingsController) {
+      if (_ownsAiSettingsController) {
+        final previous = _aiSettingsController;
+        WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+      }
+      _ownsAiSettingsController = widget.aiSettingsController == null;
+      _aiSettingsController =
+          widget.aiSettingsController ??
+          AiAssistantSettingsController(parserService: _llmParserService);
+      if (_ownsAiSettingsController) {
+        unawaited(_aiSettingsController.load());
+      }
+    }
   }
 
   void _onPreferencesChanged() {
@@ -682,6 +757,18 @@ class AppShellState extends State<AppShell> {
     _showPlaylistHeader = widget.preferencesService?.showPlaylistHeader ?? true;
   }
 
+  void _onImportQueueChanged() {
+    final hasActive = _importQueueController.hasActiveWork;
+    if (hasActive == _lastImportHasActiveWork) return;
+    _lastImportHasActiveWork = hasActive;
+    if (hasActive) {
+      _visitedTabs.add(AppTab.import);
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   void _onPlaybackChanged() {
     if (mounted) {
       setState(() {});
@@ -714,6 +801,14 @@ class AppShellState extends State<AppShell> {
     if (widget.backendSettingsController == null) {
       _backendSettingsController.dispose();
     }
+    _importQueueController.removeListener(_onImportQueueChanged);
+    if (_ownsImportQueueController) {
+      _importQueueController.dispose();
+    }
+    if (_ownsAiSettingsController) {
+      _aiSettingsController.dispose();
+    }
+    _llmParserService.dispose();
     _volumeNotifier.removeListener(_onVolumeNotifierChanged);
     _volumeNotifier.dispose();
     _nowPlayingTabNotifier.dispose();
@@ -730,11 +825,43 @@ class AppShellState extends State<AppShell> {
     super.dispose();
   }
 
+  static List<Album> _hydrateAlbumsFromTracks(
+    List<Album> albums,
+    Map<String, List<Track>> albumTracksById,
+  ) {
+    if (albumTracksById.isEmpty) return albums;
+    return albums.map((album) {
+      final linked = albumTracksById[album.id];
+      if (linked == null || linked.isEmpty) return album;
+      final needsCount = album.totalTracks == null || album.totalTracks == 0;
+      final inferredArtist = album.artist.trim().isEmpty
+          ? linked
+                .map((t) => t.artist.trim())
+                .where((name) => name.isNotEmpty)
+                .firstOrNull
+          : null;
+      if (!needsCount && inferredArtist == null) return album;
+      return album.copyWith(
+        totalTracks: needsCount ? linked.length : album.totalTracks,
+        artistName: inferredArtist ?? album.artistName,
+      );
+    }).toList();
+  }
+
   Future<void> _loadCatalog({
     String? query,
     bool refreshTagLinks = false,
+    bool refreshCatalogCaches = false,
   }) async {
     final callId = ++_loadCatalogCallId;
+    final isFilteredQuery = query != null && query.isNotEmpty;
+    final updatesCatalogCaches = !isFilteredQuery || refreshCatalogCaches;
+    if (updatesCatalogCaches) {
+      _catalogEpoch++;
+      _artistCreditRefreshSeq++;
+      _pendingCreditRefreshAll = false;
+      _pendingCreditRefreshArtistIds.clear();
+    }
     final albumReorderRevisionsAtStart = Map<String, int>.from(
       _albumReorderRevision,
     );
@@ -743,7 +870,6 @@ class AppShellState extends State<AppShell> {
     }
 
     try {
-      final isFilteredQuery = query != null && query.isNotEmpty;
       final cachedCatalogById = isFilteredQuery
           ? {for (final t in _catalogTracks) t.id: t}
           : const <String, Track>{};
@@ -758,14 +884,33 @@ class AppShellState extends State<AppShell> {
       final albumTracksById = <String, List<Track>>{};
       final primaryAlbumIdByTrackId = <String, String>{};
       final artistTracksById = <String, List<Track>>{};
+      final clearedArtistIds = <String>{};
       final versionCounts = <String, int>{};
       final familyMembersByPcm = <String, Set<String>>{};
       final Map<String, Set<String>> nextTaggedTrackIds;
       bool hydratedTagLinksSuccessfully = false;
+      bool hasAuthoritativeUnfilteredProjection = false;
       final shouldHydrateTagLinks =
-          !isFilteredQuery || refreshTagLinks || !_hasHydratedTagLinks;
+          !isFilteredQuery ||
+          refreshTagLinks ||
+          !_hasHydratedTagLinks ||
+          refreshCatalogCaches;
+      List<ArtistAlias>? fetchedAliases;
+      List<Track>? unfilteredCatalogTracks;
+      List<Album>? unfilteredCatalogAlbums;
+      List<Artist>? unfilteredCatalogArtists;
+      List<Work>? unfilteredCatalogWorks;
+      List<Playlist>? unfilteredSidebarPlaylists;
+      Map<String, List<Track>>? unfilteredAlbumTracksById;
+      Map<String, String>? unfilteredPrimaryAlbumIdByTrackId;
+      Map<String, List<Track>>? unfilteredArtistTracksById;
+      const shouldFetchAliases = true;
+      final shouldRefreshUnfilteredCaches =
+          isFilteredQuery && refreshCatalogCaches;
 
-      if (widget.musicService.runtimeType == CoreMusicService) {
+      if (widget.musicService is CoreMusicService &&
+          (widget.musicService as CoreMusicService)
+              .supportsLibraryTrackProjection) {
         final coreService = widget.musicService as CoreMusicService;
         final results = await Future.wait<dynamic>([
           coreService.queryAllLibraryTracks(search: query),
@@ -774,6 +919,13 @@ class AppShellState extends State<AppShell> {
           widget.musicService.getArtists(query: query),
           widget.musicService.getPlaylists(query: query),
           widget.musicService.getTags(),
+          if (shouldFetchAliases) _fetchArtistAliasesSafe(),
+          if (shouldRefreshUnfilteredCaches)
+            coreService.queryAllLibraryTracks(),
+          if (shouldRefreshUnfilteredCaches) widget.musicService.getAlbums(),
+          if (shouldRefreshUnfilteredCaches) widget.musicService.getArtists(),
+          if (shouldRefreshUnfilteredCaches) widget.musicService.getWorks(),
+          if (shouldRefreshUnfilteredCaches) widget.musicService.getPlaylists(),
         ]);
 
         final projections = results[0] as List<LibraryTrackItem>;
@@ -782,6 +934,54 @@ class AppShellState extends State<AppShell> {
         artists = results[3] as List<Artist>;
         playlists = results[4] as List<Playlist>;
         tags = results[5] as List<Tag>;
+        var nextIdx = 6;
+        if (shouldFetchAliases) {
+          fetchedAliases = results[nextIdx++] as List<ArtistAlias>?;
+        }
+        final unfilteredHydratedTagLinks = <String, Set<String>>{};
+        if (shouldRefreshUnfilteredCaches) {
+          hasAuthoritativeUnfilteredProjection = true;
+          final unfilteredProjections =
+              results[nextIdx++] as List<LibraryTrackItem>;
+          unfilteredCatalogTracks = <Track>[];
+          unfilteredAlbumTracksById = <String, List<Track>>{};
+          unfilteredPrimaryAlbumIdByTrackId = <String, String>{};
+          unfilteredArtistTracksById = <String, List<Track>>{};
+          for (final item in unfilteredProjections) {
+            final track = item.track;
+            unfilteredCatalogTracks.add(track);
+            versionCounts[track.id] = item.versionCount;
+            if (track.pcmHash.isNotEmpty) {
+              versionCounts[track.pcmHash] = item.versionCount;
+            }
+            final albumId = item.albumId;
+            if (albumId != null && albumId.isNotEmpty) {
+              unfilteredPrimaryAlbumIdByTrackId[track.id] = albumId;
+              unfilteredAlbumTracksById
+                  .putIfAbsent(albumId, () => <Track>[])
+                  .add(track);
+            }
+            for (final credit in item.artists) {
+              if (credit.artistId.isNotEmpty) {
+                unfilteredArtistTracksById
+                    .putIfAbsent(credit.artistId, () => <Track>[])
+                    .add(track);
+              }
+            }
+            for (final tagId in item.tagIds) {
+              unfilteredHydratedTagLinks
+                  .putIfAbsent(tagId, () => <String>{})
+                  .add(track.id);
+            }
+          }
+          unfilteredCatalogAlbums = _hydrateAlbumsFromTracks(
+            results[nextIdx++] as List<Album>,
+            unfilteredAlbumTracksById,
+          );
+          unfilteredCatalogArtists = results[nextIdx++] as List<Artist>;
+          unfilteredCatalogWorks = results[nextIdx++] as List<Work>;
+          unfilteredSidebarPlaylists = results[nextIdx++] as List<Playlist>;
+        }
 
         tracks = <Track>[];
         final hydratedTagLinks = <String, Set<String>>{};
@@ -809,30 +1009,25 @@ class AppShellState extends State<AppShell> {
           }
         }
 
-        if (albumTracksById.isNotEmpty) {
-          albums = albums.map((album) {
-            final linked = albumTracksById[album.id];
-            if (linked == null || linked.isEmpty) return album;
-            final needsCount =
-                album.totalTracks == null || album.totalTracks == 0;
-            final inferredArtist = album.artist.trim().isEmpty
-                ? linked
-                      .map((t) => t.artist.trim())
-                      .where((name) => name.isNotEmpty)
-                      .firstOrNull
-                : null;
-            if (!needsCount && inferredArtist == null) return album;
-            return album.copyWith(
-              totalTracks: needsCount ? linked.length : album.totalTracks,
-              artistName: inferredArtist ?? album.artistName,
-            );
-          }).toList();
-        }
+        albums = _hydrateAlbumsFromTracks(
+          albums,
+          unfilteredAlbumTracksById ??
+              (isFilteredQuery && _albumTracksById.isNotEmpty
+                  ? {...albumTracksById, ..._albumTracksById}
+                  : albumTracksById),
+        );
 
         final validTagIds = tags.map((t) => t.id).toSet();
-        if (!isFilteredQuery) {
+        if (!isFilteredQuery || hasAuthoritativeUnfilteredProjection) {
+          final sourceTagLinks = hasAuthoritativeUnfilteredProjection
+              ? unfilteredHydratedTagLinks
+              : hydratedTagLinks;
           nextTaggedTrackIds = <String, Set<String>>{
-            for (final entry in hydratedTagLinks.entries)
+            if (!_hasHydratedTagLinks && widget.initialTaggedTrackIds != null)
+              for (final entry in widget.initialTaggedTrackIds!.entries)
+                if (validTagIds.contains(entry.key) && entry.value.isNotEmpty)
+                  entry.key: Set<String>.from(entry.value),
+            for (final entry in sourceTagLinks.entries)
               if (validTagIds.contains(entry.key) && entry.value.isNotEmpty)
                 entry.key: entry.value,
           };
@@ -857,6 +1052,16 @@ class AppShellState extends State<AppShell> {
         artists = await widget.musicService.getArtists(query: query);
         playlists = await widget.musicService.getPlaylists(query: query);
         tags = await widget.musicService.getTags();
+        if (shouldFetchAliases) {
+          fetchedAliases = await _fetchArtistAliasesSafe();
+        }
+        if (shouldRefreshUnfilteredCaches) {
+          unfilteredCatalogTracks = await widget.musicService.getTracks();
+          unfilteredCatalogAlbums = await widget.musicService.getAlbums();
+          unfilteredCatalogArtists = await widget.musicService.getArtists();
+          unfilteredCatalogWorks = await widget.musicService.getWorks();
+          unfilteredSidebarPlaylists = await widget.musicService.getPlaylists();
+        }
 
         final albumTitleByTrackId = <String, String>{};
         final rawTrackAlbumTitleById = <String, String>{
@@ -913,13 +1118,14 @@ class AppShellState extends State<AppShell> {
                 final linked = await widget.musicService.getArtistTracks(
                   artist.id,
                 );
-                return (artist: artist, tracks: linked);
+                return (artist: artist, tracks: linked, ok: true);
               } catch (_) {
-                return (artist: artist, tracks: const <Track>[]);
+                return (artist: artist, tracks: const <Track>[], ok: false);
               }
             }),
           );
           for (final entry in artistTrackResults) {
+            if (!entry.ok) continue;
             if (entry.tracks.isNotEmpty) {
               artistTracksById[entry.artist.id] = entry.tracks;
               for (final t in entry.tracks) {
@@ -928,6 +1134,8 @@ class AppShellState extends State<AppShell> {
                   names.add(entry.artist.name);
                 }
               }
+            } else {
+              clearedArtistIds.add(entry.artist.id);
             }
           }
         }
@@ -1079,10 +1287,10 @@ class AppShellState extends State<AppShell> {
       if (!mounted || callId != _loadCatalogCallId) return;
 
       final validTagIds = tags.map((t) => t.id).toSet();
-      final effectiveCatalogTracks =
-          (query == null || query.isEmpty || _catalogTracks.isEmpty)
+      final effectiveCatalogTracks = (query == null || query.isEmpty)
           ? tracks
-          : _catalogTracks;
+          : (unfilteredCatalogTracks ??
+                (_catalogTracks.isEmpty ? tracks : _catalogTracks));
 
       final tagTrackCounts = _computeTagTrackCounts(
         tags,
@@ -1098,9 +1306,11 @@ class AppShellState extends State<AppShell> {
         };
         final nextAlbumTracksById = (query == null || query.isEmpty)
             ? Map<String, List<Track>>.from(albumTracksById)
-            : (albumTracksById.isNotEmpty
-                  ? {..._albumTracksById, ...albumTracksById}
-                  : Map<String, List<Track>>.from(_albumTracksById));
+            : (unfilteredAlbumTracksById != null
+                  ? Map<String, List<Track>>.from(unfilteredAlbumTracksById)
+                  : (albumTracksById.isNotEmpty
+                        ? {..._albumTracksById, ...albumTracksById}
+                        : Map<String, List<Track>>.from(_albumTracksById)));
         final preservedMetaByTrackId =
             <String, ({int? trackNumber, int? discNumber})>{};
         for (final albumId in staleReorderedAlbumIds) {
@@ -1110,6 +1320,7 @@ class AppShellState extends State<AppShell> {
             for (final t in currentAlbumTracks) {
               final primaryId =
                   _primaryAlbumIdByTrackId[t.id] ??
+                  unfilteredPrimaryAlbumIdByTrackId?[t.id] ??
                   primaryAlbumIdByTrackId[t.id];
               if (primaryId == null || primaryId == albumId) {
                 preservedMetaByTrackId[t.id] = (
@@ -1122,41 +1333,103 @@ class AppShellState extends State<AppShell> {
             nextAlbumTracksById.remove(albumId);
           }
         }
-        final effectiveTracks = preservedMetaByTrackId.isEmpty
-            ? tracks
-            : [
-                for (final t in tracks)
-                  if (preservedMetaByTrackId.containsKey(t.id))
-                    t.copyWith(
-                      trackNumber: preservedMetaByTrackId[t.id]!.trackNumber,
-                      clearTrackNumber:
-                          preservedMetaByTrackId[t.id]!.trackNumber == null,
-                      discNumber: preservedMetaByTrackId[t.id]!.discNumber,
-                      clearDiscNumber:
-                          preservedMetaByTrackId[t.id]!.discNumber == null,
-                    )
-                  else
-                    t,
-              ];
+        List<Track> applyPreservedMeta(List<Track> source) {
+          if (preservedMetaByTrackId.isEmpty) return source;
+          return [
+            for (final t in source)
+              if (preservedMetaByTrackId.containsKey(t.id))
+                t.copyWith(
+                  trackNumber: preservedMetaByTrackId[t.id]!.trackNumber,
+                  clearTrackNumber:
+                      preservedMetaByTrackId[t.id]!.trackNumber == null,
+                  discNumber: preservedMetaByTrackId[t.id]!.discNumber,
+                  clearDiscNumber:
+                      preservedMetaByTrackId[t.id]!.discNumber == null,
+                )
+              else
+                t,
+          ];
+        }
+
+        final effectiveTracks = applyPreservedMeta(tracks);
+        final effectiveUnfilteredCatalogTracks = unfilteredCatalogTracks == null
+            ? null
+            : applyPreservedMeta(unfilteredCatalogTracks);
 
         _catalogLoadError = null;
         _tracks = effectiveTracks;
+        var catalogContextChanged = false;
         if (query == null || query.isEmpty) {
           _catalogTracks = effectiveTracks;
           _catalogAlbums = albums;
           _catalogArtists = artists;
           _catalogWorks = works;
           _sidebarPlaylists = playlists;
+          catalogContextChanged = true;
         } else {
-          if (_catalogTracks.isEmpty) _catalogTracks = effectiveTracks;
-          if (_catalogAlbums.isEmpty) _catalogAlbums = albums;
-          if (_catalogArtists.isEmpty) _catalogArtists = artists;
-          if (_catalogWorks.isEmpty) _catalogWorks = works;
+          if (refreshCatalogCaches) {
+            if (effectiveUnfilteredCatalogTracks != null) {
+              _catalogTracks = effectiveUnfilteredCatalogTracks;
+            }
+            if (unfilteredCatalogAlbums != null) {
+              _catalogAlbums = unfilteredCatalogAlbums;
+            }
+            if (unfilteredCatalogArtists != null) {
+              _catalogArtists = unfilteredCatalogArtists;
+            }
+            if (unfilteredCatalogWorks != null) {
+              _catalogWorks = unfilteredCatalogWorks;
+            }
+            if (unfilteredSidebarPlaylists != null) {
+              _sidebarPlaylists = unfilteredSidebarPlaylists;
+            }
+            catalogContextChanged = true;
+          }
+          if (unfilteredCatalogTracks == null && _catalogTracks.isEmpty) {
+            _catalogTracks = effectiveTracks;
+          }
+          if (unfilteredCatalogAlbums == null && _catalogAlbums.isEmpty) {
+            _catalogAlbums = albums;
+            catalogContextChanged = true;
+          }
+          if (unfilteredCatalogArtists == null && _catalogArtists.isEmpty) {
+            _catalogArtists = artists;
+            catalogContextChanged = true;
+          }
+          if (unfilteredCatalogWorks == null && _catalogWorks.isEmpty) {
+            _catalogWorks = works;
+            catalogContextChanged = true;
+          }
+        }
+        final authoritativeAliasArtists =
+            (!isFilteredQuery ||
+                (refreshCatalogCaches && unfilteredCatalogArtists != null))
+            ? _catalogArtists
+            : (_catalogArtists.isNotEmpty ? _catalogArtists : artists);
+        if (fetchedAliases != null) {
+          _catalogArtistAliases = fetchedAliases;
+          _aliasesByAlias = _buildAliasesByAliasMap(
+            _catalogArtistAliases,
+            authoritativeAliasArtists,
+          );
+          catalogContextChanged = true;
+        } else if (catalogContextChanged && _catalogArtistAliases.isNotEmpty) {
+          _aliasesByAlias = _buildAliasesByAliasMap(
+            _catalogArtistAliases,
+            authoritativeAliasArtists,
+          );
+        }
+        if (catalogContextChanged) {
+          _rebuildKnownLibraryContext();
         }
         if (_inspectedTrack != null) {
-          final synced = effectiveTracks
-              .where((t) => t.id == _inspectedTrack!.id)
-              .firstOrNull;
+          final inspectedId = _inspectedTrack!.id;
+          final synced =
+              effectiveUnfilteredCatalogTracks
+                  ?.where((t) => t.id == inspectedId)
+                  .firstOrNull ??
+              effectiveTracks.where((t) => t.id == inspectedId).firstOrNull ??
+              _catalogTracks.where((t) => t.id == inspectedId).firstOrNull;
           if (synced != null) {
             final inspectedAlbumId = _inspectedTrackAlbumId;
             final relational = inspectedAlbumId != null
@@ -1194,7 +1467,9 @@ class AppShellState extends State<AppShell> {
             }
           }
         }
-        final mergeVersionCounts = query != null && query.isNotEmpty;
+        final mergeVersionCounts =
+            (query != null && query.isNotEmpty) &&
+            !hasAuthoritativeUnfilteredProjection;
         _audioVersionCounts = mergeVersionCounts
             ? {..._audioVersionCounts, ...versionCounts}
             : versionCounts;
@@ -1220,16 +1495,60 @@ class AppShellState extends State<AppShell> {
           _albumTracksById = nextAlbumTracksById;
           _primaryAlbumIdByTrackId = primaryAlbumIdByTrackId;
           _artistTracksById = artistTracksById;
-        } else {
+        } else if (shouldRefreshUnfilteredCaches &&
+            unfilteredArtistTracksById != null &&
+            unfilteredPrimaryAlbumIdByTrackId != null) {
+          _splitAlbumHydrationEpoch++;
+          _hydratingSplitAlbumIds.clear();
+          _failedSplitAlbumIds.clear();
+          _scheduledSplitAlbumIds.clear();
           _albumTracksById = nextAlbumTracksById;
+          _primaryAlbumIdByTrackId = unfilteredPrimaryAlbumIdByTrackId;
+          _artistTracksById = unfilteredArtistTracksById;
+          _artistSplitDataCache.clear();
+        } else {
+          if (shouldRefreshUnfilteredCaches) {
+            _artistSplitDataCache.clear();
+          }
+          if (shouldRefreshUnfilteredCaches &&
+              unfilteredCatalogAlbums != null) {
+            final validAlbumIds = {
+              for (final a in unfilteredCatalogAlbums) a.id,
+            };
+            _albumTracksById = {
+              for (final entry in nextAlbumTracksById.entries)
+                if (validAlbumIds.contains(entry.key)) entry.key: entry.value,
+            };
+          } else {
+            _albumTracksById = nextAlbumTracksById;
+          }
           if (primaryAlbumIdByTrackId.isNotEmpty) {
             _primaryAlbumIdByTrackId = {
               ..._primaryAlbumIdByTrackId,
               ...primaryAlbumIdByTrackId,
             };
           }
-          if (artistTracksById.isNotEmpty) {
-            _artistTracksById = {..._artistTracksById, ...artistTracksById};
+          if (shouldRefreshUnfilteredCaches &&
+              unfilteredCatalogArtists != null) {
+            final validArtistIds = {
+              for (final a in unfilteredCatalogArtists) a.id,
+            };
+            _artistTracksById = {
+              for (final entry in _artistTracksById.entries)
+                if (validArtistIds.contains(entry.key) &&
+                    !clearedArtistIds.contains(entry.key))
+                  entry.key: entry.value,
+              for (final entry in artistTracksById.entries)
+                if (validArtistIds.contains(entry.key)) entry.key: entry.value,
+            };
+          } else if (artistTracksById.isNotEmpty ||
+              clearedArtistIds.isNotEmpty) {
+            _artistTracksById = {
+              for (final entry in _artistTracksById.entries)
+                if (!clearedArtistIds.contains(entry.key))
+                  entry.key: entry.value,
+              ...artistTracksById,
+            };
           }
         }
         _albums = albums;
@@ -1237,7 +1556,7 @@ class AppShellState extends State<AppShell> {
         _artists = artists;
         _playlists = playlists;
         _tags = tags;
-        if (!isFilteredQuery) {
+        if (!isFilteredQuery || refreshCatalogCaches) {
           _casObjectsDirty = true;
           _loadCasObjectsCallId++;
         }
@@ -1264,13 +1583,23 @@ class AppShellState extends State<AppShell> {
             !_sidebarPlaylists.any((p) => p.id == _selectedPlaylistId)) {
           _selectedPlaylistId = null;
         }
-        if (_selectedAlbumId != null &&
-            _resolveAlbumById(_selectedAlbumId!) == null) {
-          _selectedAlbumId = null;
+        final hasFreshCatalog = !isFilteredQuery || refreshCatalogCaches;
+        if (_selectedAlbumId != null) {
+          final selectedInCatalog = _catalogAlbums.any(
+            (a) => a.id == _selectedAlbumId,
+          );
+          if (selectedInCatalog) {
+            _transientAlbum = null;
+          } else if (hasFreshCatalog ||
+              _resolveAlbumById(_selectedAlbumId!) == null) {
+            _selectedAlbumId = null;
+            _transientAlbum = null;
+            _albumReturnArtistId = null;
+            _albumReturnArtist = null;
+            _albumReturnToArtistSplit = false;
+          }
+        } else if (hasFreshCatalog) {
           _transientAlbum = null;
-          _albumReturnArtistId = null;
-          _albumReturnArtist = null;
-          _albumReturnToArtistSplit = false;
         }
         if (_selectedWorkId != null) {
           final selectedInCatalog = _catalogWorks.any(
@@ -1278,29 +1607,44 @@ class AppShellState extends State<AppShell> {
           );
           if (selectedInCatalog) {
             _transientWork = null;
-          } else if (!isFilteredQuery) {
+          } else if (hasFreshCatalog) {
             _selectedWorkId = null;
             _transientWork = null;
             _workReturnTagId = null;
             _workReturnRoute = null;
           }
-        } else if (!isFilteredQuery) {
+        } else if (hasFreshCatalog) {
           _transientWork = null;
         }
-        if (!isFilteredQuery && _selectedWorkId != null) {
+        if (hasFreshCatalog && _selectedWorkId != null) {
           _workReloadRevision++;
         }
         if (_albumReturnArtistId != null &&
             (_albumReturnArtist == null ||
                 !_albumReturnArtist!.id.startsWith('virtual-artist:')) &&
-            _resolveArtistById(_albumReturnArtistId!) == null) {
+            (hasFreshCatalog
+                ? !_catalogArtists.any((a) => a.id == _albumReturnArtistId)
+                : _resolveArtistById(_albumReturnArtistId!) == null)) {
           _albumReturnArtistId = null;
           _albumReturnArtist = null;
           _albumReturnToArtistSplit = false;
         }
-        if (_selectedArtistId != null &&
-            _resolveArtistById(_selectedArtistId!) == null) {
-          _selectedArtistId = null;
+        if (_selectedArtistId != null) {
+          final isVirtualSelected =
+              _selectedArtistId!.startsWith('virtual-artist:') ||
+              (_transientArtist?.id.startsWith('virtual-artist:') ?? false);
+          final selectedInCatalog = _catalogArtists.any(
+            (a) => a.id == _selectedArtistId,
+          );
+          if (selectedInCatalog) {
+            _transientArtist = null;
+          } else if (!isVirtualSelected &&
+              (hasFreshCatalog ||
+                  _resolveArtistById(_selectedArtistId!) == null)) {
+            _selectedArtistId = null;
+            _transientArtist = null;
+          }
+        } else if (hasFreshCatalog) {
           _transientArtist = null;
         }
         final activeSplitArtist = _activeSplitArtistId != null
@@ -1321,11 +1665,30 @@ class AppShellState extends State<AppShell> {
           _selectedTagDetailId = null;
         }
 
+        if (catalogContextChanged) {
+          _catalogRevision++;
+        }
+
         if (_playbackController.queue.isEmpty && tracks.isNotEmpty) {
           _playbackController.addAllToQueue(tracks);
         }
       });
-      if (!isFilteredQuery && _currentTab == AppTab.casStorage) {
+      if (_playbackController.queue.isNotEmpty) {
+        final updatedTracksById = <String, Track>{
+          for (final t in _catalogTracks) t.id: t,
+          for (final t in _tracks) t.id: t,
+        };
+        final syncedTrackIds = <String>{};
+        for (final queued in List<Track>.from(_playbackController.queue)) {
+          if (!syncedTrackIds.add(queued.id)) continue;
+          final updated = updatedTracksById[queued.id];
+          if (updated != null && updated != queued) {
+            _playbackController.updateTrack(updated);
+          }
+        }
+      }
+      if ((!isFilteredQuery || refreshCatalogCaches) &&
+          _currentTab == AppTab.casStorage) {
         if (_selectedCasTab == CasTab.storageOverview) {
           await _loadCasObjects(force: true);
         }
@@ -1334,6 +1697,11 @@ class AppShellState extends State<AppShell> {
             _casController.hasBridge) {
           await _casController.loadStats();
         }
+      }
+      if ((!isFilteredQuery || refreshCatalogCaches) &&
+          mounted &&
+          callId == _loadCatalogCallId) {
+        _refreshDatabaseExplorerIfVisible();
       }
     } catch (e) {
       if (!mounted || callId != _loadCatalogCallId) return;
@@ -1379,7 +1747,9 @@ class AppShellState extends State<AppShell> {
     }
 
     if (!_hasHydratedTagLinks &&
-        widget.musicService.runtimeType != CoreMusicService) {
+        !(widget.musicService is CoreMusicService &&
+            (widget.musicService as CoreMusicService)
+                .supportsLibraryTrackProjection)) {
       await _loadCatalog(query: trimmed);
       return;
     }
@@ -1392,7 +1762,9 @@ class AppShellState extends State<AppShell> {
       final List<Artist> artists;
       final List<Playlist> playlists;
 
-      if (widget.musicService.runtimeType == CoreMusicService) {
+      if (widget.musicService is CoreMusicService &&
+          (widget.musicService as CoreMusicService)
+              .supportsLibraryTrackProjection) {
         final coreService = widget.musicService as CoreMusicService;
         final results = await Future.wait<dynamic>([
           coreService.queryAllLibraryTracks(search: trimmed),
@@ -1489,7 +1861,9 @@ class AppShellState extends State<AppShell> {
           }
         }
       } else if (entityId == null &&
-          widget.musicService.runtimeType == CoreMusicService) {
+          widget.musicService is CoreMusicService &&
+          (widget.musicService as CoreMusicService)
+              .supportsLibraryTrackProjection) {
         final coreService = widget.musicService as CoreMusicService;
         final projections = await coreService.queryAllLibraryTracks();
         if (!mounted) return;
@@ -1575,6 +1949,7 @@ class AppShellState extends State<AppShell> {
         _currentTab != AppTab.albums &&
         _currentTab != AppTab.artists &&
         _currentTab != AppTab.works) {
+      _flushSettingsFocusIfLeaving(AppTab.tracks);
       setState(() {
         _workNavigationSeq++;
         _currentTab = AppTab.tracks;
@@ -1711,6 +2086,15 @@ class AppShellState extends State<AppShell> {
     }
   }
 
+  void _refreshDatabaseExplorerIfVisible() {
+    if (_currentTab == AppTab.casStorage &&
+        _selectedCasTab == CasTab.databaseExplorer &&
+        _dbController.hasBridge) {
+      unawaited(_dbController.loadStats());
+      unawaited(_dbController.loadTableData());
+    }
+  }
+
   void _activateCasTab(CasTab tab) {
     if (tab == CasTab.storageOverview) {
       unawaited(_loadCasObjects());
@@ -1823,11 +2207,28 @@ class AppShellState extends State<AppShell> {
     );
   }
 
+  void _flushSettingsFocusIfLeaving(AppTab nextTab) {
+    if (_currentTab == AppTab.settings && nextTab != AppTab.settings) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
+  }
+
   void _navigateToSettings() {
     _collapseNowPlaying();
     setState(() {
       _clearDetailSelections();
       _clearTransientNavigationFilter();
+      _currentTab = AppTab.settings;
+    });
+  }
+
+  void _openAiSettings() {
+    _collapseNowPlaying();
+    setState(() {
+      _clearDetailSelections();
+      _clearTransientNavigationFilter();
+      _settingsInitialSection = SettingsNavSection.aiAssistant;
+      _settingsSectionRequestRevision++;
       _currentTab = AppTab.settings;
     });
   }
@@ -1872,6 +2273,7 @@ class AppShellState extends State<AppShell> {
     AppTab.artists => 'Artists',
     AppTab.playlists => 'Playlists',
     AppTab.tags => 'Tags',
+    AppTab.import => 'Import',
     AppTab.casStorage => 'CAS Storage',
     AppTab.settings => 'Settings',
     AppTab.about => 'About',
@@ -1966,6 +2368,7 @@ class AppShellState extends State<AppShell> {
         }
         return const _WorkReturnRoute(tab: AppTab.tags, backLabel: 'Tags');
       case AppTab.tracks:
+      case AppTab.import:
       case AppTab.casStorage:
       case AppTab.settings:
       case AppTab.about:
@@ -2002,6 +2405,7 @@ class AppShellState extends State<AppShell> {
             ? target.title
             : 'Works';
       case AppTab.tracks:
+      case AppTab.import:
       case AppTab.casStorage:
       case AppTab.settings:
       case AppTab.about:
@@ -2018,6 +2422,7 @@ class AppShellState extends State<AppShell> {
     _workReturnTagId = null;
     _workReturnRoute = null;
     if (tagId != null) {
+      _flushSettingsFocusIfLeaving(AppTab.tags);
       if (_resolveTagById(tagId) != null) {
         _selectedTagDetailId = tagId;
         _currentTab = AppTab.tags;
@@ -2051,12 +2456,14 @@ class AppShellState extends State<AppShell> {
             _selectedWorkId = detailId;
           }
         case AppTab.tracks:
+        case AppTab.import:
         case AppTab.casStorage:
         case AppTab.settings:
         case AppTab.about:
           break;
       }
     }
+    _flushSettingsFocusIfLeaving(route.tab);
     _currentTab = route.tab;
   }
 
@@ -2066,6 +2473,7 @@ class AppShellState extends State<AppShell> {
     _WorkReturnRoute? returnRoute,
   }) {
     _workNavigationSeq++;
+    _flushSettingsFocusIfLeaving(AppTab.works);
     final inCatalog = _catalogWorks.any((w) => w.id == work.id);
     setState(() {
       _collapseNowPlaying();
@@ -2531,6 +2939,7 @@ class AppShellState extends State<AppShell> {
     String? returnArtistId,
     bool returnToArtistSplit = false,
   }) {
+    _flushSettingsFocusIfLeaving(AppTab.albums);
     _collapseNowPlaying();
     final isKnown = _albumCatalogSource.any((a) => a.id == album.id);
     final returnArtist = returnArtistId != null
@@ -2549,6 +2958,7 @@ class AppShellState extends State<AppShell> {
   }
 
   void _openArtistDetail(Artist artist) {
+    _flushSettingsFocusIfLeaving(AppTab.artists);
     _collapseNowPlaying();
     final isKnown = _artistCatalogSource.any((a) => a.id == artist.id);
     setState(() {
@@ -2561,6 +2971,7 @@ class AppShellState extends State<AppShell> {
   }
 
   void _openTagDetail(Tag tag) {
+    _flushSettingsFocusIfLeaving(AppTab.tags);
     _collapseNowPlaying();
     setState(() {
       _clearDetailSelections();
@@ -2606,23 +3017,67 @@ class AppShellState extends State<AppShell> {
     _openAlbumDetail(matched, returnArtistId: returnArtistId);
   }
 
+  Artist? _findExactOrAliasArtist(String rawName) {
+    final normalized = _normalizeArtistAliasKey(rawName);
+    if (normalized.isEmpty) return null;
+    for (final artist in _artistCatalogSource) {
+      if (_normalizeArtistAliasKey(artist.name) == normalized) {
+        return artist;
+      }
+    }
+    final canonicalNames = _aliasesByAlias[normalized];
+    if (canonicalNames != null && canonicalNames.isNotEmpty) {
+      for (final canonicalName in canonicalNames) {
+        final canonicalNormalized = _normalizeArtistAliasKey(canonicalName);
+        if (canonicalNormalized.isEmpty) continue;
+        for (final artist in _artistCatalogSource) {
+          if (_normalizeArtistAliasKey(artist.name) == canonicalNormalized) {
+            return artist;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  static final RegExp _multiArtistDelimiterPattern = RegExp(
+    r'\s*(?:,|&|;|/|、|，|；|\b(?:feat|ft)(?:\.|\b))\s*',
+    caseSensitive: false,
+  );
+
+  static final RegExp _artistSplitNavigationPattern = RegExp(
+    r'\s*(?:,|;|/|、|，|；|\b(?:feat|ft)(?:\.|\b))\s*',
+    caseSensitive: false,
+  );
+
   void _navigateToArtist(String artistName) {
     final name = artistName.trim();
     if (name.isEmpty) return;
     final lower = name.toLowerCase();
+    final normalizedVirtualKey = _normalizeArtistAliasKey(name);
 
-    Artist? matched;
-    for (final artist in _artistCatalogSource) {
-      if (artist.name.trim().toLowerCase() == lower) {
-        matched = artist;
-        break;
+    Artist? matched = _findExactOrAliasArtist(name);
+    if (matched == null) {
+      final tokens = name
+          .split(_artistSplitNavigationPattern)
+          .map((token) => token.trim())
+          .where((token) => token.isNotEmpty)
+          .toList(growable: false);
+      if (tokens.length > 1) {
+        for (final token in tokens) {
+          matched = _findExactOrAliasArtist(token);
+          if (matched != null) break;
+        }
       }
     }
     matched ??= _artistCatalogSource.cast<Artist?>().firstWhere((artist) {
       final candidate = artist!.name.trim().toLowerCase();
       return candidate.isNotEmpty && _artistMatchesName(name, artist.name);
     }, orElse: () => null);
-    matched ??= Artist(id: 'virtual-artist:$lower', name: name);
+    matched ??= Artist(
+      id: 'virtual-artist:${normalizedVirtualKey.isNotEmpty ? normalizedVirtualKey : lower}',
+      name: name,
+    );
 
     _openArtistDetail(matched);
   }
@@ -2733,93 +3188,90 @@ class AppShellState extends State<AppShell> {
     return false;
   }
 
-  void _showImportDialog() {
-    final scope = LyraDesignSystemScope.of(context);
-    final service = widget.musicService;
-    final isMock = service is CoreMusicService
-        ? service.bridge.isMockMode
-        : LyraBridge.instance.isMockMode;
-    showDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      builder: (ctx) => LyraDesignSystemScope(
-        factory: scope.factory,
-        tokens: scope.tokens,
-        themeModeNotifier: scope.themeModeNotifier,
-        child: LyraImportModal(
-          isMockMode: isMock,
-          initialCoverPreviewMode:
-              widget.preferencesService?.importCoverPreviewMode ??
-              ImportCoverPreviewMode.text,
-          onCoverPreviewModeChanged: (mode) {
-            widget.preferencesService?.setImportCoverPreviewMode(mode);
-          },
-          onProbeTrack:
-              ({
-                required String sourcePath,
-                bool includeCoverThumbnail = false,
-              }) => widget.musicService.probeTrackMetadata(
-                sourcePath,
-                includeCoverThumbnail: includeCoverThumbnail,
-              ),
-          onImportTrackWithOptions:
-              ({
-                required String sourcePath,
-                required ImportEmbeddedFlags flags,
-              }) => widget.musicService.importTrack(
-                sourcePath: sourcePath,
-                sourceType: flags.sourceType,
-                note: flags.note,
-                importEmbeddedTitle: flags.importEmbeddedTitle,
-                importEmbeddedArtist: flags.importEmbeddedArtist,
-                importEmbeddedAlbum: flags.importEmbeddedAlbum,
-                importEmbeddedDate: flags.importEmbeddedDate,
-                importEmbeddedCover: flags.importEmbeddedCover,
-                importEmbeddedLyrics: flags.importEmbeddedLyrics,
-              ),
-          onBatchComplete: (importedCount) async {
-            if (importedCount > 0) {
-              await _loadCatalog();
-            }
-          },
-          onImportFile:
-              ({
-                required String sourcePath,
-                bool importEmbeddedLyrics = true,
-              }) async {
-                final track = await widget.musicService.importTrack(
-                  sourcePath: sourcePath,
-                  importEmbeddedLyrics: importEmbeddedLyrics,
-                );
-                await _loadCatalog();
-                return track;
-              },
-          onImport:
-              ({
-                required String title,
-                required String artist,
-                required String album,
-                required String format,
-                required int sampleRate,
-                required int bitDepth,
-                required String simulatedHash,
-              }) async {
-                final track = await widget.musicService.importTrack(
-                  title: title,
-                  artist: artist,
-                  album: album,
-                  format: format,
-                  sampleRate: sampleRate,
-                  bitDepth: bitDepth,
-                  simulatedHash: simulatedHash,
-                );
-                await _loadCatalog();
-                return track;
-              },
-          onClose: () => Navigator.of(ctx).pop(),
-        ),
-      ),
+  static String _normalizeArtistAliasKey(String raw) {
+    return normalizeArtistName(raw);
+  }
+
+  static Map<String, List<String>> _buildAliasesByAliasMap(
+    List<ArtistAlias> aliases,
+    List<Artist> artists,
+  ) {
+    if (aliases.isEmpty) return const <String, List<String>>{};
+    final artistNameById = <String, String>{
+      for (final artist in artists)
+        if (artist.id.trim().isNotEmpty && artist.name.trim().isNotEmpty)
+          artist.id.trim(): artist.name.trim(),
+    };
+    final grouped = <String, List<String>>{};
+    final seenNormalizedByKey = <String, Set<String>>{};
+    for (final alias in aliases) {
+      final rawKey = alias.aliasNormalized.trim().isNotEmpty
+          ? alias.aliasNormalized
+          : alias.aliasName;
+      final normalizedKey = _normalizeArtistAliasKey(rawKey);
+      if (normalizedKey.isEmpty) continue;
+      final canonicalName =
+          (artistNameById[alias.artistId.trim()] ?? alias.artistName).trim();
+      if (canonicalName.isEmpty) continue;
+      final normalizedCanonical = _normalizeArtistAliasKey(canonicalName);
+      final seen = seenNormalizedByKey.putIfAbsent(
+        normalizedKey,
+        () => <String>{},
+      );
+      if (seen.add(normalizedCanonical)) {
+        grouped.putIfAbsent(normalizedKey, () => <String>[]).add(canonicalName);
+      }
+    }
+    if (grouped.isEmpty) return const <String, List<String>>{};
+    return Map<String, List<String>>.unmodifiable({
+      for (final entry in grouped.entries)
+        entry.key: List<String>.unmodifiable(entry.value),
+    });
+  }
+
+  Future<List<ArtistAlias>?> _fetchArtistAliasesSafe() async {
+    try {
+      return await widget.musicService.listArtistAliases();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _rebuildKnownLibraryContext() {
+    _cachedLibraryContext = KnownLibraryContext(
+      artistNames: _catalogArtists.map((artist) => artist.name),
+      aliasesByAlias: _aliasesByAlias,
+      albums: _catalogAlbums.map((album) => album.title),
+      works: _catalogWorks.map((work) => work.title),
     );
+  }
+
+  /// Routes to the top-level [ImportWorkspace] and optionally enqueues [paths]
+  /// (used by HeaderBar "Import Audio", empty-state CTA, and global file drops).
+  void _openImportWorkspace({List<String>? enqueuePaths}) {
+    _flushSettingsFocusIfLeaving(AppTab.import);
+    _isNowPlayingExpanded = false;
+    if (enqueuePaths != null && enqueuePaths.isNotEmpty) {
+      _importQueueController.enqueuePaths(enqueuePaths);
+    }
+    setState(() {
+      _workNavigationSeq++;
+      _clearDetailSelections();
+      _clearTransientNavigationFilter();
+      _currentTab = AppTab.import;
+      _visitedTabs.add(AppTab.import);
+    });
+  }
+
+  /// Handles global drag-and-drop of local audio file paths into the shell by
+  /// navigating to [ImportWorkspace] and enqueueing them directly.
+  void handleExternalFileDrop(List<String> paths) {
+    final cleaned = paths
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (cleaned.isEmpty) return;
+    _openImportWorkspace(enqueuePaths: cleaned);
   }
 
   bool _playlistMatchesActiveSearch(Playlist playlist) {
@@ -2887,6 +3339,7 @@ class AppShellState extends State<AppShell> {
       } else if (matchesSearch) {
         _works = [..._works, work];
       }
+      _rebuildKnownLibraryContext();
     });
   }
 
@@ -3137,6 +3590,7 @@ class AppShellState extends State<AppShell> {
             !_works.any((w) => w.id == updatedWorkId)) {
           _works = [..._works, optimisticWork];
         }
+        _rebuildKnownLibraryContext();
       }
     });
 
@@ -3148,6 +3602,7 @@ class AppShellState extends State<AppShell> {
         ? _overlayRelationalAlbumTrack(playbackBase, updatedTrack)
         : updatedTrack;
     _playbackController.updateTrack(playbackTrack);
+    _refreshDatabaseExplorerIfVisible();
 
     // If the track was linked to a newly created work not yet in memory,
     // refresh only the works list rather than reloading the entire catalog,
@@ -3179,6 +3634,7 @@ class AppShellState extends State<AppShell> {
                         : [..._works, resolved];
                   }
                 }
+                _rebuildKnownLibraryContext();
               });
               return;
             }
@@ -3217,6 +3673,7 @@ class AppShellState extends State<AppShell> {
               } else if (_workMatchesActiveSearch(resolved)) {
                 _works = [..._works, resolved];
               }
+              _rebuildKnownLibraryContext();
             });
           })
           .catchError((Object error) {
@@ -3243,6 +3700,7 @@ class AppShellState extends State<AppShell> {
                 if (_searchController.text.trim().isEmpty) {
                   _albums = albums;
                 }
+                _rebuildKnownLibraryContext();
               });
             })
             .catchError((_) {});
@@ -3359,6 +3817,163 @@ class AppShellState extends State<AppShell> {
       _entityTagsRevision += 1;
     });
     _refreshTagState();
+  }
+
+  Future<void> _handleArtistsLibraryMutated() async {
+    final activeQuery = _searchController.text.trim();
+    await _loadCatalog(
+      query: activeQuery.isEmpty ? null : activeQuery,
+      refreshCatalogCaches: true,
+    );
+  }
+
+  void _handleTrackArtistsUpdated([Set<String>? affectedArtistIds]) {
+    if (!mounted) return;
+    if (affectedArtistIds == null || affectedArtistIds.isEmpty) {
+      _pendingCreditRefreshAll = true;
+      _pendingCreditRefreshArtistIds.clear();
+    } else if (!_pendingCreditRefreshAll) {
+      _pendingCreditRefreshArtistIds.addAll(affectedArtistIds);
+    }
+    final activeQuery = _searchController.text.trim();
+    unawaited(
+      _refreshArtistsAfterTrackCreditChange(
+        query: activeQuery.isEmpty ? null : activeQuery,
+        affectedArtistIds: _pendingCreditRefreshAll
+            ? null
+            : Set<String>.from(_pendingCreditRefreshArtistIds),
+      ),
+    );
+  }
+
+  Future<void> _refreshArtistsAfterTrackCreditChange({
+    String? query,
+    Set<String>? affectedArtistIds,
+  }) async {
+    final seq = ++_artistCreditRefreshSeq;
+    final catalogEpochAtStart = _catalogEpoch;
+    bool isStale() =>
+        !mounted ||
+        seq != _artistCreditRefreshSeq ||
+        catalogEpochAtStart != _catalogEpoch;
+    try {
+      final isFilteredQuery = query != null && query.isNotEmpty;
+      final results = await Future.wait<dynamic>([
+        widget.musicService.getArtists(query: query),
+        if (isFilteredQuery) widget.musicService.getArtists(),
+        _fetchArtistAliasesSafe(),
+      ]);
+      if (isStale()) return;
+      final artists = results[0] as List<Artist>;
+      final catalogArtists = isFilteredQuery
+          ? results[1] as List<Artist>
+          : artists;
+      final fetchedAliases =
+          results[isFilteredQuery ? 2 : 1] as List<ArtistAlias>?;
+
+      final catalogArtistIds = {for (final a in catalogArtists) a.id};
+      final useSelectiveRefresh =
+          affectedArtistIds != null && affectedArtistIds.isNotEmpty;
+      final fetchedTracksByArtistId = <String, List<Track>>{};
+      final clearedArtistIds = <String>{};
+      final failedArtistIds = <String>{};
+      final artistsToFetch = useSelectiveRefresh
+          ? catalogArtists
+                .where((artist) => affectedArtistIds.contains(artist.id))
+                .toList(growable: false)
+          : catalogArtists;
+      if (artistsToFetch.isNotEmpty) {
+        const chunkSize = 8;
+        for (var i = 0; i < artistsToFetch.length; i += chunkSize) {
+          final end = i + chunkSize < artistsToFetch.length
+              ? i + chunkSize
+              : artistsToFetch.length;
+          final chunk = artistsToFetch.sublist(i, end);
+          final chunkResults = await Future.wait(
+            chunk.map((artist) async {
+              try {
+                final linked = await widget.musicService.getArtistTracks(
+                  artist.id,
+                );
+                return (artistId: artist.id, tracks: linked, ok: true);
+              } catch (_) {
+                return (
+                  artistId: artist.id,
+                  tracks: const <Track>[],
+                  ok: false,
+                );
+              }
+            }),
+          );
+          if (isStale()) return;
+          final catalogTracksById = <String, Track>{
+            for (final t in _catalogTracks) t.id: t,
+            for (final t in _tracks) t.id: t,
+          };
+          for (final entry in chunkResults) {
+            if (!entry.ok) {
+              failedArtistIds.add(entry.artistId);
+              continue;
+            }
+            if (entry.tracks.isNotEmpty) {
+              fetchedTracksByArtistId[entry.artistId] = entry.tracks
+                  .map((t) => catalogTracksById[t.id] ?? t)
+                  .toList();
+            } else {
+              clearedArtistIds.add(entry.artistId);
+            }
+          }
+        }
+      }
+
+      if (isStale()) return;
+      setState(() {
+        final nextArtistTracksById = useSelectiveRefresh
+            ? <String, List<Track>>{
+                for (final entry in _artistTracksById.entries)
+                  if (catalogArtistIds.contains(entry.key) &&
+                      !clearedArtistIds.contains(entry.key))
+                    entry.key: entry.value,
+                ...fetchedTracksByArtistId,
+              }
+            : <String, List<Track>>{
+                for (final artistId in failedArtistIds)
+                  if (_artistTracksById.containsKey(artistId) &&
+                      catalogArtistIds.contains(artistId))
+                    artistId: _artistTracksById[artistId]!,
+                ...fetchedTracksByArtistId,
+              };
+        _pendingCreditRefreshAll = false;
+        _pendingCreditRefreshArtistIds.clear();
+        final currentSearchQuery = _searchController.text.trim();
+        if (currentSearchQuery.isEmpty) {
+          _artists = catalogArtists;
+        } else if (currentSearchQuery == (query ?? '').trim()) {
+          _artists = artists;
+        }
+        _catalogArtists = catalogArtists;
+        if (fetchedAliases != null) {
+          _catalogArtistAliases = fetchedAliases;
+          _aliasesByAlias = _buildAliasesByAliasMap(
+            _catalogArtistAliases,
+            catalogArtists,
+          );
+        }
+        _artistTracksById = nextArtistTracksById;
+        _artistSplitDataCache.clear();
+        _catalogRevision++;
+        _rebuildKnownLibraryContext();
+      });
+      _refreshDatabaseExplorerIfVisible();
+    } catch (_) {
+      if (!isStale()) {
+        final activeQuery = _searchController.text.trim();
+        await _loadCatalog(
+          query: activeQuery.isEmpty ? null : activeQuery,
+          refreshCatalogCaches: true,
+        );
+      }
+    }
   }
 
   Future<void> _showManageEntityTagsDialog({
@@ -3583,6 +4198,7 @@ class AppShellState extends State<AppShell> {
         if (_inspectedTrack != null) {
           _inspectedTrack = patchTrack(_inspectedTrack!);
         }
+        _rebuildKnownLibraryContext();
       });
     } catch (e) {
       _showMutationError('update album', e);
@@ -3640,6 +4256,7 @@ class AppShellState extends State<AppShell> {
         if (_inspectedTrack != null) {
           _inspectedTrack = clearTrackAlbum(_inspectedTrack!);
         }
+        _rebuildKnownLibraryContext();
       });
     } catch (e) {
       _showMutationError('delete album', e);
@@ -3672,6 +4289,7 @@ class AppShellState extends State<AppShell> {
         artist.copyWith(name: result.name),
       );
       if (!mounted) return;
+      _artistCreditRefreshSeq++;
       final linkedTrackIds = (_artistTracksById[artist.id] ?? const <Track>[])
           .map((t) => t.id)
           .toSet();
@@ -3682,8 +4300,7 @@ class AppShellState extends State<AppShell> {
             t.artist.trim().toLowerCase() == oldNameLower;
         if (matchesExact ||
             (linkedTrackIds.contains(t.id) &&
-                !t.artist.contains(',') &&
-                !t.artist.contains('&'))) {
+                !_multiArtistDelimiterPattern.hasMatch(t.artist))) {
           return t.copyWith(artistName: updated.name);
         }
         return t;
@@ -3712,7 +4329,31 @@ class AppShellState extends State<AppShell> {
         if (_inspectedTrack != null) {
           _inspectedTrack = patchTrack(_inspectedTrack!);
         }
+        if (_catalogArtistAliases.isNotEmpty) {
+          _aliasesByAlias = _buildAliasesByAliasMap(
+            _catalogArtistAliases,
+            _artistCatalogSource,
+          );
+        }
+        _artistSplitDataCache.clear();
+        _catalogRevision++;
+        _rebuildKnownLibraryContext();
       });
+      if (_playbackController.queue.isNotEmpty) {
+        final syncedTrackIds = <String>{};
+        for (final queued in List<Track>.from(_playbackController.queue)) {
+          if (!syncedTrackIds.add(queued.id)) continue;
+          final patched = patchTrack(queued);
+          if (patched != queued) {
+            _playbackController.updateTrack(patched);
+          }
+        }
+      }
+      final activeQuery = _searchController.text.trim();
+      await _loadCatalog(
+        query: activeQuery.isEmpty ? null : activeQuery,
+        refreshCatalogCaches: true,
+      );
     } catch (e) {
       _showMutationError('update artist', e);
     }
@@ -3737,6 +4378,7 @@ class AppShellState extends State<AppShell> {
     try {
       await widget.musicService.deleteArtist(artist.id);
       if (!mounted) return;
+      _artistCreditRefreshSeq++;
       setState(() {
         if (_selectedArtistId == artist.id) {
           _selectedArtistId = null;
@@ -3751,7 +4393,24 @@ class AppShellState extends State<AppShell> {
             .toList();
         _artistTracksById = Map<String, List<Track>>.from(_artistTracksById)
           ..remove(artist.id);
+        if (_catalogArtistAliases.isNotEmpty) {
+          _catalogArtistAliases = _catalogArtistAliases
+              .where((a) => a.artistId != artist.id)
+              .toList();
+          _aliasesByAlias = _buildAliasesByAliasMap(
+            _catalogArtistAliases,
+            _artistCatalogSource,
+          );
+        }
+        _artistSplitDataCache.clear();
+        _catalogRevision++;
+        _rebuildKnownLibraryContext();
       });
+      final activeQuery = _searchController.text.trim();
+      await _loadCatalog(
+        query: activeQuery.isEmpty ? null : activeQuery,
+        refreshCatalogCaches: true,
+      );
     } catch (e) {
       _showMutationError('delete artist', e);
     }
@@ -3919,6 +4578,7 @@ class AppShellState extends State<AppShell> {
         if (_inspectedTrack != null) {
           _inspectedTrack = patchTrack(_inspectedTrack!);
         }
+        _rebuildKnownLibraryContext();
       });
       _patchPlaybackTracks(matchesWork, patchTrack);
     } catch (e) {
@@ -4223,6 +4883,7 @@ class AppShellState extends State<AppShell> {
         if (_inspectedTrack != null) {
           _inspectedTrack = clearTrackWork(_inspectedTrack!);
         }
+        _rebuildKnownLibraryContext();
       });
       _patchPlaybackTracks((t) => t.workId == work.id, clearTrackWork);
     } catch (e) {
@@ -4239,6 +4900,7 @@ class AppShellState extends State<AppShell> {
   }
 
   void _filterByTag(Tag tag) {
+    _flushSettingsFocusIfLeaving(AppTab.tracks);
     _isNowPlayingExpanded = false;
     final updatedTagIds = _currentTab == AppTab.tracks
         ? Set<String>.from(_selectedTagIds)
@@ -4264,6 +4926,7 @@ class AppShellState extends State<AppShell> {
   }
 
   void _filterInTracksForSingleTag(Tag tag) {
+    _flushSettingsFocusIfLeaving(AppTab.tracks);
     _isNowPlayingExpanded = false;
     setState(() {
       _clearDetailSelections();
@@ -4284,6 +4947,7 @@ class AppShellState extends State<AppShell> {
       description: 'User curated collection',
     );
     if (!mounted) return;
+    _flushSettingsFocusIfLeaving(AppTab.playlists);
     setState(() {
       if (!_playlists.any((p) => p.id == newPl.id)) {
         _playlists = [..._playlists, newPl];
@@ -4891,7 +5555,9 @@ class AppShellState extends State<AppShell> {
       index: activeIndex,
       children: [
         for (final tab in AppTab.values)
-          _visitedTabs.contains(tab)
+          (_visitedTabs.contains(tab) ||
+                  (tab == AppTab.import &&
+                      _importQueueController.hasActiveWork))
               ? ExcludeFocus(
                   excluding: tab != _currentTab,
                   child: TickerMode(
@@ -5014,7 +5680,7 @@ class AppShellState extends State<AppShell> {
             onTrackFocus: _handleInspectorTrackFocus,
             onGoToAlbum: _navigateToAlbum,
             onGoToArtist: _navigateToArtist,
-            onImport: _showImportDialog,
+            onImport: _openImportWorkspace,
             isNowPlayingExpanded: _isNowPlayingExpanded,
           ),
         );
@@ -5383,24 +6049,34 @@ class AppShellState extends State<AppShell> {
                   entityName: track.displayTitle,
                 ),
                 onAssignTrackWork: _showAssignWorkDialog,
-                onManageEntityTags: () => _showManageEntityTagsDialog(
-                  entityId: artist.id,
-                  entityType: 'artist',
-                  entityName: artist.displayName,
-                ),
-                onEditEntity: () => _showRenameArtistDialog(artist),
-                onManageArtwork: () => _showManageArtworkDialog(
-                  entityId: artist.id,
-                  entityType: 'artist',
-                  entityTitle: artist.displayName,
-                ),
-                onManageTexts: () => _showManageTextsDialog(
-                  entityId: artist.id,
-                  entityType: 'artist',
-                  entityName: artist.displayName,
-                  initialRole: 'biography',
-                ),
-                onDeleteEntity: () => _showDeleteArtistDialog(artist),
+                onManageEntityTags: artist.id.startsWith('virtual-artist:')
+                    ? null
+                    : () => _showManageEntityTagsDialog(
+                        entityId: artist.id,
+                        entityType: 'artist',
+                        entityName: artist.displayName,
+                      ),
+                onEditEntity: artist.id.startsWith('virtual-artist:')
+                    ? null
+                    : () => _showRenameArtistDialog(artist),
+                onManageArtwork: artist.id.startsWith('virtual-artist:')
+                    ? null
+                    : () => _showManageArtworkDialog(
+                        entityId: artist.id,
+                        entityType: 'artist',
+                        entityTitle: artist.displayName,
+                      ),
+                onManageTexts: artist.id.startsWith('virtual-artist:')
+                    ? null
+                    : () => _showManageTextsDialog(
+                        entityId: artist.id,
+                        entityType: 'artist',
+                        entityName: artist.displayName,
+                        initialRole: 'biography',
+                      ),
+                onDeleteEntity: artist.id.startsWith('virtual-artist:')
+                    ? null
+                    : () => _showDeleteArtistDialog(artist),
                 entityTagsRevision: _entityTagsRevision,
                 onTrackFocus: _handleInspectorTrackFocus,
                 onTogglePlay: _togglePlay,
@@ -5412,8 +6088,13 @@ class AppShellState extends State<AppShell> {
         return RepaintBoundary(
           child: ArtistsView(
             artists: _artists,
+            allCatalogArtists: _artistCatalogSource,
+            aliasesByAlias: _aliasesByAlias,
             musicService: widget.musicService,
             preferencesService: widget.preferencesService,
+            aiSettingsController: _aiSettingsController,
+            llmParserService: _llmParserService,
+            onLibraryMutated: _handleArtistsLibraryMutated,
             initialSplitArtistId: _activeSplitArtistId,
             splitArtistRestoreRevision: _splitArtistRestoreRevision,
             isNowPlayingExpanded: _isNowPlayingExpanded,
@@ -5783,6 +6464,57 @@ class AppShellState extends State<AppShell> {
             onDeleteTag: _deleteTagAndCleanState,
           ),
         );
+      case AppTab.import:
+        return RepaintBoundary(
+          child: ImportWorkspace(
+            queueController: _importQueueController,
+            libraryContext: _cachedLibraryContext,
+            aiSettingsController: _aiSettingsController,
+            parserService: _llmParserService,
+            onOpenAiSettings: _openAiSettings,
+            onProbeTrack:
+                ({
+                  required String sourcePath,
+                  bool includeCoverThumbnail = false,
+                }) => widget.musicService.probeTrackMetadata(
+                  sourcePath,
+                  includeCoverThumbnail: includeCoverThumbnail,
+                ),
+            onImportTrackWithOptions:
+                ({
+                  required String sourcePath,
+                  required ImportEmbeddedFlags flags,
+                }) {
+                  return widget.musicService.importTrack(
+                    sourcePath: sourcePath,
+                    sourceType: flags.sourceType,
+                    note: flags.note,
+                    importEmbeddedTitle: flags.importEmbeddedTitle,
+                    importEmbeddedArtist: flags.importEmbeddedArtist,
+                    importEmbeddedAlbum: flags.importEmbeddedAlbum,
+                    importEmbeddedDate: flags.importEmbeddedDate,
+                    importEmbeddedCover: flags.importEmbeddedCover,
+                    importEmbeddedLyrics: flags.importEmbeddedLyrics,
+                    importEmbeddedTrackNumber: flags.importEmbeddedTrackNumber,
+                    titleOverride: flags.titleOverride,
+                    albumOverride: flags.albumOverride,
+                    workOverride: flags.workOverride,
+                    trackNumberOverride: flags.trackNumberOverride,
+                    artistsOverride: flags.artistsOverride,
+                    aliasesToRecord: flags.aliasesToRecord,
+                  );
+                },
+            onBatchComplete: (importedCount) async {
+              if (importedCount > 0) {
+                final activeQuery = _searchController.text.trim();
+                await _loadCatalog(
+                  query: activeQuery.isEmpty ? null : activeQuery,
+                  refreshCatalogCaches: true,
+                );
+              }
+            },
+          ),
+        );
       case AppTab.casStorage:
         return RepaintBoundary(
           child: CasView(
@@ -5800,14 +6532,23 @@ class AppShellState extends State<AppShell> {
             },
             onInspectAsset: (obj) => _openInspectorForAsset(obj),
             onOrphansPruned: () async {
-              await _loadCatalog();
+              final activeQuery = _searchController.text.trim();
+              await _loadCatalog(
+                query: activeQuery.isEmpty ? null : activeQuery,
+                refreshCatalogCaches: true,
+              );
             },
             onVerifyAll: () {},
           ),
         );
       case AppTab.settings:
         return RepaintBoundary(
-          child: SettingsView(preferencesService: widget.preferencesService),
+          child: SettingsView(
+            preferencesService: widget.preferencesService,
+            aiSettingsController: _aiSettingsController,
+            initialSection: _settingsInitialSection,
+            sectionRequestRevision: _settingsSectionRequestRevision,
+          ),
         );
       case AppTab.about:
         return const RepaintBoundary(child: AboutView());
@@ -5821,7 +6562,7 @@ class AppShellState extends State<AppShell> {
         searchFocusNode: _searchFocusNode,
         onSearchChanged: _onSearchChanged,
         onSearchSubmitted: _onSearchSubmitted,
-        onImportPressed: _showImportDialog,
+        onImportPressed: _openImportWorkspace,
         onToggleSidebar: _toggleSidebar,
         isSidebarCollapsed: _isSidebarCollapsed,
       ),
@@ -5894,422 +6635,694 @@ class AppShellState extends State<AppShell> {
         child: ScaffoldMessenger(
           child: Scaffold(
             backgroundColor: tokens.background,
-            body: Stack(
-              fit: StackFit.expand,
-              children: [
-                Column(
-                  children: [
-                    // Top Header Bar (Independent Top Layer across entire width)
-                    _buildHeader(),
+            body: DragTarget<List<String>>(
+              onWillAcceptWithDetails: (details) =>
+                  details.data.any((p) => p.trim().isNotEmpty),
+              onAcceptWithDetails: (details) =>
+                  handleExternalFileDrop(details.data),
+              builder: (context, _, _) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  Column(
+                    children: [
+                      // Top Header Bar (Independent Top Layer across entire width)
+                      _buildHeader(),
 
-                    // Lower Content Area (Sidebar on Left, Main Content + Player Bar on Right)
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final isCompact = constraints.maxWidth < 900;
-                          final effectiveSidebarCollapsed =
-                              _isSidebarCollapsed || isCompact;
+                      // Lower Content Area (Sidebar on Left, Main Content + Player Bar on Right)
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final isCompact = constraints.maxWidth < 900;
+                            final effectiveSidebarCollapsed =
+                                _isSidebarCollapsed || isCompact;
 
-                          return Row(
-                            children: [
-                              // Sidebar (Left)
-                              ValueListenableBuilder<double>(
-                                valueListenable: _sidebarWidthNotifier,
-                                builder: (context, sidebarWidth, _) {
-                                  return RepaintBoundary(
-                                    child: LyraSidebar(
-                                      expandedWidth: sidebarWidth,
-                                      showRightBorder: true,
-                                      currentTab: _currentTab,
-                                      isCollapsed: effectiveSidebarCollapsed,
-                                      playlists: _sidebarPlaylists,
-                                      selectedPlaylistId: _selectedPlaylistId,
-                                      onPlaylistSelected: (pl) {
-                                        _isNowPlayingExpanded = false;
-                                        setState(() {
-                                          _clearDetailSelections();
-                                          _selectedPlaylistId = pl.id;
-                                          _clearTransientNavigationFilter();
-                                          _currentTab = AppTab.playlists;
-                                        });
-                                      },
-                                      onPlaylistsHeaderSelected: () {
-                                        _isNowPlayingExpanded = false;
-                                        setState(() {
-                                          _clearDetailSelections();
-                                          _clearTransientNavigationFilter();
-                                          _currentTab = AppTab.playlists;
-                                        });
-                                      },
-                                      onPlayNextPlaylist: (playlist) {
-                                        final tracks =
-                                            _resolveTracksFromPlaylists([
-                                              playlist,
-                                            ]);
-                                        if (tracks.isNotEmpty) {
-                                          _playbackController.playAllNext(
-                                            tracks,
-                                          );
-                                        }
-                                      },
-                                      onAddToQueuePlaylist: (playlist) {
-                                        final tracks =
-                                            _resolveTracksFromPlaylists([
-                                              playlist,
-                                            ]);
-                                        if (tracks.isNotEmpty) {
-                                          _playbackController.addAllToQueue(
-                                            tracks,
-                                          );
-                                        }
-                                      },
-                                      onManagePlaylistTags: (playlist) =>
-                                          _showManageEntityTagsDialog(
-                                            entityId: playlist.id,
-                                            entityType: 'playlist',
-                                            entityName: playlist.displayTitle,
-                                          ),
-                                      onEditPlaylist: _showEditPlaylistDialog,
-                                      onDeletePlaylist:
-                                          _showDeletePlaylistDialog,
-                                      tags: _tags,
-                                      selectedTagId:
-                                          _currentTab == AppTab.tracks
-                                          ? _selectedTagId
-                                          : null,
-                                      selectedTagIds:
-                                          _currentTab == AppTab.tracks
-                                          ? _selectedTagIds
-                                          : const <String>{},
-                                      onTagSelected: (tag) {
-                                        _isNowPlayingExpanded = false;
-                                        _filterByTag(tag);
-                                      },
-                                      onTagsHeaderSelected: () {
-                                        _isNowPlayingExpanded = false;
-                                        setState(() {
-                                          _clearDetailSelections();
-                                          _clearTransientNavigationFilter();
-                                          _currentTab = AppTab.tags;
-                                        });
-                                      },
-                                      onEditTag: _showEditTagDialog,
-                                      onDeleteTag: _showDeleteTagDialog,
-                                      selectedCasTab: _selectedCasTab,
-                                      onCasSubTabSelected: (subTab) {
-                                        _isNowPlayingExpanded = false;
-                                        setState(() {
-                                          _clearDetailSelections();
-                                          _clearTransientNavigationFilter();
-                                          _selectedCasTab = subTab;
-                                          _currentTab = AppTab.casStorage;
-                                        });
-                                        _activateCasTab(subTab);
-                                      },
-                                      onCasHeaderSelected: () {
-                                        _isNowPlayingExpanded = false;
-                                        setState(() {
-                                          _clearDetailSelections();
-                                          _clearTransientNavigationFilter();
-                                          _currentTab = AppTab.casStorage;
-                                        });
-                                        _activateCasTab(_selectedCasTab);
-                                      },
-                                      onTabSelected: (tab) {
-                                        _isNowPlayingExpanded = false;
-                                        setState(() {
-                                          _workNavigationSeq++;
-                                          _clearTransientNavigationFilter();
-                                          _clearDetailSelections(
-                                            preservePlaylist:
-                                                tab == AppTab.playlists,
-                                          );
-                                          _currentTab = tab;
-                                        });
-                                        if (tab == AppTab.casStorage) {
-                                          _activateCasTab(_selectedCasTab);
-                                        }
-                                      },
-                                      onSettingsPressed: _navigateToSettings,
-                                      onToggleCollapse: _toggleSidebar,
-                                      onResizeDelta: (delta) {
-                                        _sidebarWidthNotifier.value =
-                                            (_sidebarWidthNotifier.value +
-                                                    delta)
-                                                .clamp(160.0, 420.0);
-                                      },
-                                      onResizeEnd: () {
-                                        widget.preferencesService
-                                            ?.setSidebarWidth(
-                                              _sidebarWidthNotifier.value,
+                            return Row(
+                              children: [
+                                // Sidebar (Left)
+                                ValueListenableBuilder<double>(
+                                  valueListenable: _sidebarWidthNotifier,
+                                  builder: (context, sidebarWidth, _) {
+                                    return RepaintBoundary(
+                                      child: ListenableBuilder(
+                                        listenable: _importQueueController,
+                                        builder: (context, _) => LyraSidebar(
+                                          expandedWidth: sidebarWidth,
+                                          showRightBorder: true,
+                                          currentTab: _currentTab,
+                                          isCollapsed:
+                                              effectiveSidebarCollapsed,
+                                          pendingImportCount:
+                                              _importQueueController
+                                                  .pendingCount,
+                                          playlists: _sidebarPlaylists,
+                                          selectedPlaylistId:
+                                              _selectedPlaylistId,
+                                          onPlaylistSelected: (pl) {
+                                            _flushSettingsFocusIfLeaving(
+                                              AppTab.playlists,
                                             );
-                                      },
-                                      onResetWidth: () {
-                                        _sidebarWidthNotifier.value = 210.0;
-                                        widget.preferencesService
-                                            ?.setSidebarWidth(210.0);
-                                      },
-                                    ),
-                                  );
-                                },
-                              ),
-
-                              // Right Pane (Main Area + Player Bar)
-                              Expanded(
-                                child: Column(
-                                  children: [
-                                    // Main View Content + Docked Inspector Drawer + Now Playing Overlay (Center)
-                                    Expanded(
-                                      child: Stack(
-                                        children: [
-                                          Row(
-                                            children: [
-                                              Expanded(
-                                                child: Container(
-                                                  color: tokens.background,
-                                                  child: _buildMainContent(),
-                                                ),
+                                            _isNowPlayingExpanded = false;
+                                            setState(() {
+                                              _clearDetailSelections();
+                                              _selectedPlaylistId = pl.id;
+                                              _clearTransientNavigationFilter();
+                                              _currentTab = AppTab.playlists;
+                                            });
+                                          },
+                                          onPlaylistsHeaderSelected: () {
+                                            _flushSettingsFocusIfLeaving(
+                                              AppTab.playlists,
+                                            );
+                                            _isNowPlayingExpanded = false;
+                                            setState(() {
+                                              _clearDetailSelections();
+                                              _clearTransientNavigationFilter();
+                                              _currentTab = AppTab.playlists;
+                                            });
+                                          },
+                                          onPlayNextPlaylist: (playlist) {
+                                            final tracks =
+                                                _resolveTracksFromPlaylists([
+                                                  playlist,
+                                                ]);
+                                            if (tracks.isNotEmpty) {
+                                              _playbackController.playAllNext(
+                                                tracks,
+                                              );
+                                            }
+                                          },
+                                          onAddToQueuePlaylist: (playlist) {
+                                            final tracks =
+                                                _resolveTracksFromPlaylists([
+                                                  playlist,
+                                                ]);
+                                            if (tracks.isNotEmpty) {
+                                              _playbackController.addAllToQueue(
+                                                tracks,
+                                              );
+                                            }
+                                          },
+                                          onManagePlaylistTags: (playlist) =>
+                                              _showManageEntityTagsDialog(
+                                                entityId: playlist.id,
+                                                entityType: 'playlist',
+                                                entityName:
+                                                    playlist.displayTitle,
                                               ),
-                                              ValueListenableBuilder<double>(
-                                                key: const ValueKey(
-                                                  'inspector_width_builder',
-                                                ),
-                                                valueListenable:
-                                                    _inspectorWidthNotifier,
-                                                builder: (context, inspectorWidth, _) {
-                                                  final maxInspectorWidth = math
-                                                      .max(
-                                                        320.0,
-                                                        MediaQuery.sizeOf(
-                                                              context,
-                                                            ).width *
-                                                            0.5,
-                                                      );
-                                                  final effectiveTargetWidth =
-                                                      _isInspectorOpen
-                                                      ? inspectorWidth
-                                                      : 0.0;
-                                                  final isVisible =
-                                                      _isInspectorOpen ||
-                                                      _isInspectorVisible;
+                                          onEditPlaylist:
+                                              _showEditPlaylistDialog,
+                                          onDeletePlaylist:
+                                              _showDeletePlaylistDialog,
+                                          tags: _tags,
+                                          selectedTagId:
+                                              _currentTab == AppTab.tracks
+                                              ? _selectedTagId
+                                              : null,
+                                          selectedTagIds:
+                                              _currentTab == AppTab.tracks
+                                              ? _selectedTagIds
+                                              : const <String>{},
+                                          onTagSelected: (tag) {
+                                            _isNowPlayingExpanded = false;
+                                            _filterByTag(tag);
+                                          },
+                                          onTagsHeaderSelected: () {
+                                            _flushSettingsFocusIfLeaving(
+                                              AppTab.tags,
+                                            );
+                                            _isNowPlayingExpanded = false;
+                                            setState(() {
+                                              _clearDetailSelections();
+                                              _clearTransientNavigationFilter();
+                                              _currentTab = AppTab.tags;
+                                            });
+                                          },
+                                          onEditTag: _showEditTagDialog,
+                                          onDeleteTag: _showDeleteTagDialog,
+                                          selectedCasTab: _selectedCasTab,
+                                          onCasSubTabSelected: (subTab) {
+                                            _flushSettingsFocusIfLeaving(
+                                              AppTab.casStorage,
+                                            );
+                                            _isNowPlayingExpanded = false;
+                                            setState(() {
+                                              _clearDetailSelections();
+                                              _clearTransientNavigationFilter();
+                                              _selectedCasTab = subTab;
+                                              _currentTab = AppTab.casStorage;
+                                            });
+                                            _activateCasTab(subTab);
+                                          },
+                                          onCasHeaderSelected: () {
+                                            _flushSettingsFocusIfLeaving(
+                                              AppTab.casStorage,
+                                            );
+                                            _isNowPlayingExpanded = false;
+                                            setState(() {
+                                              _clearDetailSelections();
+                                              _clearTransientNavigationFilter();
+                                              _currentTab = AppTab.casStorage;
+                                            });
+                                            _activateCasTab(_selectedCasTab);
+                                          },
+                                          onTabSelected: (tab) {
+                                            _flushSettingsFocusIfLeaving(tab);
+                                            _isNowPlayingExpanded = false;
+                                            setState(() {
+                                              _workNavigationSeq++;
+                                              _clearTransientNavigationFilter();
+                                              _clearDetailSelections(
+                                                preservePlaylist:
+                                                    tab == AppTab.playlists,
+                                              );
+                                              _currentTab = tab;
+                                            });
+                                            if (tab == AppTab.casStorage) {
+                                              _activateCasTab(_selectedCasTab);
+                                            }
+                                          },
+                                          onSettingsPressed:
+                                              _navigateToSettings,
+                                          onToggleCollapse: _toggleSidebar,
+                                          onResizeDelta: (delta) {
+                                            _sidebarWidthNotifier.value =
+                                                (_sidebarWidthNotifier.value +
+                                                        delta)
+                                                    .clamp(160.0, 420.0);
+                                          },
+                                          onResizeEnd: () {
+                                            widget.preferencesService
+                                                ?.setSidebarWidth(
+                                                  _sidebarWidthNotifier.value,
+                                                );
+                                          },
+                                          onResetWidth: () {
+                                            _sidebarWidthNotifier.value = 210.0;
+                                            widget.preferencesService
+                                                ?.setSidebarWidth(210.0);
+                                          },
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
 
-                                                  return RepaintBoundary(
-                                                    child: AnimatedContainer(
-                                                      key: const ValueKey(
-                                                        'inspector_animated_container',
-                                                      ),
-                                                      duration:
-                                                          _isInspectorResizing
-                                                          ? Duration.zero
-                                                          : perf.duration(
-                                                              LyraAnimation
-                                                                  .normal,
-                                                              systemDisableAnimations:
-                                                                  systemDisableAnimations,
-                                                            ),
-                                                      curve:
-                                                          Curves.easeInOutCubic,
-                                                      width:
-                                                          effectiveTargetWidth,
-                                                      decoration: isVisible
-                                                          ? BoxDecoration(
-                                                              border: Border(
-                                                                left: BorderSide(
-                                                                  color: tokens
-                                                                      .border,
-                                                                  width: 1.0,
-                                                                ),
+                                // Right Pane (Main Area + Player Bar)
+                                Expanded(
+                                  child: Column(
+                                    children: [
+                                      // Main View Content + Docked Inspector Drawer + Now Playing Overlay (Center)
+                                      Expanded(
+                                        child: Stack(
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Container(
+                                                    color: tokens.background,
+                                                    child: _buildMainContent(),
+                                                  ),
+                                                ),
+                                                ValueListenableBuilder<double>(
+                                                  key: const ValueKey(
+                                                    'inspector_width_builder',
+                                                  ),
+                                                  valueListenable:
+                                                      _inspectorWidthNotifier,
+                                                  builder: (context, inspectorWidth, _) {
+                                                    final maxInspectorWidth =
+                                                        math.max(
+                                                          320.0,
+                                                          MediaQuery.sizeOf(
+                                                                context,
+                                                              ).width *
+                                                              0.5,
+                                                        );
+                                                    final effectiveTargetWidth =
+                                                        _isInspectorOpen
+                                                        ? inspectorWidth
+                                                        : 0.0;
+                                                    final isVisible =
+                                                        _isInspectorOpen ||
+                                                        _isInspectorVisible;
+
+                                                    return RepaintBoundary(
+                                                      child: AnimatedContainer(
+                                                        key: const ValueKey(
+                                                          'inspector_animated_container',
+                                                        ),
+                                                        duration:
+                                                            _isInspectorResizing
+                                                            ? Duration.zero
+                                                            : perf.duration(
+                                                                LyraAnimation
+                                                                    .normal,
+                                                                systemDisableAnimations:
+                                                                    systemDisableAnimations,
                                                               ),
-                                                            )
-                                                          : null,
-                                                      onEnd:
-                                                          _onInspectorAnimationEnd,
-                                                      child: ClipRect(
-                                                        child: OverflowBox(
-                                                          key: const ValueKey(
-                                                            'inspector_overflow_box',
-                                                          ),
-                                                          alignment: Alignment
-                                                              .topRight,
-                                                          minWidth:
-                                                              inspectorWidth,
-                                                          maxWidth:
-                                                              inspectorWidth,
-                                                          child: IgnorePointer(
+                                                        curve: Curves
+                                                            .easeInOutCubic,
+                                                        width:
+                                                            effectiveTargetWidth,
+                                                        decoration: isVisible
+                                                            ? BoxDecoration(
+                                                                border: Border(
+                                                                  left: BorderSide(
+                                                                    color: tokens
+                                                                        .border,
+                                                                    width: 1.0,
+                                                                  ),
+                                                                ),
+                                                              )
+                                                            : null,
+                                                        onEnd:
+                                                            _onInspectorAnimationEnd,
+                                                        child: ClipRect(
+                                                          child: OverflowBox(
                                                             key: const ValueKey(
-                                                              'inspector_ignore_pointer',
+                                                              'inspector_overflow_box',
                                                             ),
-                                                            ignoring:
-                                                                !_isInspectorOpen,
-                                                            child: ExcludeFocus(
+                                                            alignment: Alignment
+                                                                .topRight,
+                                                            minWidth:
+                                                                inspectorWidth,
+                                                            maxWidth:
+                                                                inspectorWidth,
+                                                            child: IgnorePointer(
                                                               key: const ValueKey(
-                                                                'inspector_exclude_focus',
+                                                                'inspector_ignore_pointer',
                                                               ),
-                                                              excluding:
+                                                              ignoring:
                                                                   !_isInspectorOpen,
-                                                              child: Visibility(
+                                                              child: ExcludeFocus(
                                                                 key: const ValueKey(
-                                                                  'inspector_visibility',
+                                                                  'inspector_exclude_focus',
                                                                 ),
-                                                                visible:
-                                                                    isVisible,
-                                                                maintainState:
-                                                                    true,
-                                                                child:
-                                                                    _hasOpenedInspectorOnce
-                                                                    ? RepaintBoundary(
-                                                                        child: AudioInspectorDrawer(
-                                                                          width:
-                                                                              inspectorWidth,
-                                                                          showLeftBorder:
-                                                                              false,
-                                                                          playbackController:
-                                                                              _playbackController,
-                                                                          track:
-                                                                              _inspectedTrack ??
-                                                                              (_inspectedAsset !=
-                                                                                      null
-                                                                                  ? null
-                                                                                  : _currentTrack),
-                                                                          albumId: _resolveAlbumIdForTrack(
-                                                                            _inspectedTrack ??
+                                                                excluding:
+                                                                    !_isInspectorOpen,
+                                                                child: Visibility(
+                                                                  key: const ValueKey(
+                                                                    'inspector_visibility',
+                                                                  ),
+                                                                  visible:
+                                                                      isVisible,
+                                                                  maintainState:
+                                                                      true,
+                                                                  child:
+                                                                      _hasOpenedInspectorOnce
+                                                                      ? RepaintBoundary(
+                                                                          child: AudioInspectorDrawer(
+                                                                            width:
+                                                                                inspectorWidth,
+                                                                            showLeftBorder:
+                                                                                false,
+                                                                            playbackController:
+                                                                                _playbackController,
+                                                                            track:
+                                                                                _inspectedTrack ??
                                                                                 (_inspectedAsset !=
                                                                                         null
                                                                                     ? null
                                                                                     : _currentTrack),
+                                                                            albumId: _resolveAlbumIdForTrack(
+                                                                              _inspectedTrack ??
+                                                                                  (_inspectedAsset !=
+                                                                                          null
+                                                                                      ? null
+                                                                                      : _currentTrack),
+                                                                            ),
+                                                                            asset:
+                                                                                _inspectedAsset,
+                                                                            musicService:
+                                                                                widget.musicService,
+                                                                            preferencesService:
+                                                                                widget.preferencesService,
+                                                                            onClose:
+                                                                                _closeInspector,
+                                                                            onActiveAudioSelected:
+                                                                                (
+                                                                                  selectedAudio,
+                                                                                ) => _handleActiveAudioSelected(
+                                                                                  _inspectedTrack ??
+                                                                                      (_inspectedAsset !=
+                                                                                              null
+                                                                                          ? null
+                                                                                          : _currentTrack),
+                                                                                  selectedAudio,
+                                                                                ),
+                                                                            onTrackUpdatedForAlbum:
+                                                                                (
+                                                                                  track,
+                                                                                  albumId,
+                                                                                ) => _handleTrackUpdated(
+                                                                                  track,
+                                                                                  albumId: albumId,
+                                                                                ),
+                                                                            onTrackArtistsUpdatedWithIds:
+                                                                                _handleTrackArtistsUpdated,
+                                                                            catalogRevision:
+                                                                                _catalogRevision,
+                                                                            onOpenWork:
+                                                                                _navigateToWorkById,
+                                                                            onWorkCreated:
+                                                                                _upsertWorkInCatalog,
+                                                                            onTagsChanged:
+                                                                                _handleTagsChanged,
+                                                                            onAudioFamilyPcmsChanged:
+                                                                                (
+                                                                                  pcmHashes,
+                                                                                ) => _handleAudioFamilyChanged(
+                                                                                  _inspectedTrack ??
+                                                                                      (_inspectedAsset !=
+                                                                                              null
+                                                                                          ? null
+                                                                                          : _currentTrack),
+                                                                                  pcmHashes: pcmHashes,
+                                                                                ),
+                                                                            onAssetDeleted:
+                                                                                _handleAssetDeleted,
+                                                                            onDeleteTrack: () {
+                                                                              final targetTrack =
+                                                                                  _inspectedTrack ??
+                                                                                  (_inspectedAsset !=
+                                                                                          null
+                                                                                      ? null
+                                                                                      : _currentTrack);
+                                                                              if (targetTrack !=
+                                                                                      null &&
+                                                                                  targetTrack.id.isNotEmpty) {
+                                                                                _showDeleteTrackDialog(
+                                                                                  targetTrack,
+                                                                                );
+                                                                              }
+                                                                            },
+                                                                            onManageArtwork: () {
+                                                                              final targetTrack =
+                                                                                  _inspectedTrack ??
+                                                                                  (_inspectedAsset !=
+                                                                                          null
+                                                                                      ? null
+                                                                                      : _currentTrack);
+                                                                              if (targetTrack !=
+                                                                                      null &&
+                                                                                  targetTrack.id.isNotEmpty) {
+                                                                                _showManageArtworkDialog(
+                                                                                  entityId: targetTrack.id,
+                                                                                  entityType: 'track',
+                                                                                  entityTitle: targetTrack.displayTitle,
+                                                                                );
+                                                                              }
+                                                                            },
+                                                                            onManageTexts: () {
+                                                                              final targetTrack =
+                                                                                  _inspectedTrack ??
+                                                                                  (_inspectedAsset !=
+                                                                                          null
+                                                                                      ? null
+                                                                                      : _currentTrack);
+                                                                              if (targetTrack !=
+                                                                                      null &&
+                                                                                  targetTrack.id.isNotEmpty) {
+                                                                                _showManageTextsDialog(
+                                                                                  entityId: targetTrack.id,
+                                                                                  entityType: 'track',
+                                                                                  entityName: targetTrack.displayTitle,
+                                                                                  initialRole: 'lyrics',
+                                                                                );
+                                                                              }
+                                                                            },
+                                                                            onResizeStart: () {
+                                                                              setState(
+                                                                                () {
+                                                                                  _isInspectorResizing = true;
+                                                                                },
+                                                                              );
+                                                                            },
+                                                                            onResizeDelta:
+                                                                                (
+                                                                                  delta,
+                                                                                ) {
+                                                                                  _inspectorWidthNotifier.value =
+                                                                                      (_inspectorWidthNotifier.value -
+                                                                                              delta)
+                                                                                          .clamp(
+                                                                                            300.0,
+                                                                                            maxInspectorWidth,
+                                                                                          );
+                                                                                },
+                                                                            onResizeEnd: () {
+                                                                              setState(
+                                                                                () {
+                                                                                  _isInspectorResizing = false;
+                                                                                },
+                                                                              );
+                                                                              widget.preferencesService?.setInspectorWidth(
+                                                                                _inspectorWidthNotifier.value,
+                                                                              );
+                                                                            },
+                                                                            onResetWidth: () {
+                                                                              _inspectorWidthNotifier.value = 420.0;
+                                                                              widget.preferencesService?.setInspectorWidth(
+                                                                                420.0,
+                                                                              );
+                                                                            },
                                                                           ),
-                                                                          asset:
-                                                                              _inspectedAsset,
-                                                                          musicService:
-                                                                              widget.musicService,
-                                                                          preferencesService:
-                                                                              widget.preferencesService,
-                                                                          onClose:
-                                                                              _closeInspector,
-                                                                          onActiveAudioSelected:
-                                                                              (
-                                                                                selectedAudio,
-                                                                              ) => _handleActiveAudioSelected(
-                                                                                _inspectedTrack ??
-                                                                                    (_inspectedAsset !=
-                                                                                            null
-                                                                                        ? null
-                                                                                        : _currentTrack),
-                                                                                selectedAudio,
-                                                                              ),
-                                                                          onTrackUpdatedForAlbum:
-                                                                              (
-                                                                                track,
-                                                                                albumId,
-                                                                              ) => _handleTrackUpdated(
-                                                                                track,
-                                                                                albumId: albumId,
-                                                                              ),
-                                                                          onOpenWork:
-                                                                              _navigateToWorkById,
-                                                                          onWorkCreated:
-                                                                              _upsertWorkInCatalog,
-                                                                          onTagsChanged:
-                                                                              _handleTagsChanged,
-                                                                          onAudioFamilyPcmsChanged:
-                                                                              (
-                                                                                pcmHashes,
-                                                                              ) => _handleAudioFamilyChanged(
-                                                                                _inspectedTrack ??
-                                                                                    (_inspectedAsset !=
-                                                                                            null
-                                                                                        ? null
-                                                                                        : _currentTrack),
-                                                                                pcmHashes: pcmHashes,
-                                                                              ),
-                                                                          onAssetDeleted:
-                                                                              _handleAssetDeleted,
-                                                                          onDeleteTrack: () {
-                                                                            final targetTrack =
-                                                                                _inspectedTrack ??
-                                                                                (_inspectedAsset !=
-                                                                                        null
-                                                                                    ? null
-                                                                                    : _currentTrack);
-                                                                            if (targetTrack !=
-                                                                                    null &&
-                                                                                targetTrack.id.isNotEmpty) {
-                                                                              _showDeleteTrackDialog(
-                                                                                targetTrack,
-                                                                              );
-                                                                            }
-                                                                          },
-                                                                          onManageArtwork: () {
-                                                                            final targetTrack =
-                                                                                _inspectedTrack ??
-                                                                                (_inspectedAsset !=
-                                                                                        null
-                                                                                    ? null
-                                                                                    : _currentTrack);
-                                                                            if (targetTrack !=
-                                                                                    null &&
-                                                                                targetTrack.id.isNotEmpty) {
-                                                                              _showManageArtworkDialog(
-                                                                                entityId: targetTrack.id,
-                                                                                entityType: 'track',
-                                                                                entityTitle: targetTrack.displayTitle,
-                                                                              );
-                                                                            }
-                                                                          },
-                                                                          onManageTexts: () {
-                                                                            final targetTrack =
-                                                                                _inspectedTrack ??
-                                                                                (_inspectedAsset !=
-                                                                                        null
-                                                                                    ? null
-                                                                                    : _currentTrack);
-                                                                            if (targetTrack !=
-                                                                                    null &&
-                                                                                targetTrack.id.isNotEmpty) {
-                                                                              _showManageTextsDialog(
-                                                                                entityId: targetTrack.id,
-                                                                                entityType: 'track',
-                                                                                entityName: targetTrack.displayTitle,
-                                                                                initialRole: 'lyrics',
-                                                                              );
-                                                                            }
-                                                                          },
-                                                                          onResizeStart: () {
-                                                                            setState(() {
-                                                                              _isInspectorResizing = true;
-                                                                            });
-                                                                          },
-                                                                          onResizeDelta:
-                                                                              (
-                                                                                delta,
-                                                                              ) {
-                                                                                _inspectorWidthNotifier.value =
-                                                                                    (_inspectorWidthNotifier.value -
-                                                                                            delta)
-                                                                                        .clamp(
-                                                                                          300.0,
-                                                                                          maxInspectorWidth,
-                                                                                        );
-                                                                              },
-                                                                          onResizeEnd: () {
-                                                                            setState(() {
-                                                                              _isInspectorResizing = false;
-                                                                            });
-                                                                            widget.preferencesService?.setInspectorWidth(
-                                                                              _inspectorWidthNotifier.value,
-                                                                            );
-                                                                          },
-                                                                          onResetWidth: () {
-                                                                            _inspectorWidthNotifier.value =
-                                                                                420.0;
-                                                                            widget.preferencesService?.setInspectorWidth(
-                                                                              420.0,
-                                                                            );
-                                                                          },
-                                                                        ),
-                                                                      )
-                                                                    : const SizedBox.shrink(),
+                                                                        )
+                                                                      : const SizedBox.shrink(),
+                                                                ),
                                                               ),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    );
+                                                  },
+                                                ),
+                                              ],
+                                            ),
+
+                                            // Now Playing View Overlay (Pre-warmed offscreen and animated via AnimatedSlide)
+                                            Positioned.fill(
+                                              child: ValueListenableBuilder<bool>(
+                                                key: const ValueKey(
+                                                  'now_playing_expanded_builder',
+                                                ),
+                                                valueListenable:
+                                                    _isNowPlayingExpandedNotifier,
+                                                builder: (context, isNowPlayingExpanded, _) {
+                                                  final bool isVisible =
+                                                      _isNowPlayingVisible ||
+                                                      isNowPlayingExpanded;
+
+                                                  return RepaintBoundary(
+                                                    child: AnimatedSlide(
+                                                      key: const ValueKey(
+                                                        'now_playing_animated_slide',
+                                                      ),
+                                                      offset:
+                                                          isNowPlayingExpanded
+                                                          ? Offset.zero
+                                                          : const Offset(
+                                                              0.0,
+                                                              1.0,
+                                                            ),
+                                                      duration: perf.duration(
+                                                        widget
+                                                            .nowPlayingDuration,
+                                                        systemDisableAnimations:
+                                                            systemDisableAnimations,
+                                                      ),
+                                                      curve: widget
+                                                          .nowPlayingCurve,
+                                                      onEnd:
+                                                          _onNowPlayingSlideEnd,
+                                                      child: IgnorePointer(
+                                                        key: const ValueKey(
+                                                          'now_playing_ignore_pointer',
+                                                        ),
+                                                        ignoring:
+                                                            !isNowPlayingExpanded,
+                                                        child: Visibility(
+                                                          key: const ValueKey(
+                                                            'now_playing_visibility',
+                                                          ),
+                                                          visible: isVisible,
+                                                          maintainState: true,
+                                                          child: RepaintBoundary(
+                                                            child: NowPlayingView(
+                                                              track:
+                                                                  _currentTrack,
+                                                              albumId:
+                                                                  _resolveAlbumIdForTrack(
+                                                                    _currentTrack,
+                                                                  ),
+                                                              playbackController:
+                                                                  _playbackController,
+                                                              onCollapse:
+                                                                  _collapseNowPlaying,
+                                                              isExpanded:
+                                                                  isNowPlayingExpanded,
+                                                              musicService: widget
+                                                                  .musicService,
+                                                              preferencesService:
+                                                                  widget
+                                                                      .preferencesService,
+                                                              selectedTabNotifier:
+                                                                  _nowPlayingTabNotifier,
+                                                              onAddToPlaylist:
+                                                                  _showAddToPlaylistDialog,
+                                                              onInspectAudio:
+                                                                  _openInspectorForAudio,
+                                                              onTrackUpdatedForAlbum:
+                                                                  (
+                                                                    track,
+                                                                    albumId,
+                                                                  ) => _handleTrackUpdated(
+                                                                    track,
+                                                                    albumId:
+                                                                        albumId,
+                                                                  ),
+                                                              onTrackArtistsUpdatedWithIds:
+                                                                  _handleTrackArtistsUpdated,
+                                                              onTagsChanged:
+                                                                  _handleTagsChanged,
+                                                              onManageTrackTags:
+                                                                  (
+                                                                    track,
+                                                                  ) => _showManageEntityTagsDialog(
+                                                                    entityId:
+                                                                        track
+                                                                            .id,
+                                                                    entityType:
+                                                                        'track',
+                                                                    entityName:
+                                                                        track
+                                                                            .displayTitle,
+                                                                  ),
+                                                              onAssignTrackWork:
+                                                                  _showAssignWorkDialog,
+                                                              onWorkCreated:
+                                                                  _upsertWorkInCatalog,
+                                                              onManageArtwork: () {
+                                                                final activeTrack =
+                                                                    _currentTrack;
+                                                                if (activeTrack !=
+                                                                        null &&
+                                                                    activeTrack
+                                                                        .id
+                                                                        .isNotEmpty) {
+                                                                  _showManageArtworkDialog(
+                                                                    entityId:
+                                                                        activeTrack
+                                                                            .id,
+                                                                    entityType:
+                                                                        'track',
+                                                                    entityTitle:
+                                                                        activeTrack
+                                                                            .displayTitle,
+                                                                  );
+                                                                }
+                                                              },
+                                                              onManageTexts: () {
+                                                                final activeTrack =
+                                                                    _currentTrack;
+                                                                if (activeTrack !=
+                                                                        null &&
+                                                                    activeTrack
+                                                                        .id
+                                                                        .isNotEmpty) {
+                                                                  _showManageTextsDialog(
+                                                                    entityId:
+                                                                        activeTrack
+                                                                            .id,
+                                                                    entityType:
+                                                                        'track',
+                                                                    entityName:
+                                                                        activeTrack
+                                                                            .displayTitle,
+                                                                    initialRole:
+                                                                        'lyrics',
+                                                                  );
+                                                                }
+                                                              },
+                                                              onActiveAudioSelected:
+                                                                  (
+                                                                    selectedAudio,
+                                                                  ) => _handleActiveAudioSelected(
+                                                                    _currentTrack,
+                                                                    selectedAudio,
+                                                                  ),
+                                                              onGoToAlbum:
+                                                                  _navigateToAlbum,
+                                                              onGoToArtist:
+                                                                  _navigateToArtist,
+                                                              onOpenWork:
+                                                                  _navigateToWorkById,
+                                                              lyricsRevision:
+                                                                  _lyricsReloadRevision,
+                                                              catalogRevision:
+                                                                  _catalogRevision,
+                                                              onAudioFamilyPcmsChanged:
+                                                                  (
+                                                                    pcmHashes,
+                                                                  ) => _handleAudioFamilyChanged(
+                                                                    _currentTrack,
+                                                                    pcmHashes:
+                                                                        pcmHashes,
+                                                                  ),
+                                                              onAssetDeleted:
+                                                                  _handleAssetDeleted,
+                                                              onDeleteTrack: () {
+                                                                final activeTrack =
+                                                                    _currentTrack;
+                                                                if (activeTrack !=
+                                                                        null &&
+                                                                    activeTrack
+                                                                        .id
+                                                                        .isNotEmpty) {
+                                                                  _showDeleteTrackDialog(
+                                                                    activeTrack,
+                                                                  );
+                                                                }
+                                                              },
+                                                              queueSource:
+                                                                  _activeTrackFilter
+                                                                      ?.label ??
+                                                                  _trackFilterQuery
+                                                                      .formatSummaryLabel(
+                                                                        _buildTrackFilterContext(),
+                                                                      ) ??
+                                                                  switch (_currentTab) {
+                                                                    AppTab
+                                                                        .playlists =>
+                                                                      'Playing from Playlist',
+                                                                    AppTab
+                                                                        .albums =>
+                                                                      _selectedAlbumId !=
+                                                                              null
+                                                                          ? 'Playing from Album'
+                                                                          : 'Playing from Library',
+                                                                    AppTab
+                                                                        .artists =>
+                                                                      _selectedArtistId !=
+                                                                              null
+                                                                          ? 'Playing from Artist'
+                                                                          : 'Playing from Library',
+                                                                    AppTab
+                                                                        .works =>
+                                                                      _selectedWorkId !=
+                                                                              null
+                                                                          ? 'Playing from Work'
+                                                                          : 'Playing from Library',
+                                                                    AppTab
+                                                                        .tags =>
+                                                                      _selectedTagDetailId !=
+                                                                              null
+                                                                          ? 'Playing from Tag'
+                                                                          : 'Playing from Library',
+                                                                    _ =>
+                                                                      'Playing from Library',
+                                                                  },
                                                             ),
                                                           ),
                                                         ),
@@ -6318,266 +7331,56 @@ class AppShellState extends State<AppShell> {
                                                   );
                                                 },
                                               ),
-                                            ],
-                                          ),
-
-                                          // Now Playing View Overlay (Pre-warmed offscreen and animated via AnimatedSlide)
-                                          Positioned.fill(
-                                            child: ValueListenableBuilder<bool>(
-                                              key: const ValueKey(
-                                                'now_playing_expanded_builder',
-                                              ),
-                                              valueListenable:
-                                                  _isNowPlayingExpandedNotifier,
-                                              builder: (context, isNowPlayingExpanded, _) {
-                                                final bool isVisible =
-                                                    _isNowPlayingVisible ||
-                                                    isNowPlayingExpanded;
-
-                                                return RepaintBoundary(
-                                                  child: AnimatedSlide(
-                                                    key: const ValueKey(
-                                                      'now_playing_animated_slide',
-                                                    ),
-                                                    offset: isNowPlayingExpanded
-                                                        ? Offset.zero
-                                                        : const Offset(
-                                                            0.0,
-                                                            1.0,
-                                                          ),
-                                                    duration: perf.duration(
-                                                      widget.nowPlayingDuration,
-                                                      systemDisableAnimations:
-                                                          systemDisableAnimations,
-                                                    ),
-                                                    curve:
-                                                        widget.nowPlayingCurve,
-                                                    onEnd:
-                                                        _onNowPlayingSlideEnd,
-                                                    child: IgnorePointer(
-                                                      key: const ValueKey(
-                                                        'now_playing_ignore_pointer',
-                                                      ),
-                                                      ignoring:
-                                                          !isNowPlayingExpanded,
-                                                      child: Visibility(
-                                                        key: const ValueKey(
-                                                          'now_playing_visibility',
-                                                        ),
-                                                        visible: isVisible,
-                                                        maintainState: true,
-                                                        child: RepaintBoundary(
-                                                          child: NowPlayingView(
-                                                            track:
-                                                                _currentTrack,
-                                                            playbackController:
-                                                                _playbackController,
-                                                            onCollapse:
-                                                                _collapseNowPlaying,
-                                                            isExpanded:
-                                                                isNowPlayingExpanded,
-                                                            musicService: widget
-                                                                .musicService,
-                                                            preferencesService:
-                                                                widget
-                                                                    .preferencesService,
-                                                            selectedTabNotifier:
-                                                                _nowPlayingTabNotifier,
-                                                            onAddToPlaylist:
-                                                                _showAddToPlaylistDialog,
-                                                            onInspectAudio:
-                                                                _openInspectorForAudio,
-                                                            onTrackUpdated:
-                                                                _handleTrackUpdated,
-                                                            onTagsChanged:
-                                                                _handleTagsChanged,
-                                                            onManageTrackTags:
-                                                                (
-                                                                  track,
-                                                                ) => _showManageEntityTagsDialog(
-                                                                  entityId:
-                                                                      track.id,
-                                                                  entityType:
-                                                                      'track',
-                                                                  entityName: track
-                                                                      .displayTitle,
-                                                                ),
-                                                            onAssignTrackWork:
-                                                                _showAssignWorkDialog,
-                                                            onWorkCreated:
-                                                                _upsertWorkInCatalog,
-                                                            onManageArtwork: () {
-                                                              final activeTrack =
-                                                                  _currentTrack;
-                                                              if (activeTrack !=
-                                                                      null &&
-                                                                  activeTrack
-                                                                      .id
-                                                                      .isNotEmpty) {
-                                                                _showManageArtworkDialog(
-                                                                  entityId:
-                                                                      activeTrack
-                                                                          .id,
-                                                                  entityType:
-                                                                      'track',
-                                                                  entityTitle:
-                                                                      activeTrack
-                                                                          .displayTitle,
-                                                                );
-                                                              }
-                                                            },
-                                                            onManageTexts: () {
-                                                              final activeTrack =
-                                                                  _currentTrack;
-                                                              if (activeTrack !=
-                                                                      null &&
-                                                                  activeTrack
-                                                                      .id
-                                                                      .isNotEmpty) {
-                                                                _showManageTextsDialog(
-                                                                  entityId:
-                                                                      activeTrack
-                                                                          .id,
-                                                                  entityType:
-                                                                      'track',
-                                                                  entityName:
-                                                                      activeTrack
-                                                                          .displayTitle,
-                                                                  initialRole:
-                                                                      'lyrics',
-                                                                );
-                                                              }
-                                                            },
-                                                            onActiveAudioSelected:
-                                                                (
-                                                                  selectedAudio,
-                                                                ) => _handleActiveAudioSelected(
-                                                                  _currentTrack,
-                                                                  selectedAudio,
-                                                                ),
-                                                            onGoToAlbum:
-                                                                _navigateToAlbum,
-                                                            onGoToArtist:
-                                                                _navigateToArtist,
-                                                            onOpenWork:
-                                                                _navigateToWorkById,
-                                                            lyricsRevision:
-                                                                _lyricsReloadRevision,
-                                                            onAudioFamilyPcmsChanged:
-                                                                (
-                                                                  pcmHashes,
-                                                                ) => _handleAudioFamilyChanged(
-                                                                  _currentTrack,
-                                                                  pcmHashes:
-                                                                      pcmHashes,
-                                                                ),
-                                                            onAssetDeleted:
-                                                                _handleAssetDeleted,
-                                                            onDeleteTrack: () {
-                                                              final activeTrack =
-                                                                  _currentTrack;
-                                                              if (activeTrack !=
-                                                                      null &&
-                                                                  activeTrack
-                                                                      .id
-                                                                      .isNotEmpty) {
-                                                                _showDeleteTrackDialog(
-                                                                  activeTrack,
-                                                                );
-                                                              }
-                                                            },
-                                                            queueSource:
-                                                                _activeTrackFilter
-                                                                    ?.label ??
-                                                                _trackFilterQuery
-                                                                    .formatSummaryLabel(
-                                                                      _buildTrackFilterContext(),
-                                                                    ) ??
-                                                                switch (_currentTab) {
-                                                                  AppTab
-                                                                      .playlists =>
-                                                                    'Playing from Playlist',
-                                                                  AppTab
-                                                                      .albums =>
-                                                                    _selectedAlbumId !=
-                                                                            null
-                                                                        ? 'Playing from Album'
-                                                                        : 'Playing from Library',
-                                                                  AppTab
-                                                                      .artists =>
-                                                                    _selectedArtistId !=
-                                                                            null
-                                                                        ? 'Playing from Artist'
-                                                                        : 'Playing from Library',
-                                                                  AppTab
-                                                                      .works =>
-                                                                    _selectedWorkId !=
-                                                                            null
-                                                                        ? 'Playing from Work'
-                                                                        : 'Playing from Library',
-                                                                  AppTab.tags =>
-                                                                    _selectedTagDetailId !=
-                                                                            null
-                                                                        ? 'Playing from Tag'
-                                                                        : 'Playing from Library',
-                                                                  _ =>
-                                                                    'Playing from Library',
-                                                                },
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                );
-                                              },
                                             ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
-                                    ),
 
-                                    // Fixed Player Bar (Bottom)
-                                    _buildBottomPlayer(),
-                                  ],
+                                      // Fixed Player Bar (Bottom)
+                                      _buildBottomPlayer(),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ],
-                          );
-                        },
+                              ],
+                            );
+                          },
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                Positioned(
-                  left:
-                      (_notificationPosition ==
-                              NotificationPosition.bottomLeft ||
-                          _notificationPosition == NotificationPosition.topLeft)
-                      ? 20.0
-                      : null,
-                  right:
-                      (_notificationPosition ==
-                              NotificationPosition.bottomRight ||
-                          _notificationPosition ==
-                              NotificationPosition.topRight)
-                      ? 20.0
-                      : null,
-                  bottom:
-                      (_notificationPosition ==
-                              NotificationPosition.bottomLeft ||
-                          _notificationPosition ==
-                              NotificationPosition.bottomRight)
-                      ? 24.0
-                      : null,
-                  top:
-                      (_notificationPosition == NotificationPosition.topLeft ||
-                          _notificationPosition ==
-                              NotificationPosition.topRight)
-                      ? 72.0
-                      : null,
-                  child: const LyraToastStack(),
-                ),
-              ],
+                    ],
+                  ),
+                  Positioned(
+                    left:
+                        (_notificationPosition ==
+                                NotificationPosition.bottomLeft ||
+                            _notificationPosition ==
+                                NotificationPosition.topLeft)
+                        ? 20.0
+                        : null,
+                    right:
+                        (_notificationPosition ==
+                                NotificationPosition.bottomRight ||
+                            _notificationPosition ==
+                                NotificationPosition.topRight)
+                        ? 20.0
+                        : null,
+                    bottom:
+                        (_notificationPosition ==
+                                NotificationPosition.bottomLeft ||
+                            _notificationPosition ==
+                                NotificationPosition.bottomRight)
+                        ? 24.0
+                        : null,
+                    top:
+                        (_notificationPosition ==
+                                NotificationPosition.topLeft ||
+                            _notificationPosition ==
+                                NotificationPosition.topRight)
+                        ? 72.0
+                        : null,
+                    child: const LyraToastStack(),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

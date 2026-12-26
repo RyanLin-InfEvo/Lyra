@@ -29,6 +29,7 @@ enum AppTab {
   artists,
   playlists,
   tags,
+  import,
   casStorage,
   settings,
   about,
@@ -70,6 +71,7 @@ class LyraSidebar extends StatefulWidget {
   final VoidCallback? onResizeEnd;
   final VoidCallback? onResetWidth;
   final bool isResizing;
+  final int pendingImportCount;
 
   const LyraSidebar({
     super.key,
@@ -107,6 +109,7 @@ class LyraSidebar extends StatefulWidget {
     this.onResizeEnd,
     this.onResetWidth,
     this.isResizing = false,
+    this.pendingImportCount = 0,
   });
 
   @override
@@ -464,6 +467,19 @@ class _LyraSidebarState extends State<LyraSidebar>
                                     ),
                                   ),
                                 ),
+                                _buildNavItem(
+                                  context: context,
+                                  tokens: tokens,
+                                  tab: AppTab.import,
+                                  icon: LucideIcons.upload,
+                                  label: 'Import',
+                                  showExpandedContent: showExpandedContent,
+                                  buttonKey: const Key('sidebar_nav_import'),
+                                  badgeCount: widget.pendingImportCount,
+                                  badgeKey: const Key(
+                                    'sidebar_import_pending_badge',
+                                  ),
+                                ),
                                 _buildExpandableNavItem(
                                   context: context,
                                   tokens: tokens,
@@ -708,9 +724,26 @@ class _LyraSidebarState extends State<LyraSidebar>
     required String label,
     required bool showExpandedContent,
     VoidCallback? onPressed,
+    Key? buttonKey,
+    int? badgeCount,
+    Key? badgeKey,
   }) {
     final isSelected = widget.currentTab == tab;
+    final hasBadge = badgeCount != null && badgeCount > 0;
     final t = _expandAnimation.value.clamp(0.0, 1.0);
+    final tooltipLabel = hasBadge ? '$label ($badgeCount pending)' : label;
+    final badgeText = hasBadge ? (badgeCount > 99 ? '99+' : '$badgeCount') : '';
+    final effectiveExpandedWidth = widget.expandedWidth < 64.0
+        ? 64.0
+        : widget.expandedWidth;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final showInlineBadge =
+        hasBadge && effectiveExpandedWidth >= 120.0 * textScale.clamp(1.0, 2.5);
+    final showCollapsedDot =
+        hasBadge && (!showExpandedContent || !showInlineBadge || t < 1.0);
+    final collapsedDotOpacity = (!showExpandedContent || !showInlineBadge)
+        ? 1.0
+        : (1.0 - t).clamp(0.0, 1.0);
     final collapsedLeftPadding = (widget.showRightBorder ?? true) ? 15.5 : 16.0;
     final buttonPadding = EdgeInsets.only(
       left: ui.lerpDouble(collapsedLeftPadding, LyraSpacing.sm, t)!,
@@ -718,6 +751,48 @@ class _LyraSidebarState extends State<LyraSidebar>
       top: LyraSpacing.xs,
       bottom: LyraSpacing.xs,
     );
+
+    final leadingIcon = Icon(
+      icon,
+      size: 16.0,
+      semanticLabel: widget.isCollapsed
+          ? tooltipLabel
+          : (hasBadge && !showInlineBadge ? '$badgeCount pending' : null),
+      color: isSelected ? tokens.text : tokens.textMuted,
+    );
+
+    final Widget leadingWidget = showCollapsedDot
+        ? Stack(
+            clipBehavior: Clip.none,
+            children: [
+              leadingIcon,
+              Positioned(
+                top: -2.0,
+                right: -3.0,
+                child: ExcludeSemantics(
+                  child: Opacity(
+                    opacity: collapsedDotOpacity,
+                    child: Container(
+                      key: tab == AppTab.import
+                          ? const Key('sidebar_import_collapsed_dot')
+                          : null,
+                      width: 7.0,
+                      height: 7.0,
+                      decoration: BoxDecoration(
+                        color: tokens.primary,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: isSelected ? tokens.secondary : tokens.sidebar,
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          )
+        : leadingIcon;
 
     final button = LyraButton(
       width: double.infinity,
@@ -729,30 +804,63 @@ class _LyraSidebarState extends State<LyraSidebar>
           : LyraButtonVariant.ghost,
       padding: buttonPadding,
       onPressed: onPressed ?? () => widget.onTabSelected(tab),
-      leading: Icon(
-        icon,
-        size: 16.0,
-        semanticLabel: widget.isCollapsed ? label : null,
-        color: isSelected ? tokens.text : tokens.textMuted,
-      ),
+      leading: leadingWidget,
       child: showExpandedContent
           ? Flexible(
               child: ExcludeSemantics(
                 excluding: widget.isCollapsed,
                 child: Opacity(
                   opacity: t,
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: LyraTypography.small(tokens).copyWith(
-                      fontSize: 13.0,
-                      fontWeight: isSelected
-                          ? FontWeight.w600
-                          : FontWeight.normal,
-                      color: isSelected ? tokens.text : tokens.textMuted,
-                    ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          label,
+                          textAlign: TextAlign.start,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: LyraTypography.small(tokens).copyWith(
+                            fontSize: 13.0,
+                            fontWeight: isSelected
+                                ? FontWeight.w600
+                                : FontWeight.normal,
+                            color: isSelected ? tokens.text : tokens.textMuted,
+                          ),
+                        ),
+                      ),
+                      if (showInlineBadge)
+                        Semantics(
+                          label: '$badgeCount pending',
+                          excludeSemantics: true,
+                          child: Container(
+                            key: badgeKey,
+                            margin: const EdgeInsets.only(left: LyraSpacing.xs),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: LyraSpacing.sm,
+                              vertical: LyraSpacing.xs / 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.primary,
+                              borderRadius: LyraRadius.fullRadius,
+                            ),
+                            child: Text(
+                              badgeText,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.clip,
+                              style: LyraTypography.small(tokens).copyWith(
+                                fontSize: 11.0,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryForeground,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -761,11 +869,13 @@ class _LyraSidebarState extends State<LyraSidebar>
     );
 
     return Padding(
+      key: buttonKey,
       padding: const EdgeInsets.symmetric(vertical: 1.0),
       child: widget.isCollapsed
           ? LyraTooltip(
-              message: label,
+              message: tooltipLabel,
               waitDuration: const Duration(milliseconds: 400),
+              excludeFromSemantics: true,
               child: button,
             )
           : button,
@@ -1125,7 +1235,7 @@ class _SidebarChevronButtonState extends State<_SidebarChevronButton> {
 /// A compact, toggleable capsule tag widget adhering to Apple HIG Quiet Defaults.
 ///
 /// Features:
-/// - Fixed height (28.0) and pill border radius (`BorderRadius.circular(999)`).
+/// - Fixed height (28.0) and pill border radius (`LyraRadius.fullRadius`).
 /// - Zero AI-clutter: NO checkmarks or icons; visual selection indicated purely by color and weight.
 /// - Unselected: Subtle secondary background, subtle border, muted text, hover highlight.
 /// - Selected: Subtle translucent primary tint (`withValues(alpha: 0.15)`), primary border, primary text, bold weight.
@@ -1255,7 +1365,7 @@ class _TagCapsuleItemState extends State<_TagCapsuleItem> {
                 padding: const EdgeInsets.symmetric(horizontal: 8.0),
                 decoration: BoxDecoration(
                   color: backgroundColor,
-                  borderRadius: BorderRadius.circular(999),
+                  borderRadius: LyraRadius.fullRadius,
                   border: Border.all(
                     color: _isFocused ? tokens.primary : borderColor,
                     width: 1.0,

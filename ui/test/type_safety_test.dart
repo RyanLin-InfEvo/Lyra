@@ -27,6 +27,7 @@ import 'package:ui/features/albums/album_detail_view.dart';
 import 'package:ui/features/works/work_detail_view.dart';
 import 'package:ui/features/artists/artist_detail_view.dart';
 import 'package:ui/features/cas_pool/cas_view.dart';
+import 'package:ui/features/import/import_workspace.dart';
 import 'package:ui/features/models/cas_object.dart';
 import 'package:ui/features/models/cover_tile_set.dart';
 import 'package:ui/features/models/image_asset.dart';
@@ -1763,16 +1764,10 @@ void main() {
         await tester.tap(find.text('Zinc Dark'));
         await tester.pumpAndSettle();
 
-        // 14. Open Import Audio Modal
+        // 14. Open Import Audio Workspace
         await tester.tap(find.text('Import Audio'));
         await tester.pumpAndSettle();
-        expect(find.text('Import Audio to CAS Pool'), findsOneWidget);
-
-        // Ingest audio
-        await tester.tap(find.text('Ingest & Verify'));
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.pump(const Duration(milliseconds: 250));
-        await tester.pumpAndSettle();
+        expect(find.byType(ImportWorkspace), findsOneWidget);
 
         // 15. Player controls: Play, Pause, Next, Prev
         await tester.drag(sidebarScrollable, const Offset(0, 500));

@@ -38,6 +38,7 @@ import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 import 'package:ui/features/settings/services/preferences_service.dart';
 import 'package:ui/features/settings/settings_view.dart';
+import 'package:ui/features/import/import_workspace.dart';
 import 'package:ui/features/shell/app_shell.dart';
 import 'package:ui/features/shell/header_bar.dart';
 import 'package:ui/features/shell/player_bar.dart';
@@ -298,6 +299,8 @@ void main() {
     expect(find.text('Integrity Hash'), findsOneWidget);
 
     // 7. Switch to Settings
+    await tester.ensureVisible(find.text('Settings'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsView), findsOneWidget);
@@ -305,6 +308,8 @@ void main() {
     expect(find.text('Zinc Dark'), findsOneWidget);
 
     // 8. Switch back to Tracks
+    await tester.ensureVisible(find.text('Tracks'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Tracks'));
     await tester.pumpAndSettle();
     expect(find.byType(TracksView), findsOneWidget);
@@ -1341,6 +1346,8 @@ void main() {
       );
 
       // 4. Check SettingsView and switch back to Dark Mode via Settings card
+      await tester.ensureVisible(find.text('Settings'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
       expect(find.byType(SettingsView), findsOneWidget);
@@ -2260,24 +2267,17 @@ void main() {
   );
 
   testWidgets(
-    'Native dialog routing: Import Audio opens as modal dialog route and dismisses on cancel',
+    'HeaderBar Import Audio routes to top-level ImportWorkspace tab',
     (tester) async {
       await tester.pumpWidget(_buildAppShellTest());
       await tester.pumpAndSettle();
 
-      // Tap Import Audio
+      // Tap Import Audio in HeaderBar
       await tester.tap(find.text('Import Audio'));
       await tester.pumpAndSettle();
 
-      // Modal dialog is open
-      expect(find.text('Import Audio to CAS Pool'), findsOneWidget);
-
-      // Tap Cancel button inside modal dialog
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-
-      // Modal dialog is dismissed
-      expect(find.text('Import Audio to CAS Pool'), findsNothing);
+      // Top-level ImportWorkspace is displayed
+      expect(find.byType(ImportWorkspace), findsOneWidget);
     },
   );
 
@@ -2385,6 +2385,8 @@ void main() {
       await tester.pumpAndSettle();
 
       // Navigate to Settings tab
+      await tester.ensureVisible(find.text('Settings'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
       expect(find.byType(SettingsView), findsOneWidget);
@@ -2500,6 +2502,8 @@ void main() {
     expect(shellState.isNowPlayingExpanded, isTrue);
     expect(nowPlayingNotifier.value, isTrue);
 
+    await tester.ensureVisible(find.text('Settings'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(shellState.isNowPlayingExpanded, isFalse);
@@ -4179,10 +4183,14 @@ void main() {
         expect(shellState.selectedTagIds, {'tag-001'});
 
         // 3. Navigate to Settings and back -> filter stays intact
+        await tester.ensureVisible(find.text('Settings').first);
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Settings').first);
         await tester.pumpAndSettle();
         expect(find.byType(SettingsView), findsOneWidget);
 
+        await tester.ensureVisible(find.text('Tracks').first);
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Tracks').first);
         await tester.pumpAndSettle();
         expect(shellState.trackFilterQuery.referencedTagIds, {'tag-001'});
@@ -5039,6 +5047,9 @@ class _WorkLifecycleMusicService extends CoreMusicService {
 class _MultiArtistSearchCatalogMusicService extends CoreMusicService {
   _MultiArtistSearchCatalogMusicService() : super(bridge: MockLyraBridge());
 
+  @override
+  bool get supportsLibraryTrackProjection => false;
+
   bool unlinked = false;
 
   static const _track = Track(
@@ -5106,6 +5117,9 @@ class _MultiArtistSearchCatalogMusicService extends CoreMusicService {
 
 class _UnjoinedCoreCatalogMusicService extends CoreMusicService {
   _UnjoinedCoreCatalogMusicService() : super(bridge: MockLyraBridge());
+
+  @override
+  bool get supportsLibraryTrackProjection => false;
 
   static const _track = Track(
     id: 'trk-real-1',
