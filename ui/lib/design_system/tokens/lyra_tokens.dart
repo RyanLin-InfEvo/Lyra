@@ -445,7 +445,7 @@ LyraThemeTokens deriveLyraThemeTokens(String accentColor, bool isDark) {
         return base.copyWith(
           primary: LyraColors.softWhite,
           primaryForeground: LyraColors.charcoal950,
-          ring: const Color(0xFF71717A),
+          ring: LyraColors.zinc400,
           secondary: LyraColors.charcoal750,
         );
       case 'slate':
@@ -537,7 +537,7 @@ LyraThemeTokens deriveLyraThemeTokens(String accentColor, bool isDark) {
       return base.copyWith(
         primary: const Color(0xFFB45309),
         primaryForeground: const Color(0xFFFFFFFF),
-        ring: const Color(0xFFD97706),
+        ring: const Color(0xFFB45309),
       );
   }
 

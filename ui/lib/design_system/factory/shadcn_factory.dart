@@ -685,9 +685,12 @@ class SmoothShadSwitch extends StatefulWidget {
 
 class SmoothShadSwitchState extends State<SmoothShadSwitch>
     with SingleTickerProviderStateMixin {
+  static const Duration _animationDuration = Duration(milliseconds: 200);
+
   late final AnimationController _controller;
   late final Animation<double> _animation;
   FocusNode? _internalFocusNode;
+  bool _disableAnimations = false;
 
   FocusNode get _effectiveFocusNode =>
       widget.focusNode ?? (_internalFocusNode ??= FocusNode());
@@ -699,7 +702,7 @@ class SmoothShadSwitchState extends State<SmoothShadSwitch>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 200),
+      duration: _animationDuration,
       value: widget.value ? 1.0 : 0.0,
     );
     _animation = CurvedAnimation(
@@ -710,20 +713,41 @@ class SmoothShadSwitchState extends State<SmoothShadSwitch>
     _effectiveFocusNode.addListener(_handleFocusChanged);
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (_disableAnimations != disableAnimations) {
+      _disableAnimations = disableAnimations;
+      _controller.duration = _disableAnimations
+          ? Duration.zero
+          : _animationDuration;
+      if (_disableAnimations) {
+        _controller.value = widget.value ? 1.0 : 0.0;
+      }
+    }
+  }
+
   void _handleFocusChanged() {
     if (mounted) {
       setState(() {});
     }
   }
 
-  void _handleTap() {
-    if (!widget.enabled || widget.onChanged == null) return;
-    final nextVal = !widget.value;
-    if (nextVal) {
+  void _animateTo(bool targetValue) {
+    if (_disableAnimations) {
+      _controller.value = targetValue ? 1.0 : 0.0;
+    } else if (targetValue) {
       _controller.forward();
     } else {
       _controller.reverse();
     }
+  }
+
+  void _handleTap() {
+    if (!widget.enabled || widget.onChanged == null) return;
+    final nextVal = !widget.value;
+    _animateTo(nextVal);
     widget.onChanged!(nextVal);
   }
 
@@ -735,6 +759,10 @@ class SmoothShadSwitchState extends State<SmoothShadSwitch>
         _handleFocusChanged,
       );
       _effectiveFocusNode.addListener(_handleFocusChanged);
+    }
+    if (_disableAnimations) {
+      _controller.value = widget.value ? 1.0 : 0.0;
+      return;
     }
     if (oldWidget.value != widget.value) {
       if (widget.value) {
@@ -806,43 +834,49 @@ class SmoothShadSwitchState extends State<SmoothShadSwitch>
 
           return SizedBox(
             width: 44.0,
-            height: 24.0,
+            height: 28.0,
             child: Stack(
               alignment: Alignment.center,
               children: [
-                // Custom smooth track and gliding thumb
+                // Custom smooth track and gliding thumb with 28px desktop hit target
                 GestureDetector(
                   excludeFromSemantics: true,
                   behavior: HitTestBehavior.opaque,
                   onTap: widget.enabled && widget.onChanged != null
                       ? _handleTap
                       : null,
-                  child: Container(
+                  child: SizedBox(
                     width: 44.0,
-                    height: 24.0,
-                    padding: const EdgeInsets.all(2.0),
-                    decoration: BoxDecoration(
-                      color: trackColor,
-                      borderRadius: BorderRadius.circular(12.0),
-                      border: hasFocus
-                          ? tokens.focusedRingBorder(width: 2.0)
-                          : tokens.unfocusedRingBorder(width: 2.0),
-                    ),
-                    child: Align(
-                      alignment: thumbAlignment,
+                    height: 28.0,
+                    child: Center(
                       child: Container(
-                        width: 20.0,
-                        height: 20.0,
+                        width: 44.0,
+                        height: 24.0,
+                        padding: const EdgeInsets.all(2.0),
                         decoration: BoxDecoration(
-                          color: thumbColor,
-                          shape: BoxShape.circle,
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x1A000000),
-                              blurRadius: 2.0,
-                              offset: Offset(0, 1),
+                          color: trackColor,
+                          borderRadius: BorderRadius.circular(12.0),
+                          border: hasFocus
+                              ? tokens.focusedRingBorder(width: 2.0)
+                              : tokens.unfocusedRingBorder(width: 2.0),
+                        ),
+                        child: Align(
+                          alignment: thumbAlignment,
+                          child: Container(
+                            width: 20.0,
+                            height: 20.0,
+                            decoration: BoxDecoration(
+                              color: thumbColor,
+                              shape: BoxShape.circle,
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x1A000000),
+                                  blurRadius: 2.0,
+                                  offset: Offset(0, 1),
+                                ),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
                       ),
                     ),

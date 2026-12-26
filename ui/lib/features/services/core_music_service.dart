@@ -518,8 +518,12 @@ class CoreMusicService implements MusicService, ArtistGovernanceService {
       return created;
     }
 
-    for (final trackId in trackIds) {
-      await playlistRepository.addPlaylistTrack(created.id, trackId);
+    for (var i = 0; i < trackIds.length; i++) {
+      await playlistRepository.addPlaylistTrack(
+        created.id,
+        trackIds[i],
+        position: i,
+      );
     }
     _invalidateCoverKeys(
       coverKeys: ['playlist:${created.id}'],

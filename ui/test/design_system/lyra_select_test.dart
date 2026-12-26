@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -512,6 +513,187 @@ void main() {
         expect(menuRect.width, closeTo(200.0, 2.0));
         expect(menuRect.right, lessThanOrEqualTo(800.0 - 12.0 + 1.0));
         expect(menuRect.left, greaterThanOrEqualTo(12.0 - 1.0));
+      },
+    );
+
+    testWidgets(
+      'Renders disabled opacity, tokens.ring focus outline, and button semantics',
+      (tester) async {
+        final handle = tester.ensureSemantics();
+        try {
+          final darkTokens = LyraThemeTokens.dark();
+
+          // 1. Enabled state: Semantics(button: true, enabled: true) and tokens.ring focus outline
+          await tester.pumpWidget(
+            _buildSelectTestApp(
+              child: const LyraSelect<String>(
+                key: Key('a11y_enabled_select'),
+                value: 'a',
+                items: [
+                  LyraSelectItem(value: 'a', label: 'Alpha'),
+                  LyraSelectItem(value: 'b', label: 'Beta'),
+                ],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final enabledFinder = find.byKey(const Key('a11y_enabled_select'));
+          final enabledSemantics = tester.getSemantics(enabledFinder);
+          expect(
+            enabledSemantics,
+            matchesSemantics(
+              isButton: true,
+              hasEnabledState: true,
+              isEnabled: true,
+              isFocusable: true,
+              hasFocusAction: true,
+              hasTapAction: true,
+              label: 'Alpha',
+            ),
+          );
+
+          // Focus via FocusNode inside LyraSelect
+          final focusWidget = tester.widget<Focus>(
+            find
+                .descendant(of: enabledFinder, matching: find.byType(Focus))
+                .first,
+          );
+          focusWidget.focusNode!.requestFocus();
+          await tester.pumpAndSettle();
+
+          final triggerContainer = tester.widget<Container>(
+            find
+                .descendant(of: enabledFinder, matching: find.byType(Container))
+                .first,
+          );
+          final decoration = triggerContainer.decoration as BoxDecoration?;
+          expect(decoration, isNotNull);
+          expect(decoration!.border, isNotNull);
+          expect(decoration.border!.top.color, equals(darkTokens.ring));
+
+          // 2. Disabled state: Opacity < 1.0 and Semantics(button: true, enabled: false)
+          await tester.pumpWidget(
+            _buildSelectTestApp(
+              child: const LyraSelect<String>(
+                key: Key('a11y_disabled_select'),
+                enabled: false,
+                value: 'a',
+                items: [
+                  LyraSelectItem(value: 'a', label: 'Alpha'),
+                  LyraSelectItem(value: 'b', label: 'Beta'),
+                ],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final disabledFinder = find.byKey(const Key('a11y_disabled_select'));
+          final disabledOpacities = tester
+              .widgetList<Opacity>(
+                find.descendant(
+                  of: disabledFinder,
+                  matching: find.byType(Opacity),
+                ),
+              )
+              .where((w) => w.opacity < 1.0);
+          expect(
+            disabledOpacities,
+            isNotEmpty,
+            reason: 'Disabled LyraSelect must reduce visual opacity',
+          );
+
+          final disabledSemantics = tester.getSemantics(disabledFinder);
+          expect(
+            disabledSemantics,
+            matchesSemantics(
+              isButton: true,
+              hasEnabledState: true,
+              isEnabled: false,
+              label: 'Alpha',
+            ),
+          );
+        } finally {
+          handle.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'Merges semantics cleanly into enclosing Semantics container and avoids double-dimming triggerBuilder',
+      (tester) async {
+        final handle = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(
+            _buildSelectTestApp(
+              child: Semantics(
+                key: const Key('outer_role_semantics'),
+                container: true,
+                label: 'Role for Miles Davis',
+                value: 'Main',
+                child: LyraSelect<String>(
+                  value: 'main',
+                  items: const [
+                    LyraSelectItem(value: 'main', label: 'Main'),
+                    LyraSelectItem(value: 'featured', label: 'Featured'),
+                  ],
+                  triggerBuilder: (context, selectedItem) => ExcludeSemantics(
+                    child: Text(selectedItem?.label ?? 'Main'),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final outerSemantics = tester.getSemantics(
+            find.byKey(const Key('outer_role_semantics')),
+          );
+          expect(
+            outerSemantics.getSemanticsData().hasAction(SemanticsAction.tap),
+            isTrue,
+            reason:
+                'Outer Semantics container must inherit tap action from LyraSelect',
+          );
+          expect(
+            outerSemantics.childrenCount,
+            equals(0),
+            reason:
+                'LyraSelect must not create a nested child button SemanticsNode',
+          );
+
+          // Disabled custom triggerBuilder must not be wrapped in an extra Opacity(0.5)
+          await tester.pumpWidget(
+            _buildSelectTestApp(
+              child: LyraSelect<String>(
+                key: const Key('disabled_custom_select'),
+                enabled: false,
+                value: 'main',
+                items: const [LyraSelectItem(value: 'main', label: 'Main')],
+                triggerBuilder: (context, selectedItem) =>
+                    Text(selectedItem?.label ?? 'Main'),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final customOpacities = tester
+              .widgetList<Opacity>(
+                find.descendant(
+                  of: find.byKey(const Key('disabled_custom_select')),
+                  matching: find.byType(Opacity),
+                ),
+              )
+              .where((w) => w.opacity < 1.0);
+          expect(
+            customOpacities,
+            isEmpty,
+            reason:
+                'Custom triggerBuilder owns its disabled opacity and must not be double-dimmed',
+          );
+        } finally {
+          handle.dispose();
+        }
       },
     );
   });

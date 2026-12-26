@@ -20,15 +20,7 @@ String _hex64(String char) => List.filled(64, char).join();
 
 File _writeTinyPng(Directory dir, String filename) {
   final file = File('${dir.path}/$filename');
-  final ihdr = Uint8List.fromList([
-    ..._u32be(1),
-    ..._u32be(1),
-    8,
-    2,
-    0,
-    0,
-    0,
-  ]);
+  final ihdr = Uint8List.fromList([..._u32be(1), ..._u32be(1), 8, 2, 0, 0, 0]);
   final idat = Uint8List.fromList(zlib.encode([0, 0x1e, 0x3a, 0x8a]));
   final bytes = BytesBuilder()
     ..add([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -164,7 +156,10 @@ void main() {
           expect(albums, isNotEmpty);
           expect(artists, isNotEmpty);
           expect(playlists, isNotEmpty);
-          expect(playlists.firstWhere((p) => p.id == pl.id).trackIds, isNotEmpty);
+          expect(
+            playlists.firstWhere((p) => p.id == pl.id).trackIds,
+            isNotEmpty,
+          );
           expect(tags, isNotEmpty);
           expect(casObjects, isNotEmpty);
 
@@ -178,10 +173,26 @@ void main() {
       test(
         'creates and deletes tags and playlists, and manages playlist tracks',
         () async {
-          final t1 = await _seedTrack(service, title: 'T1', pcmHash: _hex64('1'));
-          final t2 = await _seedTrack(service, title: 'T2', pcmHash: _hex64('2'));
-          final t3 = await _seedTrack(service, title: 'T3', pcmHash: _hex64('3'));
-          final t4 = await _seedTrack(service, title: 'T4', pcmHash: _hex64('4'));
+          final t1 = await _seedTrack(
+            service,
+            title: 'T1',
+            pcmHash: _hex64('1'),
+          );
+          final t2 = await _seedTrack(
+            service,
+            title: 'T2',
+            pcmHash: _hex64('2'),
+          );
+          final t3 = await _seedTrack(
+            service,
+            title: 'T3',
+            pcmHash: _hex64('3'),
+          );
+          final t4 = await _seedTrack(
+            service,
+            title: 'T4',
+            pcmHash: _hex64('4'),
+          );
 
           final tag = await service.createTag(
             name: 'TestTag',
@@ -194,13 +205,18 @@ void main() {
           final tagsAfterDelete = await service.getTags();
           expect(tagsAfterDelete.any((t) => t.id == tag.id), isFalse);
 
+          // Pass track IDs in reverse lexicographical UUID order so SQLite's
+          // track_id ASC fallback cannot mask missing position persistence.
+          final expectedOrder = [t1.id, t2.id, t3.id]
+            ..sort((a, b) => b.compareTo(a));
+
           final playlist = await service.createPlaylist(
             title: 'Unit Test Playlist',
             description: 'Created by CoreMusicService test',
-            trackIds: [t1.id, t2.id, t3.id],
+            trackIds: expectedOrder,
           );
           expect(playlist.id, isNotEmpty);
-          expect(playlist.trackIds, unorderedEquals([t1.id, t2.id, t3.id]));
+          expect(playlist.trackIds, equals(expectedOrder));
           final initialOrder = List<String>.from(playlist.trackIds);
 
           // Reorder using Flutter ReorderableListView pre-removal index semantics:
@@ -307,7 +323,9 @@ void main() {
         );
         final album = await service.createAlbum(title: 'Covered Album');
         final artist = await service.createArtist(name: 'Covered Artist');
-        final playlist = await service.createPlaylist(title: 'Covered Playlist');
+        final playlist = await service.createPlaylist(
+          title: 'Covered Playlist',
+        );
 
         await _attachCover(
           native,
@@ -356,62 +374,71 @@ void main() {
         expect(playlistCover!.filePath, isNotEmpty);
       });
 
-      test('resolves relational album/artist tracks and artist albums', () async {
-        final track = await _seedTrack(
-          service,
-          title: 'Relational Track',
-          pcmHash: _hex64('e'),
-        );
-        final album = await service.createAlbum(title: 'Relational Album');
-        final artist = await service.createArtist(name: 'Relational Artist');
-        await service.trackRepository.addTrackAlbum(track.id, album.id);
-        await service.setTrackArtists(track.id, [
-          TrackArtistInput(artistId: artist.id, role: 'main', position: 0),
-        ]);
+      test(
+        'resolves relational album/artist tracks and artist albums',
+        () async {
+          final track = await _seedTrack(
+            service,
+            title: 'Relational Track',
+            pcmHash: _hex64('e'),
+          );
+          final album = await service.createAlbum(title: 'Relational Album');
+          final artist = await service.createArtist(name: 'Relational Artist');
+          await service.trackRepository.addTrackAlbum(track.id, album.id);
+          await service.setTrackArtists(track.id, [
+            TrackArtistInput(artistId: artist.id, role: 'main', position: 0),
+          ]);
 
-        final albumTracks = await service.getAlbumTracks(album.id);
-        expect(albumTracks, isNotEmpty);
+          final albumTracks = await service.getAlbumTracks(album.id);
+          expect(albumTracks, isNotEmpty);
 
-        final artistTracks = await service.getArtistTracks(artist.id);
-        expect(artistTracks, isNotEmpty);
+          final artistTracks = await service.getArtistTracks(artist.id);
+          expect(artistTracks, isNotEmpty);
 
-        final artistAlbums = await service.getArtistAlbums(artist.id);
-        expect(artistAlbums, isNotEmpty);
-      });
+          final artistAlbums = await service.getArtistAlbums(artist.id);
+          expect(artistAlbums, isNotEmpty);
+        },
+      );
 
-      test('TextRepository save/get/getEntityTexts/unlink round-trip', () async {
-        final track = await _seedTrack(
-          service,
-          title: 'Notes Track',
-          pcmHash: _hex64('f'),
-        );
-        final textRepo = TextRepository(native.bridge);
-        final saved = await textRepo.saveText(
-          entityId: track.id,
-          role: 'liner_notes',
-          content: 'Recorded at AIR Studios Montserrat.',
-          format: 'txt',
-          language: 'en',
-        );
-        expect(saved.textHash, isNotEmpty);
-        expect(saved.role, 'liner_notes');
+      test(
+        'TextRepository save/get/getEntityTexts/unlink round-trip',
+        () async {
+          final track = await _seedTrack(
+            service,
+            title: 'Notes Track',
+            pcmHash: _hex64('f'),
+          );
+          final textRepo = TextRepository(native.bridge);
+          final saved = await textRepo.saveText(
+            entityId: track.id,
+            role: 'liner_notes',
+            content: 'Recorded at AIR Studios Montserrat.',
+            format: 'txt',
+            language: 'en',
+          );
+          expect(saved.textHash, isNotEmpty);
+          expect(saved.role, 'liner_notes');
 
-        final fetched = await textRepo.getText(textHash: saved.textHash);
-        expect(fetched.content, 'Recorded at AIR Studios Montserrat.');
+          final fetched = await textRepo.getText(textHash: saved.textHash);
+          expect(fetched.content, 'Recorded at AIR Studios Montserrat.');
 
-        final list = await textRepo.getEntityTexts(
-          track.id,
-          role: 'liner_notes',
-        );
-        expect(list.any((t) => t.textHash == saved.textHash), isTrue);
+          final list = await textRepo.getEntityTexts(
+            track.id,
+            role: 'liner_notes',
+          );
+          expect(list.any((t) => t.textHash == saved.textHash), isTrue);
 
-        await textRepo.unlinkText(entityId: track.id, textHash: saved.textHash);
-        final afterUnlink = await textRepo.getEntityTexts(
-          track.id,
-          role: 'liner_notes',
-        );
-        expect(afterUnlink.any((t) => t.textHash == saved.textHash), isFalse);
-      });
+          await textRepo.unlinkText(
+            entityId: track.id,
+            textHash: saved.textHash,
+          );
+          final afterUnlink = await textRepo.getEntityTexts(
+            track.id,
+            role: 'liner_notes',
+          );
+          expect(afterUnlink.any((t) => t.textHash == saved.textHash), isFalse);
+        },
+      );
 
       test(
         'S2-CatalogStorm: queryLibraryTracks returns pre-hydrated projections',
@@ -471,18 +498,19 @@ void main() {
         };
         bridge.onCommand('ImportTrack', (params) {
           capturedParams = Map<String, dynamic>.from(params);
-          return {
-            'code': 200,
-            'status': 'success',
-            'data': createdTrack,
-          };
+          return {'code': 200, 'status': 'success', 'data': createdTrack};
         });
         bridge.onCommand(
           'ListTracks',
           (_) => {
             'code': 200,
             'status': 'success',
-            'data': {'items': [createdTrack], 'total': 1, 'offset': 0, 'limit': 100},
+            'data': {
+              'items': [createdTrack],
+              'total': 1,
+              'offset': 0,
+              'limit': 100,
+            },
           },
         );
 
@@ -497,7 +525,10 @@ void main() {
               '111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000',
         );
 
-        expect(capturedParams?['source_path'], '/mock/imports/Clair_de_Lune.flac');
+        expect(
+          capturedParams?['source_path'],
+          '/mock/imports/Clair_de_Lune.flac',
+        );
         expect(capturedParams?['title'], 'Clair de Lune');
         expect(capturedParams?['artist'], 'Claude Debussy');
         expect(capturedParams?['album'], 'Suite Bergamasque');
@@ -544,7 +575,12 @@ void main() {
             'data': {
               'track_id': 'trk-001',
               'artists': [
-                {'artist_id': 'art-1', 'name': 'Eagles', 'role': 'main', 'position': 0},
+                {
+                  'artist_id': 'art-1',
+                  'name': 'Eagles',
+                  'role': 'main',
+                  'position': 0,
+                },
               ],
             },
           },
@@ -563,7 +599,11 @@ void main() {
         );
         bridge.onCommand(
           'RemoveTrackAlbum',
-          (_) => {'code': 200, 'status': 'success', 'data': <String, dynamic>{}},
+          (_) => {
+            'code': 200,
+            'status': 'success',
+            'data': <String, dynamic>{},
+          },
         );
 
         const track = Track(
@@ -1241,7 +1281,10 @@ void main() {
           'track_id': 'trk-1',
           'album_id': 'alb-secondary',
         });
-        expect(bridgeClearBoth.lastAddAlbumParams?['album_id'], 'alb-secondary');
+        expect(
+          bridgeClearBoth.lastAddAlbumParams?['album_id'],
+          'alb-secondary',
+        );
         expect(bridgeClearBoth.lastAddAlbumParams?['position'], isNull);
         expect(bridgeClearBoth.lastAddAlbumParams?['disc_number'], isNull);
 
@@ -1409,7 +1452,11 @@ void main() {
         });
         bridge.onCommand(
           'AddPlaylistTrack',
-          (_) => {'code': 200, 'status': 'success', 'data': <String, dynamic>{}},
+          (_) => {
+            'code': 200,
+            'status': 'success',
+            'data': <String, dynamic>{},
+          },
         );
 
         // 1. Concurrent requests for the same key share 1 RPC (in-flight dedup)

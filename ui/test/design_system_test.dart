@@ -1034,6 +1034,67 @@ void main() {
     );
 
     testWidgets(
+      'SmoothShadSwitch provides at least 28px desktop hit target height and respects MediaQuery.disableAnimations',
+      (tester) async {
+        bool switchVal = false;
+        late StateSetter updateState;
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: _buildTestApp(
+              child: StatefulBuilder(
+                builder: (context, setState) {
+                  updateState = setState;
+                  return LyraSwitch(
+                    key: const Key('a11y_switch'),
+                    value: switchVal,
+                    onChanged: (val) => updateState(() => switchVal = val),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final switchFinder = find.byType(SmoothShadSwitch);
+        final size = tester.getSize(switchFinder);
+        expect(size.width, greaterThanOrEqualTo(44.0));
+        expect(
+          size.height,
+          greaterThanOrEqualTo(28.0),
+          reason: 'Desktop switch hit target height must be at least 28px',
+        );
+
+        final state = tester.state<SmoothShadSwitchState>(switchFinder);
+        expect(state.animationValue, equals(0.0));
+
+        // Tapping near top edge of 28px hit target should toggle immediately when animations are disabled
+        final rect = tester.getRect(switchFinder);
+        await tester.tapAt(Offset(rect.center.dx, rect.top + 1.0));
+        await tester.pump();
+        expect(switchVal, isTrue);
+        expect(
+          state.animationValue,
+          equals(1.0),
+          reason:
+              'SmoothShadSwitch must snap immediately when MediaQuery.disableAnimations is true',
+        );
+
+        // External value change must also snap immediately without 200ms transition
+        updateState(() => switchVal = false);
+        await tester.pump();
+        expect(
+          state.animationValue,
+          equals(0.0),
+          reason:
+              'SmoothShadSwitch must snap on didUpdateWidget when MediaQuery.disableAnimations is true',
+        );
+      },
+    );
+
+    testWidgets(
       'LyraCheckbox verifies initial value, toggling, and disabled state',
       (tester) async {
         bool checkedValue = false;

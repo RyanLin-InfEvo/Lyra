@@ -939,7 +939,7 @@ void main() {
         // Verify curated dark mode token values
         expect(
           deriveLyraThemeTokens('zinc', true).ring,
-          const Color(0xFF71717A),
+          const Color(0xFFA1A1AA),
         );
         expect(
           deriveLyraThemeTokens('blue', true).ring,
@@ -973,6 +973,49 @@ void main() {
           deriveLyraThemeTokens('slate', true).primary,
           const Color(0xFF94A3B8),
         );
+
+        // Verify all preset focus rings meet WCAG 2.1 non-text 3.0:1 contrast
+        // against background, card, and secondary surfaces in both dark and light modes.
+        double contrastRatio(Color a, Color b) {
+          final l1 = a.computeLuminance();
+          final l2 = b.computeLuminance();
+          final lighter = l1 > l2 ? l1 : l2;
+          final darker = l1 > l2 ? l2 : l1;
+          return (lighter + 0.05) / (darker + 0.05);
+        }
+
+        const namedPresets = [
+          'zinc',
+          'slate',
+          'blue',
+          'emerald',
+          'violet',
+          'rose',
+          'amber',
+        ];
+        for (final isDark in [true, false]) {
+          for (final preset in namedPresets) {
+            final tokens = deriveLyraThemeTokens(preset, isDark);
+            expect(
+              contrastRatio(tokens.ring, tokens.background),
+              greaterThanOrEqualTo(3.0),
+              reason:
+                  'ring vs background contrast < 3.0 for $preset (isDark=$isDark)',
+            );
+            expect(
+              contrastRatio(tokens.ring, tokens.card),
+              greaterThanOrEqualTo(3.0),
+              reason:
+                  'ring vs card contrast < 3.0 for $preset (isDark=$isDark)',
+            );
+            expect(
+              contrastRatio(tokens.ring, tokens.secondary),
+              greaterThanOrEqualTo(3.0),
+              reason:
+                  'ring vs secondary contrast < 3.0 for $preset (isDark=$isDark)',
+            );
+          }
+        }
       },
     );
 

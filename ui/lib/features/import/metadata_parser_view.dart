@@ -3833,8 +3833,6 @@ class _ArtistRoleChip extends StatelessWidget {
                   excludeFromSemantics: true,
                   child: Semantics(
                     container: true,
-                    button: true,
-                    enabled: enabled,
                     label: 'Role for ${credit.name}',
                     value: roleLabel,
                     child: LyraSelect<ArtistCreditRole>(

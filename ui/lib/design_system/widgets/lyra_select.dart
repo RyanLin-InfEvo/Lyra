@@ -106,11 +106,15 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
   @override
   void didUpdateWidget(covariant LyraSelect<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.enabled && !widget.enabled && _overlayController.isShowing) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || widget.enabled) return;
-        _close(restoreFocus: false);
-      });
+    if (oldWidget.enabled && !widget.enabled) {
+      _isHovered = false;
+      _isFocused = false;
+      if (_overlayController.isShowing) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || widget.enabled) return;
+          _close(restoreFocus: false);
+        });
+      }
     }
   }
 
@@ -134,6 +138,7 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
             ? SystemMouseCursors.click
             : SystemMouseCursors.basic,
         child: GestureDetector(
+          excludeFromSemantics: true,
           behavior: HitTestBehavior.opaque,
           onTap: _handleTap,
           child: widget.triggerBuilder!(context, selectedItem),
@@ -141,6 +146,9 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
       );
     } else {
       trigger = _buildDefaultTrigger(tokens, selectedItem);
+      if (!widget.enabled) {
+        trigger = Opacity(opacity: 0.5, child: trigger);
+      }
     }
 
     if (widget.tooltip != null) {
@@ -180,88 +188,95 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
       child: trigger,
     );
 
-    return CompositedTransformTarget(
-      link: _layerLink,
-      child: OverlayPortal(
-        controller: _overlayController,
-        overlayChildBuilder: (overlayContext) {
-          const horizontalMargin = 12.0;
-          final viewportSize = MediaQuery.sizeOf(overlayContext);
-          final triggerBox = context.mounted
-              ? context.findRenderObject() as RenderBox?
-              : null;
-          final triggerSize =
-              _layerLink.leaderSize ??
-              ((triggerBox != null && triggerBox.hasSize)
-                  ? triggerBox.size
-                  : null);
-          final measuredTriggerWidth =
-              (triggerSize != null &&
-                  triggerSize.width > 0 &&
-                  triggerSize.width.isFinite)
-              ? triggerSize.width
-              : null;
-          final fallbackWidth =
-              (widget.width != null &&
-                  widget.width! > 0 &&
-                  widget.width!.isFinite)
-              ? widget.width!
-              : 200.0;
-          final rawWidth =
-              widget.popoverWidth ?? measuredTriggerWidth ?? fallbackWidth;
-          final maxPopoverWidth = math.max(
-            0.0,
-            viewportSize.width - horizontalMargin * 2,
-          );
-          final effectiveWidth = maxPopoverWidth > 0
-              ? math.min(maxPopoverWidth, rawWidth)
-              : rawWidth;
-          final effectiveMaxHeight = math.min(
-            widget.maxHeight,
-            viewportSize.height * 0.45,
-          );
+    return Semantics(
+      button: true,
+      enabled: widget.enabled,
+      onTap: widget.enabled ? _handleTap : null,
+      child: CompositedTransformTarget(
+        link: _layerLink,
+        child: OverlayPortal(
+          controller: _overlayController,
+          overlayChildBuilder: (overlayContext) {
+            const horizontalMargin = 12.0;
+            final viewportSize = MediaQuery.sizeOf(overlayContext);
+            final triggerBox = context.mounted
+                ? context.findRenderObject() as RenderBox?
+                : null;
+            final triggerSize =
+                _layerLink.leaderSize ??
+                ((triggerBox != null && triggerBox.hasSize)
+                    ? triggerBox.size
+                    : null);
+            final measuredTriggerWidth =
+                (triggerSize != null &&
+                    triggerSize.width > 0 &&
+                    triggerSize.width.isFinite)
+                ? triggerSize.width
+                : null;
+            final fallbackWidth =
+                (widget.width != null &&
+                    widget.width! > 0 &&
+                    widget.width!.isFinite)
+                ? widget.width!
+                : 200.0;
+            final rawWidth =
+                widget.popoverWidth ?? measuredTriggerWidth ?? fallbackWidth;
+            final maxPopoverWidth = math.max(
+              0.0,
+              viewportSize.width - horizontalMargin * 2,
+            );
+            final effectiveWidth = maxPopoverWidth > 0
+                ? math.min(maxPopoverWidth, rawWidth)
+                : rawWidth;
+            final effectiveMaxHeight = math.min(
+              widget.maxHeight,
+              viewportSize.height * 0.45,
+            );
 
-          var horizontalOffset = 0.0;
-          if (triggerBox != null && triggerBox.attached && triggerBox.hasSize) {
-            final triggerTopLeft = triggerBox.localToGlobal(Offset.zero);
-            final maxRight = viewportSize.width - horizontalMargin;
-            final overflowRight =
-                (triggerTopLeft.dx + effectiveWidth) - maxRight;
-            if (overflowRight > 0) {
-              horizontalOffset = -overflowRight;
+            var horizontalOffset = 0.0;
+            if (triggerBox != null &&
+                triggerBox.attached &&
+                triggerBox.hasSize) {
+              final triggerTopLeft = triggerBox.localToGlobal(Offset.zero);
+              final maxRight = viewportSize.width - horizontalMargin;
+              final overflowRight =
+                  (triggerTopLeft.dx + effectiveWidth) - maxRight;
+              if (overflowRight > 0) {
+                horizontalOffset = -overflowRight;
+              }
+              if (triggerTopLeft.dx + horizontalOffset < horizontalMargin) {
+                horizontalOffset = horizontalMargin - triggerTopLeft.dx;
+              }
             }
-            if (triggerTopLeft.dx + horizontalOffset < horizontalMargin) {
-              horizontalOffset = horizontalMargin - triggerTopLeft.dx;
-            }
-          }
 
-          return CompositedTransformFollower(
-            link: _layerLink,
-            showWhenUnlinked: false,
-            targetAnchor: Alignment.bottomLeft,
-            followerAnchor: Alignment.topLeft,
-            offset: Offset(horizontalOffset, 4.0),
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: _SelectMenuOverlay<T>(
-                tapRegionGroupId: _tapRegionGroupId,
-                items: widget.items,
-                selectedValue: widget.value,
-                width: effectiveWidth,
-                maxHeight: effectiveMaxHeight,
-                tokens: tokens,
-                onSelect: (val) {
-                  if (!widget.enabled) return;
-                  widget.onChanged?.call(val);
-                  _close();
-                },
-                onClose: _close,
-                onTapOutside: () => _close(restoreFocus: false),
+            return CompositedTransformFollower(
+              link: _layerLink,
+              showWhenUnlinked: false,
+              targetAnchor: Alignment.bottomLeft,
+              followerAnchor: Alignment.topLeft,
+              offset: Offset(horizontalOffset, 4.0),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: _SelectMenuOverlay<T>(
+                  tapRegionGroupId: _tapRegionGroupId,
+                  items: widget.items,
+                  selectedValue: widget.value,
+                  width: effectiveWidth,
+                  maxHeight: effectiveMaxHeight,
+                  tokens: tokens,
+                  onSelect: (val) {
+                    if (!widget.enabled) return;
+                    widget.onChanged?.call(val);
+                    _close();
+                  },
+                  onClose: _close,
+                  onTapOutside: () => _close(restoreFocus: false),
+                ),
               ),
-            ),
-          );
-        },
-        child: TapRegion(groupId: _tapRegionGroupId, child: trigger),
+            );
+          },
+          child: TapRegion(groupId: _tapRegionGroupId, child: trigger),
+        ),
       ),
     );
   }
@@ -270,6 +285,11 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
     LyraThemeTokens tokens,
     LyraSelectItem<T>? selectedItem,
   ) {
+    final isFocused = widget.enabled && _isFocused;
+    final isActive =
+        widget.enabled &&
+        (_isHovered || _isFocused || _overlayController.isShowing);
+
     return MouseRegion(
       cursor: widget.enabled
           ? SystemMouseCursors.click
@@ -281,22 +301,34 @@ class _LyraSelectState<T> extends State<LyraSelect<T>> {
         if (mounted && widget.enabled) setState(() => _isHovered = false);
       },
       child: GestureDetector(
+        excludeFromSemantics: true,
         behavior: HitTestBehavior.opaque,
         onTap: _handleTap,
         child: Container(
           width: widget.width,
           padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
           decoration: BoxDecoration(
-            color: (_isHovered || _isFocused || _overlayController.isShowing)
+            color: isActive
                 ? tokens.secondary
                 : tokens.secondary.withValues(alpha: 0.4),
             borderRadius: LyraRadius.smRadius,
             border: Border.all(
-              color: (_isHovered || _isFocused || _overlayController.isShowing)
-                  ? tokens.controlBorderHover
-                  : tokens.controlBorder,
+              color: isFocused
+                  ? tokens.ring
+                  : (isActive
+                        ? tokens.controlBorderHover
+                        : tokens.controlBorder),
               width: 1.0,
             ),
+            boxShadow: isFocused
+                ? [
+                    BoxShadow(
+                      color: tokens.ring,
+                      spreadRadius: 1.0,
+                      blurRadius: 0.0,
+                    ),
+                  ]
+                : null,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
