@@ -677,6 +677,10 @@ void main() {
         );
         expect(secondImport.params?['artists_override'], isEmpty);
         expect(secondImport.params!.containsKey('aliases_to_record'), isFalse);
+        expect(
+          secondImport.params!.containsKey('import_embedded_track_number'),
+          isFalse,
+        );
       },
     );
 

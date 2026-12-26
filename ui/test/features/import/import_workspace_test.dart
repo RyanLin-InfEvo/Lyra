@@ -22,18 +22,22 @@ import 'package:ui/features/metadata_engine/llm_metadata_parser_service.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/models/track_probe.dart';
 import 'package:ui/platform/file_picker.dart';
+import 'package:ui/design_system/widgets/lyra_input.dart';
+import 'package:ui/features/metadata_engine/ai_assistant_settings.dart';
+import 'package:ui/features/metadata_engine/secret_store.dart';
+import 'package:ui/features/shell/sidebar.dart';
 
 class _TestAppHost extends StatefulWidget {
   final Widget child;
-  final double width;
-  final double height;
+  final double? width;
+  final double? height;
   final double textScale;
   final ThemeMode themeMode;
 
   const _TestAppHost({
     required this.child,
-    required this.width,
-    required this.height,
+    this.width,
+    this.height,
     required this.textScale,
     required this.themeMode,
   });
@@ -79,37 +83,43 @@ class _TestAppHostState extends State<_TestAppHost> {
           : const ShadZincColorScheme.dark(),
     );
 
+    final Widget body = widget.width != null && widget.height != null
+        ? SizedBox(
+            width: widget.width,
+            height: widget.height,
+            child: widget.child,
+          )
+        : widget.child;
+
+    final Widget themed = ShadTheme(
+      data: shadTheme,
+      child: LyraDesignSystemScope(
+        factory: const ShadcnFactory(),
+        tokens: tokens,
+        themeModeNotifier: _themeModeNotifier,
+        child: Scaffold(body: body),
+      ),
+    );
+
     return ShadApp(
       debugShowCheckedModeBanner: false,
-      home: MediaQuery(
-        data: MediaQueryData(
-          size: Size(widget.width, widget.height),
-          textScaler: TextScaler.linear(widget.textScale),
-        ),
-        child: ShadTheme(
-          data: shadTheme,
-          child: LyraDesignSystemScope(
-            factory: const ShadcnFactory(),
-            tokens: tokens,
-            themeModeNotifier: _themeModeNotifier,
-            child: Scaffold(
-              body: SizedBox(
-                width: widget.width,
-                height: widget.height,
-                child: widget.child,
+      home: widget.width != null && widget.height != null
+          ? MediaQuery(
+              data: MediaQueryData(
+                size: Size(widget.width!, widget.height!),
+                textScaler: TextScaler.linear(widget.textScale),
               ),
-            ),
-          ),
-        ),
-      ),
+              child: themed,
+            )
+          : themed,
     );
   }
 }
 
 Widget _wrap({
   required Widget child,
-  double width = 960.0,
-  double height = 720.0,
+  double? width = 960.0,
+  double? height = 720.0,
   double textScale = 1.0,
   ThemeMode themeMode = ThemeMode.dark,
 }) {
@@ -2332,6 +2342,2828 @@ void main() {
         expect(
           tester.widget<Text>(failedErrorFinder).data,
           equals('Import failed (empty_err.flac): Import failed.'),
+        );
+      },
+    );
+  });
+
+  group('Sidebar Import navigation & quiet badge', () {
+    testWidgets(
+      'hides pending badge when pendingImportCount is 0 and shows tabular count when > 0',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        AppTab? selectedTab;
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: LyraSidebar(
+              currentTab: AppTab.tracks,
+              onTabSelected: (tab) => selectedTab = tab,
+              isCollapsed: false,
+              pendingImportCount: 0,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('sidebar_nav_import')).first,
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('sidebar_import_pending_badge')),
+          findsNothing,
+        );
+
+        // Update with pendingImportCount = 3
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: LyraSidebar(
+              currentTab: AppTab.tracks,
+              onTabSelected: (tab) => selectedTab = tab,
+              isCollapsed: false,
+              pendingImportCount: 3,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('sidebar_import_pending_badge')),
+          findsOneWidget,
+        );
+        expect(find.text('3'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('sidebar_nav_import')).first);
+        await tester.pumpAndSettle();
+        expect(selectedTab, AppTab.import);
+      },
+    );
+  });
+
+  group('ImportWorkspace', () {
+    testWidgets(
+      'supports folder grouping toggle, per-folder counts, and executing Import Approved with four-layer overrides',
+      (tester) async {
+        tester.view.physicalSize = const Size(1360, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: false),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/album_a/01 - Opening.flac',
+            fileName: '01 - Opening.flac',
+            fallbackTitle: 'Opening',
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            duration: 210.0,
+            rawTitle: 'Opening',
+            rawArtist: 'Yorushika; Suis',
+            rawArtists: const ['Yorushika; Suis'],
+            rawAlbum: 'Plagiarism',
+          ),
+          TrackProbeMetadata(
+            sourcePath: '/music/album_b/02 - Finale.wav',
+            fileName: '02 - Finale.wav',
+            fallbackTitle: 'Finale',
+            format: 'WAV',
+            sampleRate: 44100,
+            bitDepth: 16,
+            duration: 185.0,
+            rawTitle: 'Finale',
+            rawArtist: 'New Composer',
+            rawArtists: const ['New Composer'],
+            rawAlbum: 'Encore',
+          ),
+        ], commonRoot: '/music');
+
+        final importedCalls =
+            <({String sourcePath, ImportEmbeddedFlags flags})>[];
+        var batchCompleteCount = 0;
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              libraryContext: KnownLibraryContext(
+                artistNames: const ['Yorushika'],
+              ),
+              aiSettingsController: settingsCtrl,
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async {
+                    importedCalls.add((sourcePath: sourcePath, flags: flags));
+                    return Track(
+                      id: 'tr_${importedCalls.length}',
+                      title: flags.titleOverride ?? 'Track',
+                      artistName: flags.artistsOverride?.first.name ?? 'Artist',
+                      albumTitle: flags.albumOverride ?? 'Album',
+                      durationMs: 200000,
+                      format: 'FLAC',
+                      sampleRate: 48000,
+                      bitDepth: 24,
+                      pcmHash: 'hash_${importedCalls.length}',
+                    );
+                  },
+              onBatchComplete: (count) async {
+                batchCompleteCount = count;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Per-folder summary bar visible with folder grouping enabled by default
+        expect(
+          find.byKey(const Key('import_workspace_folder_summary')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('album_a'), findsWidgets);
+        expect(find.textContaining('album_b'), findsWidgets);
+
+        // Toggle to Flat View via single canonical MetadataParserView switch
+        expect(
+          find.byKey(const Key('import_workspace_toggle_group_btn')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_group_folder_switch')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('import_workspace_folder_summary')),
+          findsNothing,
+        );
+
+        // Bottom bar shows approved count and new artist estimate
+        expect(
+          find.byKey(const Key('import_workspace_bottom_bar')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('import_workspace_approved_count')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('import_workspace_new_artists_count')),
+          findsOneWidget,
+        );
+
+        // Edit Work and Track # fields on first track so overrides are exercised
+        final workInput = find
+            .byKey(
+              const Key('metadata_work_input_/music/album_a/01 - Opening.flac'),
+            )
+            .first;
+        await tester.ensureVisible(workInput);
+        await tester.enterText(workInput, 'Plagiarism Suite');
+
+        final trackNumInput = find
+            .byKey(
+              const Key(
+                'metadata_track_num_input_/music/album_a/01 - Opening.flac',
+              ),
+            )
+            .first;
+        await tester.ensureVisible(trackNumInput);
+        await tester.enterText(trackNumInput, '1');
+        await tester.pumpAndSettle();
+
+        // Execute Import Approved
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(importedCalls.length, 2);
+        expect(batchCompleteCount, 2);
+        expect(queueCtrl.pendingCount, 0);
+        expect(queueCtrl.importedCount, 2);
+
+        // Verify four-layer overrides on first track
+        final firstCall = importedCalls.firstWhere(
+          (c) => c.sourcePath == '/music/album_a/01 - Opening.flac',
+        );
+        expect(firstCall.flags.titleOverride, 'Opening');
+        expect(firstCall.flags.albumOverride, 'Plagiarism');
+        expect(firstCall.flags.workOverride, 'Plagiarism Suite');
+        expect(firstCall.flags.trackNumberOverride, 1);
+        expect(firstCall.flags.artistsOverride, isNotNull);
+        expect(firstCall.flags.artistsOverride!.length, 2);
+        expect(firstCall.flags.artistsOverride![0].name, 'Yorushika');
+        expect(firstCall.flags.artistsOverride![0].position, 0);
+        expect(firstCall.flags.artistsOverride![1].name, 'Suis');
+        expect(firstCall.flags.artistsOverride![1].role, 'main');
+        expect(firstCall.flags.artistsOverride![1].position, 1);
+      },
+    );
+
+    testWidgets(
+      'renders cleanly across compact (380px), tablet (768px), and desktop (1280px) viewports and disposes cleanly',
+      (tester) async {
+        addTearDown(tester.view.reset);
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/folder/track.flac',
+            fileName: 'track.flac',
+            fallbackTitle: 'Test Track',
+            format: 'FLAC',
+            sampleRate: 44100,
+            bitDepth: 16,
+            rawTitle: 'Test Track',
+            rawArtists: const ['Test Artist'],
+          ),
+        ]);
+
+        for (final size in const [
+          Size(380, 760),
+          Size(768, 900),
+          Size(1280, 900),
+        ]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+
+          await tester.pumpWidget(
+            _wrap(
+              width: null,
+              height: null,
+              child: ImportWorkspace(queueController: queueCtrl),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
+
+        await tester.pumpWidget(
+          _wrap(width: null, height: null, child: const SizedBox.shrink()),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Finding 5a: failed import renders per-item importError details in ImportWorkspace',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/bad/corrupt.flac',
+            fileName: 'corrupt.flac',
+            fallbackTitle: 'Corrupt Track',
+            rawTitle: 'Corrupt Track',
+            rawArtists: const ['Artist'],
+          ),
+        ]);
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async {
+                    throw Exception('Disk full while hashing PCM stream');
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('Disk full while hashing PCM stream'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Finding 5b: unmounting mid-import still marks item imported and invokes onBatchComplete',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/album/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: 'Track 1',
+            rawTitle: 'Track 1',
+            rawArtists: const ['Artist 1'],
+          ),
+        ]);
+
+        final importCompleter = Completer<Track>();
+        var batchCompleteCalls = 0;
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) => importCompleter.future,
+              onBatchComplete: (count) async {
+                batchCompleteCalls += count;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Start import (now in-flight)
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pump();
+        expect(queueCtrl.items.single.status, ImportItemStatus.importing);
+
+        // Unmount ImportWorkspace while import is in-flight
+        await tester.pumpWidget(
+          _wrap(width: null, height: null, child: const SizedBox.shrink()),
+        );
+        await tester.pump();
+
+        // Complete the import future after unmount
+        importCompleter.complete(
+          const Track(
+            id: 'tr_1',
+            title: 'Track 1',
+            artistName: 'Artist 1',
+            albumTitle: 'Album',
+            durationMs: 1000,
+            format: 'FLAC',
+            sampleRate: 44100,
+            bitDepth: 16,
+            pcmHash: 'h1',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(queueCtrl.items.single.status, ImportItemStatus.imported);
+        expect(batchCompleteCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'Finding 5c: Revert to Raw Tag sends null overrides instead of stale container tags',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/album/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: 'Opening',
+            rawTitle: 'Opening',
+            rawArtist: 'Yorushika; Suis',
+            rawArtists: const ['Yorushika; Suis'],
+            rawAlbum: 'Plagiarism',
+          ),
+        ]);
+
+        ImportEmbeddedFlags? capturedFlags;
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async {
+                    capturedFlags = flags;
+                    return const Track(
+                      id: 'tr_1',
+                      title: 'Opening',
+                      artistName: 'Yorushika; Suis',
+                      albumTitle: 'Plagiarism',
+                      durationMs: 1000,
+                      format: 'FLAC',
+                      sampleRate: 44100,
+                      bitDepth: 16,
+                      pcmHash: 'h1',
+                    );
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Revert to Raw Tag
+        await tester.tap(
+          find
+              .byKey(const Key('metadata_revert_row_/music/album/01.flac'))
+              .first,
+        );
+        await tester.pumpAndSettle();
+
+        // Execute Import Approved
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(capturedFlags, isNotNull);
+        expect(capturedFlags!.titleOverride, isNull);
+        expect(capturedFlags!.albumOverride, isNull);
+        expect(capturedFlags!.workOverride, isNull);
+        expect(capturedFlags!.trackNumberOverride, isNull);
+        expect(capturedFlags!.artistsOverride, isNull);
+        expect(capturedFlags!.aliasesToRecord, isNull);
+      },
+    );
+
+    test(
+      'Finding 11: ImportQueueController resets commonRoot when queue becomes empty via removeItem or clearCompleted',
+      () {
+        final ctrl = ImportQueueController();
+        addTearDown(ctrl.dispose);
+
+        ctrl.enqueuePaths(
+          ['/music/a/01.flac'],
+          commonRoot: '/music',
+          startProbing: false,
+        );
+        expect(ctrl.commonRoot, '/music');
+
+        ctrl.removeItem('/music/a/01.flac');
+        expect(ctrl.commonRoot, isNull);
+
+        ctrl.enqueuePaths(
+          ['/music/b/02.flac'],
+          commonRoot: '/music',
+          startProbing: false,
+        );
+        ctrl.setItemStatus('/music/b/02.flac', ImportItemStatus.imported);
+        ctrl.clearCompleted();
+        expect(ctrl.commonRoot, isNull);
+      },
+    );
+
+    testWidgets(
+      'Spec §4.4: AI detected_aliases and track_number flow into ImportTrack aliasesToRecord and trackNumberOverride',
+      (tester) async {
+        tester.view.physicalSize = const Size(1360, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/jp/04 - Song.flac',
+            fileName: '04 - Song.flac',
+            fallbackTitle: 'Song',
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            rawTitle: '04 - Song',
+            rawArtist: 'ヨルシカ',
+            rawArtists: const ['ヨルシカ'],
+            rawAlbum: 'Plagiarism',
+          ),
+        ], commonRoot: '/music');
+
+        ImportEmbeddedFlags? capturedFlags;
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              aiSettingsController: settingsCtrl,
+              customParserExecutor: (batch, ct) async => [
+                ParsedMetadataProposal(
+                  itemId: batch.first.itemId,
+                  title: 'Song',
+                  album: 'Plagiarism',
+                  trackNumber: 4,
+                  artists: const [
+                    ProposedArtistCredit(
+                      name: 'Yorushika',
+                      role: ArtistCreditRole.main,
+                    ),
+                  ],
+                  detectedAliases: const [
+                    DetectedAliasProposal(
+                      alias: 'ヨルシカ',
+                      canonicalName: 'Yorushika',
+                      note: 'Japanese name',
+                    ),
+                  ],
+                  reasoning: 'Matched known Japanese alias.',
+                ),
+              ],
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async {
+                    capturedFlags = flags;
+                    return const Track(
+                      id: 'tr_ai_1',
+                      title: 'Song',
+                      artistName: 'Yorushika',
+                      albumTitle: 'Plagiarism',
+                      durationMs: 180000,
+                      format: 'FLAC',
+                      sampleRate: 48000,
+                      bitDepth: 24,
+                      pcmHash: 'h_ai_1',
+                    );
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Run AI Parse
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        // Execute Import Approved
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(capturedFlags, isNotNull);
+        expect(capturedFlags!.trackNumberOverride, 4);
+        expect(capturedFlags!.aliasesToRecord, isNotNull);
+        expect(capturedFlags!.aliasesToRecord!.length, 1);
+        expect(capturedFlags!.aliasesToRecord!.single.aliasName, 'ヨルシカ');
+        expect(
+          capturedFlags!.aliasesToRecord!.single.canonicalArtistName,
+          'Yorushika',
+        );
+      },
+    );
+
+    testWidgets(
+      'Track # 0 is filtered out and never sent as trackNumberOverride: 0',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/album/00.flac',
+            fileName: '00.flac',
+            fallbackTitle: 'Intro',
+            rawTitle: 'Intro',
+            rawArtists: const ['Artist'],
+            rawAlbum: 'Album',
+          ),
+        ]);
+
+        ImportEmbeddedFlags? capturedFlags;
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async {
+                    capturedFlags = flags;
+                    return const Track(
+                      id: 'tr_zero',
+                      title: 'Edited Intro',
+                      artistName: 'Artist',
+                      albumTitle: 'Album',
+                      durationMs: 1000,
+                      format: 'FLAC',
+                      sampleRate: 44100,
+                      bitDepth: 16,
+                      pcmHash: 'h_zero',
+                    );
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger explicit overrides via Title, and enter 0 in Track #
+        final titleInput = find
+            .byKey(const Key('metadata_title_input_/music/album/00.flac'))
+            .first;
+        await tester.enterText(titleInput, 'Edited Intro');
+
+        final trackNumInput = find
+            .byKey(const Key('metadata_track_num_input_/music/album/00.flac'))
+            .first;
+        await tester.enterText(trackNumInput, '0');
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(capturedFlags, isNotNull);
+        expect(capturedFlags!.titleOverride, 'Edited Intro');
+        expect(capturedFlags!.trackNumberOverride, isNull);
+      },
+    );
+
+    testWidgets(
+      'displays error states for unavailable pickers, missing or empty folders, and probe failures',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onPickFilesWithStatus: () async =>
+                  (pickerAvailable: false, paths: const <String>[]),
+              onPickDirectoryWithStatus: () async =>
+                  (pickerAvailable: false, path: null),
+              onInspectPathKind: (path) async => path.endsWith('.flac')
+                  ? LocalPathKind.file
+                  : LocalPathKind.directory,
+              onScanDirectory:
+                  (
+                    dirPath, {
+                    bool includeSubfolders = true,
+                    int maxSubfolderDepth = 8,
+                  }) async {
+                    if (dirPath == '/missing') {
+                      return const DirectoryScanResult(
+                        directoryExists: false,
+                        audioPaths: <String>[],
+                      );
+                    }
+                    return const DirectoryScanResult(
+                      directoryExists: true,
+                      audioPaths: <String>[],
+                    );
+                  },
+              onProbeTrack:
+                  ({
+                    required String sourcePath,
+                    bool includeCoverThumbnail = false,
+                  }) async {
+                    throw Exception('Unsupported container header');
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Unavailable file picker
+        await tester.tap(
+          find.byKey(const Key('import_workspace_add_files_btn')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('No native file dialog available'),
+          findsOneWidget,
+        );
+
+        // 2. Unavailable folder picker
+        await tester.tap(
+          find.byKey(const Key('import_workspace_add_folder_btn')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('No native folder dialog available'),
+          findsOneWidget,
+        );
+
+        // 3. Missing folder via manual path
+        final pathInput = find
+            .byKey(const Key('import_workspace_manual_path_input'))
+            .first;
+        await tester.enterText(pathInput, '/missing');
+        await tester.tap(
+          find.byKey(const Key('import_workspace_manual_path_add_btn')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Folder not found: /missing'),
+          findsOneWidget,
+        );
+
+        // 4. Empty folder via manual path
+        await tester.enterText(pathInput, '/empty_dir');
+        await tester.tap(
+          find.byKey(const Key('import_workspace_manual_path_add_btn')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('No supported audio files found in /empty_dir'),
+          findsOneWidget,
+        );
+
+        // 5. Probe failure for queued audio file
+        await tester.enterText(pathInput, '/music/broken.flac');
+        await tester.tap(
+          find.byKey(const Key('import_workspace_manual_path_add_btn')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Unsupported container header'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('renders cleanly in Light Mode without exceptions', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final queueCtrl = ImportQueueController();
+      addTearDown(queueCtrl.dispose);
+
+      queueCtrl.enqueueProbedItems([
+        TrackProbeMetadata(
+          sourcePath: '/music/album_a/01 - Opening.flac',
+          fileName: '01 - Opening.flac',
+          fallbackTitle: 'Opening',
+          format: 'FLAC',
+          sampleRate: 48000,
+          bitDepth: 24,
+          rawTitle: 'Opening',
+          rawArtists: const ['Yorushika'],
+          rawAlbum: 'Plagiarism',
+        ),
+      ], commonRoot: '/music');
+
+      await tester.pumpWidget(
+        _wrap(
+          width: null,
+          height: null,
+          themeMode: ThemeMode.light,
+          child: ImportWorkspace(queueController: queueCtrl),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('import_workspace')), findsOneWidget);
+      expect(
+        find.byKey(const Key('import_workspace_bottom_bar')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'High #3: multi-value rawArtists on clean Tier 0 emits artistsOverride, and clearing rawAlbum/artists disables embedded fallback',
+      (tester) async {
+        tester.view.physicalSize = const Size(1360, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/multi/01 - Duet.flac',
+            fileName: '01 - Duet.flac',
+            fallbackTitle: 'Duet',
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            rawTitle: 'Duet',
+            rawArtist: 'Artist A; Artist B',
+            rawArtists: const ['Artist A', 'Artist B'],
+            rawAlbum: 'Original Album',
+          ),
+          TrackProbeMetadata(
+            sourcePath: '/music/clear/02 - Solo.flac',
+            fileName: '02 - Solo.flac',
+            fallbackTitle: 'Solo',
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            rawTitle: 'Solo',
+            rawArtist: 'Solo Artist',
+            rawArtists: const ['Solo Artist'],
+            rawAlbum: 'Unwanted Album',
+          ),
+        ], commonRoot: '/music');
+
+        final capturedByPath = <String, ImportEmbeddedFlags>{};
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              libraryContext: KnownLibraryContext(
+                artistNames: const ['Artist A', 'Artist B', 'Solo Artist'],
+              ),
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async {
+                    capturedByPath[sourcePath] = flags;
+                    return Track(
+                      id: 'tr_${capturedByPath.length}',
+                      title: flags.titleOverride ?? 'Track',
+                      artistName: '',
+                      albumTitle: flags.albumOverride ?? '',
+                      durationMs: 120000,
+                      format: 'FLAC',
+                      sampleRate: 48000,
+                      bitDepth: 24,
+                      pcmHash: 'h_${capturedByPath.length}',
+                    );
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Clear rawAlbum and remove the sole artist on track 2
+        final albumInput2 = find
+            .byKey(
+              const Key('metadata_album_input_/music/clear/02 - Solo.flac'),
+            )
+            .first;
+        await tester.ensureVisible(albumInput2);
+        await tester.enterText(albumInput2, '');
+        await tester.pumpAndSettle();
+
+        final artistChip2 = find.byKey(
+          const Key(
+            'metadata_artist_chip_/music/clear/02 - Solo.flac_solo artist',
+          ),
+        );
+        await tester.ensureVisible(artistChip2);
+        final removeIcon2 = find.descendant(
+          of: artistChip2,
+          matching: find.byType(Icon),
+        );
+        await tester.tap(removeIcon2);
+        await tester.pumpAndSettle();
+
+        // Execute Import Approved
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pumpAndSettle();
+
+        // Track 1: clean Tier 0 native multi-value rawArtists MUST emit artistsOverride
+        final multiFlags = capturedByPath['/music/multi/01 - Duet.flac']!;
+        expect(multiFlags.artistsOverride, isNotNull);
+        expect(
+          multiFlags.artistsOverride!.map((a) => a.name).toList(),
+          equals(['Artist A', 'Artist B']),
+        );
+        expect(multiFlags.importEmbeddedArtist, isTrue);
+
+        // Track 2: cleared rawAlbum and cleared artists disable embedded flags and pass null overrides
+        final clearFlags = capturedByPath['/music/clear/02 - Solo.flac']!;
+        expect(clearFlags.importEmbeddedAlbum, isFalse);
+        expect(clearFlags.albumOverride, isNull);
+        expect(clearFlags.importEmbeddedArtist, isFalse);
+        expect(clearFlags.artistsOverride, isNull);
+      },
+    );
+
+    testWidgets(
+      'High #12a: Import Approved is disabled during active AI parse and snapshots drafts during batch import',
+      (tester) async {
+        tester.view.physicalSize = const Size(1360, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/race/01 - Track One.flac',
+            fileName: '01 - Track One.flac',
+            fallbackTitle: 'Track One',
+            rawTitle: '01 - Track One',
+            rawArtist: 'Yorushika; Suis',
+            rawArtists: const ['Yorushika; Suis'],
+            rawAlbum: 'Plagiarism',
+          ),
+          TrackProbeMetadata(
+            sourcePath: '/music/race/02 - Track Two.flac',
+            fileName: '02 - Track Two.flac',
+            fallbackTitle: 'Track Two',
+            rawTitle: '02 - Track Two',
+            rawArtist: 'Yorushika',
+            rawArtists: const ['Yorushika'],
+            rawAlbum: 'Plagiarism',
+          ),
+        ], commonRoot: '/music');
+
+        final aiGate = Completer<void>();
+        final importGate1 = Completer<Track>();
+        final importedFlagsByPath = <String, ImportEmbeddedFlags>{};
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              aiSettingsController: settingsCtrl,
+              customParserExecutor: (batch, ct) async {
+                await aiGate.future;
+                return [
+                  for (final item in batch)
+                    ParsedMetadataProposal(
+                      itemId: item.itemId,
+                      title: 'AI ${item.rawTitle}',
+                      album: item.rawAlbum,
+                      artists: const [
+                        ProposedArtistCredit(
+                          name: 'Yorushika',
+                          role: ArtistCreditRole.main,
+                        ),
+                      ],
+                    ),
+                ];
+              },
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async {
+                    importedFlagsByPath[sourcePath] = flags;
+                    if (sourcePath == '/music/race/01 - Track One.flac') {
+                      return importGate1.future;
+                    }
+                    return const Track(
+                      id: 'tr_2',
+                      title: 'Track Two',
+                      artistName: 'Yorushika',
+                      albumTitle: 'Plagiarism',
+                      durationMs: 120000,
+                      format: 'FLAC',
+                      sampleRate: 48000,
+                      bitDepth: 24,
+                      pcmHash: 'h_2',
+                    );
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Start AI parse -> Import Approved must be disabled while parsing
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+          warnIfMissed: false,
+        );
+        await tester.pump();
+        expect(importedFlagsByPath, isEmpty);
+
+        // Finish AI parse -> Import Approved re-enables
+        aiGate.complete();
+        await tester.pumpAndSettle();
+
+        // Start batch import (blocks on track 1)
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pump();
+        expect(
+          importedFlagsByPath.containsKey('/music/race/01 - Track One.flac'),
+          isTrue,
+        );
+
+        // Mutate queueController draft for track 2 mid-import -> snapshot must isolate it
+        final liveDraft2 =
+            queueCtrl.draftsByPath['/music/race/02 - Track Two.flac'];
+        expect(liveDraft2, isNotNull);
+        final originalTitle2 = liveDraft2!.title;
+        liveDraft2.title = 'Mutated Mid-Import Title';
+        liveDraft2.approved = false;
+
+        importGate1.complete(
+          const Track(
+            id: 'tr_1',
+            title: 'AI 01 - Track One',
+            artistName: 'Yorushika',
+            albumTitle: 'Plagiarism',
+            durationMs: 120000,
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            pcmHash: 'h_1',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Track 2 was still imported using the pre-import snapshot, not the mutated draft
+        expect(
+          importedFlagsByPath.containsKey('/music/race/02 - Track Two.flac'),
+          isTrue,
+        );
+        expect(
+          importedFlagsByPath['/music/race/02 - Track Two.flac']!.titleOverride,
+          isNot('Mutated Mid-Import Title'),
+        );
+        expect(originalTitle2, 'AI 02 - Track Two');
+        expect(
+          importedFlagsByPath['/music/race/02 - Track Two.flac']!.titleOverride,
+          'AI 02 - Track Two',
+        );
+      },
+    );
+
+    testWidgets(
+      'Finding 6: probing status row does not overflow at 360px narrow viewport when isProbing is true',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(enabled: false),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        queueCtrl.enqueuePaths(
+          const ['/music/narrow_viewport/01 - Probing Track.flac'],
+          commonRoot: '/music',
+          startProbing: true,
+        );
+        expect(queueCtrl.items.single.isProbing, isTrue);
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              libraryContext: KnownLibraryContext(),
+              aiSettingsController: settingsCtrl,
+              onProbeTrack:
+                  ({
+                    required String sourcePath,
+                    bool includeCoverThumbnail = true,
+                  }) => Completer<TrackProbeMetadata>().future,
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async => throw UnimplementedError(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.textContaining('Probing container metadata (1 remaining)...'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'I #5: ImportWorkspace listens to aiSettingsController for groupByTopLevelFolder until user toggles manually',
+      (tester) async {
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          initialSettings: const AiAssistantSettings(
+            groupByTopLevelFolder: true,
+          ),
+          persistToSharedPreferences: false,
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              libraryContext: KnownLibraryContext(),
+              aiSettingsController: settingsCtrl,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        bool isGrouped() => tester
+            .widget<MetadataParserView>(find.byType(MetadataParserView))
+            .groupByTopLevelFolder;
+        expect(isGrouped(), isTrue);
+
+        // Controller updates -> workspace follows while user hasn't manually toggled.
+        await settingsCtrl.updateSettings(
+          settingsCtrl.settings.copyWith(groupByTopLevelFolder: false),
+        );
+        await tester.pumpAndSettle();
+        expect(isGrouped(), isFalse);
+
+        // User manually toggles back to grouped -> subsequent controller changes do not override.
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_group_folder_switch')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(isGrouped(), isTrue);
+
+        await settingsCtrl.updateSettings(
+          settingsCtrl.settings.copyWith(groupByTopLevelFolder: false),
+        );
+        await tester.pumpAndSettle();
+        expect(isGrouped(), isTrue);
+      },
+    );
+
+    testWidgets(
+      'II-D #7 & #8: manual path inspection lock preserves new input and batch import cancel reports canceled count',
+      (tester) async {
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+        final inspectCompleter = Completer<LocalPathKind>();
+        var inspectCalls = 0;
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              libraryContext: KnownLibraryContext(),
+              onInspectPathKind: (path) {
+                inspectCalls++;
+                return inspectCompleter.future;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final pathInput = find
+            .byKey(const Key('import_workspace_manual_path_input'))
+            .first;
+        await tester.enterText(pathInput, '/music/first.flac');
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('import_workspace_manual_path_add_btn')).first,
+        );
+        await tester.pump();
+        expect(inspectCalls, 1);
+
+        // While inspecting, typing a new path and submitting again is locked (no 2nd inspect call)
+        // and completing the 1st inspection must NOT clear the newly typed path.
+        await tester.enterText(pathInput, '/music/second.flac');
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('import_workspace_manual_path_add_btn')).first,
+        );
+        await tester.pump();
+        expect(inspectCalls, 1);
+
+        inspectCompleter.complete(LocalPathKind.file);
+        await tester.pumpAndSettle();
+        expect(queueCtrl.items.map((e) => e.sourcePath), ['/music/first.flac']);
+        final editable = tester.widget<EditableText>(
+          find.descendant(of: pathInput, matching: find.byType(EditableText)),
+        );
+        expect(editable.controller.text, '/music/second.flac');
+
+        // Batch import canceled summary includes canceled count even when failed == 0.
+        final queueCtrl2 = ImportQueueController();
+        addTearDown(queueCtrl2.dispose);
+        queueCtrl2.enqueuePaths([
+          '/music/a.flac',
+          '/music/b.flac',
+        ], startProbing: false);
+        final importCompleter = Completer<Track>();
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl2,
+              libraryContext: KnownLibraryContext(),
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) {
+                    if (sourcePath == '/music/a.flac') {
+                      return importCompleter.future;
+                    }
+                    return Future.value(
+                      Track(
+                        id: 'trk-b',
+                        title: 'B',
+                        artistName: 'Artist',
+                        albumTitle: 'Album',
+                        durationMs: 1000,
+                      ),
+                    );
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pump();
+        // Cancel while first track is importing -> second track gets marked canceled.
+        await tester.tap(
+          find.byKey(const Key('import_workspace_cancel_import_btn')).first,
+        );
+        await tester.pump();
+        importCompleter.complete(
+          Track(
+            id: 'trk-a',
+            title: 'A',
+            artistName: 'Artist',
+            albumTitle: 'Album',
+            durationMs: 1000,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Imported 1 track (1 cancelled).'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'P1-4: enqueueing multiple folders computes longest common directory prefix and preserves folder grouping',
+      (tester) async {
+        tester.view.physicalSize = const Size(1360, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/album_a/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: 'Track A',
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            rawTitle: 'Track A',
+            rawArtists: const ['Artist A'],
+            rawAlbum: 'Album A',
+          ),
+        ], commonRoot: '/music/album_a');
+        expect(queueCtrl.commonRoot, '/music/album_a');
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/album_b/02.flac',
+            fileName: '02.flac',
+            fallbackTitle: 'Track B',
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            rawTitle: 'Track B',
+            rawArtists: const ['Artist B'],
+            rawAlbum: 'Album B',
+          ),
+        ], commonRoot: '/music/album_b');
+        expect(queueCtrl.commonRoot, '/music');
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(queueController: queueCtrl),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('import_workspace_folder_summary')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('album_a'), findsWidgets);
+        expect(find.textContaining('album_b'), findsWidgets);
+      },
+    );
+
+    test(
+      'P1-4: ImportQueueController commonRoot handles boundary segments, disjoint roots, and ignores duplicate enqueues',
+      () {
+        final ctrl = ImportQueueController();
+        addTearDown(ctrl.dispose);
+
+        // Segment-boundary-aware prefix: /music/a and /music/ab -> /music (not /music/a)
+        ctrl.enqueuePaths(
+          ['/music/a/01.flac'],
+          commonRoot: '/music/a',
+          startProbing: false,
+        );
+        expect(ctrl.commonRoot, '/music/a');
+
+        // Duplicate path with different commonRoot must NOT overwrite _commonRoot
+        final dupAdded = ctrl.enqueuePaths(
+          ['/music/a/01.flac'],
+          commonRoot: '/other/root',
+          startProbing: false,
+        );
+        expect(dupAdded, isEmpty);
+        expect(ctrl.commonRoot, '/music/a');
+
+        // Duplicate via enqueueProbedItems must NOT overwrite _commonRoot
+        ctrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/a/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: '01',
+          ),
+        ], commonRoot: '/other/probed_root');
+        expect(ctrl.commonRoot, '/music/a');
+
+        // Boundary-aware LCP with /music/ab -> /music
+        ctrl.enqueuePaths(
+          ['/music/ab/02.flac'],
+          commonRoot: '/music/ab',
+          startProbing: false,
+        );
+        expect(ctrl.commonRoot, '/music');
+
+        // Disjoint roots sharing only '/' -> null
+        ctrl.enqueuePaths(
+          ['/audio/c/03.flac'],
+          commonRoot: '/audio/c',
+          startProbing: false,
+        );
+        expect(ctrl.commonRoot, isNull);
+
+        // Windows drive paths with different drives -> null
+        final winCtrl = ImportQueueController();
+        addTearDown(winCtrl.dispose);
+        winCtrl.enqueuePaths(
+          [r'C:\Music\AlbumA\01.flac'],
+          commonRoot: r'C:\Music\AlbumA',
+          startProbing: false,
+        );
+        winCtrl.enqueuePaths(
+          [r'C:\Music\AlbumB\02.flac'],
+          commonRoot: r'C:\Music\AlbumB',
+          startProbing: false,
+        );
+        expect(winCtrl.commonRoot, 'C:/Music');
+
+        winCtrl.enqueuePaths(
+          [r'D:\Music\AlbumC\03.flac'],
+          commonRoot: r'D:\Music\AlbumC',
+          startProbing: false,
+        );
+        expect(winCtrl.commonRoot, isNull);
+      },
+    );
+
+    testWidgets(
+      'P1-5a: swapping queueController while probe is in flight discards stale write-back, clears in-flight marker, and does not corrupt new controller',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final ctrlA = ImportQueueController();
+        final ctrlB = ImportQueueController();
+        addTearDown(ctrlA.dispose);
+        addTearDown(ctrlB.dispose);
+
+        ctrlA.enqueuePaths(['/music/shared.flac'], startProbing: true);
+        ctrlB.enqueuePaths(['/music/shared.flac'], startProbing: false);
+
+        final probeCompleter = Completer<TrackProbeMetadata>();
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: ctrlA,
+              onProbeTrack:
+                  ({
+                    required String sourcePath,
+                    bool includeCoverThumbnail = false,
+                  }) => probeCompleter.future,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Swap to ctrlB while probe for ctrlA is still in flight
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: ctrlB,
+              onProbeTrack:
+                  ({
+                    required String sourcePath,
+                    bool includeCoverThumbnail = false,
+                  }) => probeCompleter.future,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Complete the in-flight probe
+        probeCompleter.complete(
+          TrackProbeMetadata(
+            sourcePath: '/music/shared.flac',
+            fileName: 'shared.flac',
+            fallbackTitle: 'Probed For A',
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            rawTitle: 'Probed For A',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Stale probe from swapped-out controller is discarded and in-flight marker cleared;
+        // new controller was not corrupted
+        expect(ctrlA.isProbeInFlight('/music/shared.flac'), isFalse);
+        expect(ctrlA.items.single.isProbing, isTrue);
+        expect(ctrlA.items.single.probe, isNull);
+        expect(ctrlA.items.single.probeError, isNull);
+        expect(ctrlB.items.single.probe, isNull);
+        expect(ctrlB.items.single.probeError, isNull);
+      },
+    );
+
+    testWidgets(
+      'P1-5b: setting onProbeTrack to null mid-batch discards stale write-back cleanly without TypeError, and restoring it re-probes with fresh results across remaining items',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueuePaths([
+          '/music/batch/01.flac',
+          '/music/batch/02.flac',
+          '/music/batch/03.flac',
+        ], startProbing: true);
+
+        final firstProbeCompleter = Completer<TrackProbeMetadata>();
+        final probedPaths = <String>[];
+        var track01Calls = 0;
+
+        Future<TrackProbeMetadata> probeCallback({
+          required String sourcePath,
+          bool includeCoverThumbnail = false,
+        }) {
+          probedPaths.add(sourcePath);
+          if (sourcePath == '/music/batch/01.flac') {
+            track01Calls++;
+            if (track01Calls == 1) {
+              return firstProbeCompleter.future;
+            }
+            return Future.value(
+              TrackProbeMetadata(
+                sourcePath: sourcePath,
+                fileName: '01.flac',
+                fallbackTitle: 'Fresh Track 01',
+                format: 'FLAC',
+                sampleRate: 44100,
+                bitDepth: 16,
+                rawTitle: 'Fresh Track 01',
+              ),
+            );
+          }
+          if (sourcePath == '/music/batch/02.flac') {
+            return Future.value(
+              TrackProbeMetadata(
+                sourcePath: sourcePath,
+                fileName: '02.flac',
+                fallbackTitle: 'Track 2',
+                format: 'FLAC',
+                sampleRate: 44100,
+                bitDepth: 16,
+                rawTitle: 'Track 2',
+              ),
+            );
+          }
+          return Future.value(
+            TrackProbeMetadata(
+              sourcePath: sourcePath,
+              fileName: '03.flac',
+              fallbackTitle: 'Track 3',
+              format: 'FLAC',
+              sampleRate: 44100,
+              bitDepth: 16,
+              rawTitle: 'Track 3',
+            ),
+          );
+        }
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onProbeTrack: probeCallback,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(probedPaths, ['/music/batch/01.flac']);
+
+        // Remove onProbeTrack while first probe is still in flight
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onProbeTrack: null,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Complete stale first probe -> must NOT fail with TypeError or write stale result
+        firstProbeCompleter.complete(
+          TrackProbeMetadata(
+            sourcePath: '/music/batch/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: 'Stale Track 01',
+            format: 'FLAC',
+            sampleRate: 44100,
+            bitDepth: 16,
+            rawTitle: 'Stale Track 01',
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Stale probe completion after detaching onProbeTrack is discarded cleanly without TypeError
+        expect(queueCtrl.isProbeInFlight('/music/batch/01.flac'), isFalse);
+        expect(queueCtrl.items[0].isProbing, isTrue);
+        expect(queueCtrl.items[0].probe, isNull);
+        expect(queueCtrl.items[0].probeError, isNull);
+        expect(queueCtrl.items[1].isProbing, isTrue);
+        expect(queueCtrl.items[1].probe, isNull);
+        expect(queueCtrl.items[1].probeError, isNull);
+        expect(queueCtrl.items[2].isProbing, isTrue);
+        expect(queueCtrl.items[2].probe, isNull);
+        expect(queueCtrl.items[2].probeError, isNull);
+
+        // Restore onProbeTrack from null to non-null -> probing resumes cleanly with fresh results
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onProbeTrack: probeCallback,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(probedPaths, [
+          '/music/batch/01.flac',
+          '/music/batch/01.flac',
+          '/music/batch/02.flac',
+          '/music/batch/03.flac',
+        ]);
+        expect(queueCtrl.items[0].isProbing, isFalse);
+        expect(queueCtrl.items[0].probe?.rawTitle, 'Fresh Track 01');
+        expect(queueCtrl.items[0].probeError, isNull);
+        expect(queueCtrl.items[1].isProbing, isFalse);
+        expect(queueCtrl.items[1].probe?.rawTitle, 'Track 2');
+        expect(queueCtrl.items[1].probeError, isNull);
+        expect(queueCtrl.items[2].isProbing, isFalse);
+        expect(queueCtrl.items[2].probe?.rawTitle, 'Track 3');
+        expect(queueCtrl.items[2].probeError, isNull);
+      },
+    );
+    testWidgets(
+      'Audit HIGH #1a: unmounting and remounting ImportWorkspace with pending probe avoids concurrent duplicate dispatch, discards stale write-back, and re-probes cleanly',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueuePaths(['/music/pending/01.flac'], startProbing: true);
+
+        final staleCompleter = Completer<TrackProbeMetadata>();
+        final freshCompleter = Completer<TrackProbeMetadata>();
+        final probeCounts = <String, int>{};
+
+        Future<TrackProbeMetadata> probeCallback({
+          required String sourcePath,
+          bool includeCoverThumbnail = false,
+        }) {
+          final count = (probeCounts[sourcePath] ?? 0) + 1;
+          probeCounts[sourcePath] = count;
+          return count == 1 ? staleCompleter.future : freshCompleter.future;
+        }
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onProbeTrack: probeCallback,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(probeCounts['/music/pending/01.flac'], 1);
+        expect(queueCtrl.isProbeInFlight('/music/pending/01.flac'), isTrue);
+
+        // Unmount ImportWorkspace while probe is still pending
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        // Remount ImportWorkspace with the same queueController
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onProbeTrack: probeCallback,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Must NOT dispatch a concurrent duplicate probeTrack while first probe is still in-flight
+        expect(probeCounts['/music/pending/01.flac'], 1);
+
+        // Complete the stale unmounted probe: write-back is discarded and in-flight clears,
+        // allowing the remounted workspace to dispatch a fresh probe.
+        staleCompleter.complete(
+          TrackProbeMetadata(
+            sourcePath: '/music/pending/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: '01',
+            rawTitle: 'Stale Track',
+            rawArtist: 'Stale Artist',
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(probeCounts['/music/pending/01.flac'], 2);
+        expect(queueCtrl.isProbeInFlight('/music/pending/01.flac'), isTrue);
+        expect(queueCtrl.items.single.probe, isNull);
+
+        // Complete the fresh probe and verify it populates the item cleanly
+        freshCompleter.complete(
+          TrackProbeMetadata(
+            sourcePath: '/music/pending/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: '01',
+            rawTitle: 'Fresh Track',
+            rawArtist: 'Artist A',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(probeCounts['/music/pending/01.flac'], 2);
+        expect(queueCtrl.isProbeInFlight('/music/pending/01.flac'), isFalse);
+        expect(queueCtrl.items.single.isProbing, isFalse);
+        expect(queueCtrl.items.single.probe?.rawTitle, 'Fresh Track');
+      },
+    );
+
+    testWidgets(
+      'H4: stale in-flight probe completion after removeItem + re-enqueue is ignored and fresh probe populates item',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        const path = '/music/race/01.flac';
+        queueCtrl.enqueuePaths([path], startProbing: true);
+
+        final firstCompleter = Completer<TrackProbeMetadata>();
+        final secondCompleter = Completer<TrackProbeMetadata>();
+        var probeCallCount = 0;
+
+        Future<TrackProbeMetadata> probeCallback({
+          required String sourcePath,
+          bool includeCoverThumbnail = false,
+        }) {
+          probeCallCount++;
+          return probeCallCount == 1
+              ? firstCompleter.future
+              : secondCompleter.future;
+        }
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onProbeTrack: probeCallback,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(probeCallCount, 1);
+        expect(queueCtrl.isProbeInFlight(path), isTrue);
+
+        // Remove item while first probe is still pending, then re-enqueue same path
+        queueCtrl.removeItem(path);
+        expect(queueCtrl.isProbeInFlight(path), isFalse);
+        queueCtrl.enqueuePaths([path], startProbing: true);
+        await tester.pump();
+
+        // Complete the stale first probe -> must be ignored, and second probe starts
+        firstCompleter.complete(
+          TrackProbeMetadata(
+            sourcePath: path,
+            fileName: '01.flac',
+            fallbackTitle: 'Stale',
+            rawTitle: 'Stale Probe 1',
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(probeCallCount, 2);
+        expect(queueCtrl.items.single.isProbing, isTrue);
+        expect(queueCtrl.items.single.probe, isNull);
+        expect(queueCtrl.isProbeInFlight(path), isTrue);
+
+        // Complete the fresh second probe -> item receives fresh metadata
+        secondCompleter.complete(
+          TrackProbeMetadata(
+            sourcePath: path,
+            fileName: '01.flac',
+            fallbackTitle: 'Fresh',
+            rawTitle: 'Fresh Probe 2',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(queueCtrl.isProbeInFlight(path), isFalse);
+        expect(queueCtrl.items.single.isProbing, isFalse);
+        expect(queueCtrl.items.single.probe?.rawTitle, 'Fresh Probe 2');
+        expect(queueCtrl.items.single.probeError, isNull);
+      },
+    );
+
+    testWidgets(
+      'M6: top-bar controls are disabled during active AI parsing and during active import',
+      (tester) async {
+        tester.view.physicalSize = const Size(1360, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/done.flac',
+            fileName: 'done.flac',
+            fallbackTitle: 'Done',
+            rawTitle: 'Done',
+            rawArtist: 'Artist A',
+            rawAlbum: 'Album A',
+          ),
+          TrackProbeMetadata(
+            sourcePath: '/music/ambiguous.flac',
+            fileName: 'ambiguous.flac',
+            fallbackTitle: 'Ambiguous',
+            rawTitle: 'Track 01 (feat. Guest)',
+            rawArtist: 'Artist A; Guest',
+            rawArtists: const ['Artist A; Guest'],
+            rawAlbum: 'Album A',
+          ),
+        ], commonRoot: '/music');
+        queueCtrl.setItemStatus('/music/done.flac', ImportItemStatus.imported);
+
+        final parseCompleter = Completer<List<ParsedMetadataProposal>>();
+        final importCompleter = Completer<Track>();
+        var pickFilesCalls = 0;
+        var pickDirCalls = 0;
+        var inspectCalls = 0;
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              aiSettingsController: settingsCtrl,
+              onPickFilesWithStatus: () async {
+                pickFilesCalls++;
+                return (pickerAvailable: true, paths: const <String>[]);
+              },
+              onPickDirectoryWithStatus: () async {
+                pickDirCalls++;
+                return (pickerAvailable: true, path: null);
+              },
+              onInspectPathKind: (path) async {
+                inspectCalls++;
+                return LocalPathKind.file;
+              },
+              customParserExecutor: (batch, ct) => parseCompleter.future,
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) => importCompleter.future,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter text in manual path field before parsing starts
+        await tester.enterText(
+          find.byKey(const Key('import_workspace_manual_path_input')).first,
+          '/music/extra.flac',
+        );
+        await tester.pump();
+
+        // Start AI parse -> _isParsing becomes true
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pump();
+
+        // Tapping top-bar controls while parsing must be no-ops
+        await tester.tap(
+          find.byKey(const Key('import_workspace_add_files_btn')).first,
+          warnIfMissed: false,
+        );
+        await tester.tap(
+          find.byKey(const Key('import_workspace_add_folder_btn')).first,
+          warnIfMissed: false,
+        );
+        await tester.tap(
+          find.byKey(const Key('import_workspace_manual_path_add_btn')).first,
+          warnIfMissed: false,
+        );
+        await tester.tap(
+          find.byKey(const Key('import_workspace_clear_completed_btn')).first,
+          warnIfMissed: false,
+        );
+        await tester.tap(
+          find.byKey(const Key('import_workspace_clear_all_btn')).first,
+          warnIfMissed: false,
+        );
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_group_folder_switch')).first,
+          warnIfMissed: false,
+        );
+        await tester.pump();
+
+        expect(pickFilesCalls, 0);
+        expect(pickDirCalls, 0);
+        expect(inspectCalls, 0);
+        expect(queueCtrl.importedCount, 1);
+        expect(queueCtrl.items.length, 2);
+        expect(
+          tester
+              .widget<MetadataParserView>(find.byType(MetadataParserView))
+              .groupByTopLevelFolder,
+          isTrue,
+        );
+        final manualInputDuringParse = tester.widget<ShadInput>(
+          find.descendant(
+            of: find
+                .byKey(const Key('import_workspace_manual_path_input'))
+                .first,
+            matching: find.byType(ShadInput),
+          ),
+        );
+        expect(manualInputDuringParse.enabled, isFalse);
+
+        // Complete AI parse -> controls unlock
+        parseCompleter.complete(const []);
+        await tester.pumpAndSettle();
+
+        // Start batch import -> _isImporting becomes true
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pump();
+
+        // Group switch and Clear Queue must also be locked during active import
+        await tester.tap(
+          find.byKey(const Key('import_workspace_clear_all_btn')).first,
+          warnIfMissed: false,
+        );
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_group_folder_switch')).first,
+          warnIfMissed: false,
+        );
+        await tester.pump();
+        expect(queueCtrl.items.length, 2);
+        expect(
+          tester
+              .widget<MetadataParserView>(find.byType(MetadataParserView))
+              .groupByTopLevelFolder,
+          isTrue,
+        );
+
+        // Finish import cleanly
+        importCompleter.complete(
+          const Track(
+            id: 'trk-done',
+            title: 'Ambiguous',
+            artistName: 'Artist A',
+            albumTitle: 'Album A',
+            durationMs: 1000,
+          ),
+        );
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'H4: already-imported track is locked and excluded from paid AI parsing when new track is staged',
+      (tester) async {
+        tester.view.physicalSize = const Size(1360, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        final settingsCtrl = AiAssistantSettingsController(
+          secretStore: InMemorySecretStore(),
+          persistToSharedPreferences: false,
+          initialSettings: const AiAssistantSettings(
+            enabled: true,
+            triageEnabled: false,
+          ),
+        );
+        addTearDown(settingsCtrl.dispose);
+
+        const trackAPath = '/music/album_a/01 - Track A.flac';
+        const trackBPath = '/music/album_b/02 - Track B.flac';
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: trackAPath,
+            fileName: '01 - Track A.flac',
+            fallbackTitle: 'Track A',
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            rawTitle: '01 - Track A',
+            rawArtist: 'Artist A feat. Guest A',
+            rawArtists: const ['Artist A feat. Guest A'],
+            rawAlbum: 'Album A',
+          ),
+        ], commonRoot: '/music');
+
+        final parsedItemIds = <String>[];
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              aiSettingsController: settingsCtrl,
+              customParserExecutor: (batch, ct) async {
+                parsedItemIds.addAll(batch.map((e) => e.itemId));
+                return [
+                  for (final item in batch)
+                    ParsedMetadataProposal(
+                      itemId: item.itemId,
+                      title: 'Parsed ${item.rawTitle}',
+                      album: item.rawAlbum,
+                      artists: const [
+                        ProposedArtistCredit(
+                          name: 'Normalized Artist',
+                          role: ArtistCreditRole.main,
+                        ),
+                      ],
+                    ),
+                ];
+              },
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async => Track(
+                    id: 'tr_$sourcePath',
+                    title: flags.titleOverride ?? 'Track',
+                    artistName: 'Artist',
+                    albumTitle: 'Album',
+                    durationMs: 180000,
+                    format: 'FLAC',
+                    sampleRate: 48000,
+                    bitDepth: 24,
+                    pcmHash: 'hash_$sourcePath',
+                  ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Complete importing Track A
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(queueCtrl.items.single.status, ImportItemStatus.imported);
+
+        // 2. Stage Track B without clearing completed items
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: trackBPath,
+            fileName: '02 - Track B.flac',
+            fallbackTitle: 'Track B',
+            format: 'FLAC',
+            sampleRate: 48000,
+            bitDepth: 24,
+            rawTitle: '02 - Track B',
+            rawArtist: 'Artist B feat. Guest B',
+            rawArtists: const ['Artist B feat. Guest B'],
+            rawAlbum: 'Album B',
+          ),
+        ], commonRoot: '/music');
+        await tester.pumpAndSettle();
+
+        // Track A's inputs and approval checkbox must be disabled
+        final trackATitleInput = tester.widget<LyraInput>(
+          find.byKey(const Key('metadata_title_input_$trackAPath')).first,
+        );
+        expect(trackATitleInput.enabled, isFalse);
+
+        final trackACheckbox = tester.widget<ShadCheckbox>(
+          find.byKey(const Key('metadata_approve_checkbox_$trackAPath')).last,
+        );
+        expect(trackACheckbox.enabled, isFalse);
+
+        // Track B's inputs and approval checkbox must remain enabled
+        final trackBTitleInput = tester.widget<LyraInput>(
+          find.byKey(const Key('metadata_title_input_$trackBPath')).first,
+        );
+        expect(trackBTitleInput.enabled, isTrue);
+
+        final trackBCheckbox = tester.widget<ShadCheckbox>(
+          find.byKey(const Key('metadata_approve_checkbox_$trackBPath')).last,
+        );
+        expect(trackBCheckbox.enabled, isTrue);
+
+        // 3. Click Parse with AI -> customParserExecutor receives ONLY Track B
+        await tester.tap(
+          find.byKey(const Key('metadata_parser_run_ai_button')).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(parsedItemIds, equals([trackBPath]));
+      },
+    );
+
+    testWidgets(
+      'M7: remounting ImportWorkspace while import is in flight keeps Import Approved disabled and blocks duplicate import',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/album/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: 'Track 1',
+            rawTitle: 'Track 1',
+            rawArtists: const ['Artist 1'],
+          ),
+          TrackProbeMetadata(
+            sourcePath: '/music/album/02.flac',
+            fileName: '02.flac',
+            fallbackTitle: 'Track 2',
+            rawTitle: 'Track 2',
+            rawArtists: const ['Artist 2'],
+          ),
+        ]);
+
+        final firstImportCompleter = Completer<Track>();
+        final importCalls = <String>[];
+
+        Future<Track> handleImport({
+          required String sourcePath,
+          required ImportEmbeddedFlags flags,
+        }) {
+          importCalls.add(sourcePath);
+          return firstImportCompleter.future;
+        }
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onImportTrackWithOptions: handleImport,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Start import -> Track 1 is in flight
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pump();
+        expect(importCalls, equals(['/music/album/01.flac']));
+        expect(queueCtrl.isImporting, isTrue);
+
+        // Unmount ImportWorkspace while Track 1 is still in flight
+        await tester.pumpWidget(
+          _wrap(width: null, height: null, child: const SizedBox.shrink()),
+        );
+        await tester.pump();
+
+        // Remount ImportWorkspace with the same ImportQueueController
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onImportTrackWithOptions: handleImport,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Import Approved must remain disabled and cannot trigger a duplicate import
+        final importBtn = tester.widget<LyraButton>(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        expect(importBtn.onPressed, isNull);
+
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+          warnIfMissed: false,
+        );
+        await tester.pump();
+        expect(importCalls, equals(['/music/album/01.flac']));
+
+        // Complete the in-flight import cleanly
+        firstImportCompleter.complete(
+          const Track(
+            id: 'tr_1',
+            title: 'Track 1',
+            artistName: 'Artist 1',
+            albumTitle: 'Album',
+            durationMs: 1000,
+            format: 'FLAC',
+            sampleRate: 44100,
+            bitDepth: 16,
+            pcmHash: 'h1',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(queueCtrl.isImporting, isFalse);
+      },
+    );
+
+    test(
+      'Wave 2A #1 & #5: ImportQueueController O(1) index stays consistent and markProbeStarted/clearProbeInFlight notify listeners',
+      () {
+        final ctrl = ImportQueueController();
+        addTearDown(ctrl.dispose);
+
+        var notifyCount = 0;
+        ctrl.addListener(() => notifyCount++);
+
+        ctrl.enqueuePaths(const ['/m/a.flac', '/m/b.flac', '/m/c.flac']);
+        expect(ctrl.items.length, 3);
+
+        // markProbeStarted notifies listeners immediately so hasActiveWork flips true
+        final beforeMark = notifyCount;
+        final tokA = ctrl.markProbeStarted('/m/a.flac');
+        expect(ctrl.hasActiveWork, isTrue);
+        expect(notifyCount, greaterThan(beforeMark));
+
+        // clearProbeInFlight notifies listeners when removing an in-flight probe
+        final beforeClear = notifyCount;
+        ctrl.clearProbeInFlight('/m/a.flac', probeToken: tokA);
+        expect(ctrl.hasActiveWork, isFalse);
+        expect(notifyCount, greaterThan(beforeClear));
+
+        // Remove middle item and verify O(1) index updates for remaining items
+        ctrl.removeItem('/m/b.flac');
+        expect(ctrl.items.map((e) => e.sourcePath), ['/m/a.flac', '/m/c.flac']);
+        ctrl.setItemStatus('/m/c.flac', ImportItemStatus.imported);
+        expect(ctrl.items.last.status, ImportItemStatus.imported);
+        ctrl.clearCompleted();
+        expect(ctrl.items.map((e) => e.sourcePath), ['/m/a.flac']);
+        ctrl.setProbeError('/m/a.flac', 'bad header');
+        expect(ctrl.items.single.probeError, 'bad header');
+        ctrl.retryProbe('/m/a.flac');
+        expect(ctrl.items.single.probeError, isNull);
+        expect(ctrl.items.single.isProbing, isTrue);
+      },
+    );
+
+    testWidgets(
+      'Wave 2A #2: endImportRun stays active until onBatchComplete finishes and surfaces reload errors',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/a/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: 'Track 1',
+            rawTitle: 'Track 1',
+            rawArtists: const ['Artist 1'],
+          ),
+        ]);
+
+        final reloadCompleter = Completer<void>();
+        bool? wasImportingDuringReload;
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onImportTrackWithOptions:
+                  ({
+                    required String sourcePath,
+                    required ImportEmbeddedFlags flags,
+                  }) async => const Track(
+                    id: 'tr_1',
+                    title: 'Track 1',
+                    artistName: 'Artist 1',
+                    albumTitle: 'Album',
+                    durationMs: 1000,
+                    format: 'FLAC',
+                    sampleRate: 44100,
+                    bitDepth: 16,
+                    pcmHash: 'h1',
+                  ),
+              onBatchComplete: (count) async {
+                wasImportingDuringReload = queueCtrl.isImporting;
+                await reloadCompleter.future;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pump();
+
+        // Import run must still be active while onBatchComplete is awaiting
+        expect(wasImportingDuringReload, isTrue);
+        expect(queueCtrl.isImporting, isTrue);
+
+        // Fail catalog reload -> error must be surfaced and isImporting cleared
+        reloadCompleter.completeError(Exception('Catalog DB busy'));
+        await tester.pumpAndSettle();
+
+        expect(queueCtrl.isImporting, isFalse);
+        expect(find.textContaining('Catalog DB busy'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Wave 2A #3: Clear Queue, per-item Remove, probe-failed Retry/Remove, and +N more failed',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+
+        var probeAttempts = 0;
+        queueCtrl.enqueuePaths(const ['/music/bad.flac', '/music/bad2.flac']);
+        queueCtrl.setProbeError('/music/bad.flac', 'Corrupt header');
+        queueCtrl.setProbeError('/music/bad2.flac', 'Truncated file');
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onProbeTrack:
+                  ({
+                    required String sourcePath,
+                    bool includeCoverThumbnail = false,
+                  }) async {
+                    probeAttempts++;
+                    return TrackProbeMetadata(
+                      sourcePath: sourcePath,
+                      fileName: 'bad.flac',
+                      fallbackTitle: 'Recovered',
+                      rawTitle: 'Recovered',
+                      rawArtists: const ['Artist'],
+                    );
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Retry bad.flac -> succeeds and moves into diff list
+        await tester.tap(
+          find
+              .byKey(const Key('import_workspace_retry_probe_/music/bad.flac'))
+              .first,
+        );
+        await tester.pumpAndSettle();
+        expect(probeAttempts, 1);
+        expect(
+          find.byKey(const Key('metadata_diff_row_/music/bad.flac')),
+          findsOneWidget,
+        );
+
+        // Remove bad2.flac from probe error row
+        await tester.tap(
+          find
+              .byKey(
+                const Key('import_workspace_remove_probe_/music/bad2.flac'),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        expect(queueCtrl.items.length, 1);
+
+        // Per-item Remove button in MetadataParserView removes bad.flac
+        await tester.tap(
+          find.byKey(const Key('metadata_remove_row_/music/bad.flac')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(queueCtrl.items, isEmpty);
+
+        // Enqueue 5 failed import items -> renders '+2 more failed'
+        queueCtrl.enqueueProbedItems([
+          for (var i = 1; i <= 5; i++)
+            TrackProbeMetadata(
+              sourcePath: '/music/f$i.flac',
+              fileName: 'f$i.flac',
+              fallbackTitle: 'F$i',
+              rawTitle: 'F$i',
+              rawArtists: const ['A'],
+            ),
+        ]);
+        for (var i = 1; i <= 5; i++) {
+          queueCtrl.setItemStatus(
+            '/music/f$i.flac',
+            ImportItemStatus.failed,
+            importError: 'Disk full $i',
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('import_workspace_failed_more_count')),
+          findsOneWidget,
+        );
+        expect(find.text('+2 more failed'), findsOneWidget);
+
+        // Clear Queue button clears everything
+        await tester.tap(
+          find.byKey(const Key('import_workspace_clear_all_btn')).first,
+        );
+        await tester.pumpAndSettle();
+        expect(queueCtrl.items, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Wave 2A #5: importEmbeddedTitle=false is not bypassed when another field changes, and remount preserves progress & Cancel',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/a/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: 'Orig Title',
+            rawTitle: 'Orig Title',
+            rawAlbum: 'Orig Album',
+            rawArtists: const ['Orig Artist'],
+          ),
+          TrackProbeMetadata(
+            sourcePath: '/music/a/02.flac',
+            fileName: '02.flac',
+            fallbackTitle: 'Track 2',
+            rawTitle: 'Track 2',
+            rawArtists: const ['Artist 2'],
+          ),
+        ]);
+        // Disable embedded title & artist on track 1
+        queueCtrl.items.first.flags = const ImportEmbeddedFlags(
+          importEmbeddedTitle: false,
+          importEmbeddedArtist: false,
+          importEmbeddedAlbum: true,
+        );
+
+        final capturedFlags = <String, ImportEmbeddedFlags>{};
+        final firstCompleter = Completer<Track>();
+
+        Future<Track> handleImport({
+          required String sourcePath,
+          required ImportEmbeddedFlags flags,
+        }) {
+          capturedFlags[sourcePath] = flags;
+          if (sourcePath == '/music/a/01.flac') {
+            return firstCompleter.future;
+          }
+          return Future.value(
+            const Track(
+              id: 'tr_2',
+              title: 'Track 2',
+              artistName: 'Artist 2',
+              albumTitle: 'Album',
+              durationMs: 1000,
+              format: 'FLAC',
+              sampleRate: 44100,
+              bitDepth: 16,
+              pcmHash: 'h2',
+            ),
+          );
+        }
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onImportTrackWithOptions: handleImport,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Edit ONLY Album on track 1 (Title and Artist unchanged)
+        await tester.enterText(
+          find.byKey(const Key('metadata_album_input_/music/a/01.flac')),
+          'Edited Album',
+        );
+        await tester.pump();
+
+        // Start import
+        await tester.tap(
+          find.byKey(const Key('import_workspace_import_approved_btn')).first,
+        );
+        await tester.pump();
+
+        // Verify track 1 flags: albumOverride set, titleOverride & artistsOverride MUST be null
+        final f1 = capturedFlags['/music/a/01.flac']!;
+        expect(f1.importEmbeddedTitle, isFalse);
+        expect(f1.titleOverride, isNull);
+        expect(f1.importEmbeddedArtist, isFalse);
+        expect(f1.artistsOverride, isNull);
+        expect(f1.albumOverride, 'Edited Album');
+
+        // Unmount & remount mid-import -> progress and Cancel button preserved on controller
+        await tester.pumpWidget(
+          _wrap(width: null, height: null, child: const SizedBox.shrink()),
+        );
+        await tester.pump();
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              onImportTrackWithOptions: handleImport,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Importing 0 / 2...'), findsOneWidget);
+        expect(
+          find.byKey(const Key('import_workspace_cancel_import_btn')).first,
+          findsOneWidget,
+        );
+
+        // Tap Cancel on remounted widget -> track 2 gets canceled
+        await tester.tap(
+          find.byKey(const Key('import_workspace_cancel_import_btn')).first,
+        );
+        await tester.pump();
+        firstCompleter.complete(
+          const Track(
+            id: 'tr_1',
+            title: 'Orig Title',
+            artistName: 'Orig Artist',
+            albumTitle: 'Edited Album',
+            durationMs: 1000,
+            format: 'FLAC',
+            sampleRate: 44100,
+            bitDepth: 16,
+            pcmHash: 'h1',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(queueCtrl.items[0].status, ImportItemStatus.imported);
+        expect(queueCtrl.items[1].status, ImportItemStatus.canceled);
+      },
+    );
+
+    testWidgets(
+      'Lifecycle #1: updating libraryContext in didUpdateWidget defers approval stats update without build-phase FlutterError',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final queueCtrl = ImportQueueController();
+        addTearDown(queueCtrl.dispose);
+        queueCtrl.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/a/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: 'Say It',
+            rawTitle: 'Say It',
+            rawArtists: const ['Yorushika'],
+          ),
+        ]);
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              libraryContext: KnownLibraryContext.empty,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('import_workspace_new_artists_count')),
+          findsOneWidget,
+        );
+        expect(find.text('1 new artist'), findsOneWidget);
+
+        // Update libraryContext so Yorushika is now known -> stats change from 1 to 0 new artists.
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(
+              queueController: queueCtrl,
+              libraryContext: KnownLibraryContext(artistNames: ['Yorushika']),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('0 new artists'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Wave 1D #4: ImportWorkspace syncs _isParsing when queueController swaps in didUpdateWidget',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final ctrlIdle = ImportQueueController();
+        final ctrlParsing = ImportQueueController()..setParsing(true);
+        addTearDown(() {
+          ctrlIdle.dispose();
+          ctrlParsing.dispose();
+        });
+
+        ctrlIdle.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/a/01.flac',
+            fileName: '01.flac',
+            fallbackTitle: 'Track 1',
+            rawTitle: 'Track 1',
+            rawArtists: const ['Artist 1'],
+          ),
+        ]);
+        ctrlParsing.enqueueProbedItems([
+          TrackProbeMetadata(
+            sourcePath: '/music/b/02.flac',
+            fileName: '02.flac',
+            fallbackTitle: 'Track 2',
+            rawTitle: 'Track 2',
+            rawArtists: const ['Artist 2'],
+          ),
+        ]);
+
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(queueController: ctrlIdle),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('import_workspace_clear_all_btn')).first,
+              )
+              .onPressed,
+          isNotNull,
+        );
+
+        // Swap to a queueController that is already parsing -> controls lock immediately
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(queueController: ctrlParsing),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('import_workspace_clear_all_btn')).first,
+              )
+              .onPressed,
+          isNull,
+        );
+
+        // Swap back to idle controller -> controls unlock
+        await tester.pumpWidget(
+          _wrap(
+            width: null,
+            height: null,
+            child: ImportWorkspace(queueController: ctrlIdle),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<LyraButton>(
+                find.byKey(const Key('import_workspace_clear_all_btn')).first,
+              )
+              .onPressed,
+          isNotNull,
         );
       },
     );
