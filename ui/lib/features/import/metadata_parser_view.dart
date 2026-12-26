@@ -1581,32 +1581,60 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     );
 
     final flatEntries = _buildFlatDiffEntries();
+    final controlsCard = _buildControlsCard(
+      tokens: tokens,
+      candidatesCount: candidates.length,
+      triageProfile: triageProfile,
+      parserProfile: parserProfile,
+      estimate: estimate,
+    );
+    final statusBanner = AnimatedSize(
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : LyraAnimation.normal,
+      curve: LyraAnimation.defaultCurve,
+      alignment: Alignment.topCenter,
+      child: _buildProgressOrErrorBanner(tokens),
+    );
 
-    final listContent = _activeItems.isEmpty
-        ? _buildEmptyState(tokens)
-        : _buildGroupedDiffList(tokens, flatEntries);
+    if (widget.shrinkWrap) {
+      final listContent = _activeItems.isEmpty
+          ? _buildEmptyState(tokens)
+          : _buildGroupedDiffList(tokens, flatEntries);
+      return Column(
+        key: const Key('metadata_parser_view'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          controlsCard,
+          statusBanner,
+          const SizedBox(height: LyraSpacing.md),
+          listContent,
+        ],
+      );
+    }
 
-    return Column(
+    return CustomScrollView(
       key: const Key('metadata_parser_view'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _buildControlsCard(
-          tokens: tokens,
-          candidatesCount: candidates.length,
-          triageProfile: triageProfile,
-          parserProfile: parserProfile,
-          estimate: estimate,
+      physics: const ClampingScrollPhysics(),
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              controlsCard,
+              statusBanner,
+              const SizedBox(height: LyraSpacing.md),
+            ],
+          ),
         ),
-        AnimatedSize(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : LyraAnimation.normal,
-          curve: LyraAnimation.defaultCurve,
-          alignment: Alignment.topCenter,
-          child: _buildProgressOrErrorBanner(tokens),
-        ),
-        const SizedBox(height: LyraSpacing.md),
-        if (widget.shrinkWrap) listContent else Expanded(child: listContent),
+        if (_activeItems.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: _buildEmptyState(tokens),
+          )
+        else
+          _buildGroupedDiffSliverList(tokens, flatEntries),
       ],
     );
   }
@@ -2353,6 +2381,80 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     _TrackRowEntry() => 'track_entry_${entry.draft.probeItem.itemId}',
   };
 
+  Widget _buildDiffEntryWidget(LyraThemeTokens tokens, _DiffListEntry entry) {
+    final entryKey = ValueKey<String>(_diffEntryKeyValue(entry));
+    return switch (entry) {
+      _GroupHeaderEntry() => Padding(
+        key: entryKey,
+        padding: EdgeInsets.only(
+          top: entry.isFirstGroup ? 0.0 : LyraSpacing.md,
+          bottom: LyraSpacing.xs,
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Row(
+            key: Key('metadata_parser_group_${entry.groupKey}'),
+            children: [
+              Icon(LucideIcons.folder, size: 14.0, color: tokens.textMuted),
+              const SizedBox(width: LyraSpacing.xs),
+              Expanded(
+                child: Text(
+                  entry.groupKey,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: LyraTypography.small(
+                    tokens,
+                  ).copyWith(fontWeight: FontWeight.w600, color: tokens.text),
+                ),
+              ),
+              const SizedBox(width: LyraSpacing.xs),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: constraints.maxWidth * 0.4,
+                ),
+                child: Text(
+                  '${entry.trackCount} track${entry.trackCount == 1 ? '' : 's'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: LyraTypography.small(tokens).copyWith(
+                    color: tokens.textMuted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      _TrackRowEntry() => Padding(
+        key: entryKey,
+        padding: const EdgeInsets.only(bottom: LyraSpacing.sm),
+        child: _buildDiffRowCard(tokens, entry.draft),
+      ),
+    };
+  }
+
+  Widget _buildGroupedDiffSliverList(
+    LyraThemeTokens tokens,
+    List<_DiffListEntry> flatEntries,
+  ) {
+    final indexByKey = <String, int>{
+      for (var i = 0; i < flatEntries.length; i++)
+        _diffEntryKeyValue(flatEntries[i]): i,
+    };
+    return SliverList.builder(
+      key: const Key('metadata_parser_diff_list'),
+      itemCount: flatEntries.length,
+      findChildIndexCallback: (Key key) {
+        if (key is ValueKey<String>) {
+          return indexByKey[key.value];
+        }
+        return null;
+      },
+      itemBuilder: (context, index) =>
+          _buildDiffEntryWidget(tokens, flatEntries[index]),
+    );
+  }
+
   Widget _buildGroupedDiffList(
     LyraThemeTokens tokens,
     List<_DiffListEntry> flatEntries,
@@ -2363,10 +2465,9 @@ class _MetadataParserViewState extends State<MetadataParserView> {
     };
     return ListView.builder(
       key: const Key('metadata_parser_diff_list'),
-      shrinkWrap: widget.shrinkWrap,
-      physics: widget.shrinkWrap
-          ? const NeverScrollableScrollPhysics()
-          : const ClampingScrollPhysics(),
+      primary: false,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
       itemCount: flatEntries.length,
       findChildIndexCallback: (Key key) {
         if (key is ValueKey<String>) {
@@ -2374,59 +2475,8 @@ class _MetadataParserViewState extends State<MetadataParserView> {
         }
         return null;
       },
-      itemBuilder: (context, index) {
-        final entry = flatEntries[index];
-        final entryKey = ValueKey<String>(_diffEntryKeyValue(entry));
-        return switch (entry) {
-          _GroupHeaderEntry() => Padding(
-            key: entryKey,
-            padding: EdgeInsets.only(
-              top: entry.isFirstGroup ? 0.0 : LyraSpacing.md,
-              bottom: LyraSpacing.xs,
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) => Row(
-                key: Key('metadata_parser_group_${entry.groupKey}'),
-                children: [
-                  Icon(LucideIcons.folder, size: 14.0, color: tokens.textMuted),
-                  const SizedBox(width: LyraSpacing.xs),
-                  Expanded(
-                    child: Text(
-                      entry.groupKey,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: LyraTypography.small(tokens).copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: tokens.text,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: LyraSpacing.xs),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: constraints.maxWidth * 0.4,
-                    ),
-                    child: Text(
-                      '${entry.trackCount} track${entry.trackCount == 1 ? '' : 's'}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: LyraTypography.small(tokens).copyWith(
-                        color: tokens.textMuted,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          _TrackRowEntry() => Padding(
-            key: entryKey,
-            padding: const EdgeInsets.only(bottom: LyraSpacing.sm),
-            child: _buildDiffRowCard(tokens, entry.draft),
-          ),
-        };
-      },
+      itemBuilder: (context, index) =>
+          _buildDiffEntryWidget(tokens, flatEntries[index]),
     );
   }
 
