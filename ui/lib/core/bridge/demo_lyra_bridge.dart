@@ -346,7 +346,16 @@ class DemoLyraBridge implements LyraBridge {
         final table = (params['table'] ?? '').toString();
         final rows = _rowsForTable(table);
         final columns = rows.isEmpty ? const <String>[] : rows.first.keys.toList();
-        return _ok({'table': table, 'columns': columns, ..._page(rows, params, columns)});
+        final paged = _page(rows, params, columns);
+        return _ok({
+          'table': table,
+          'columns': columns,
+          'rows': paged['items'],
+          'total': paged['total_count'],
+          'table_total': rows.length,
+          'offset': paged['offset'],
+          'limit': paged['limit'],
+        });
       case 'audio.get_state':
         return _ok({
           'state': 'STOPPED',
@@ -379,6 +388,8 @@ class DemoLyraBridge implements LyraBridge {
   }
 
   List<Map<String, dynamic>> _filterLibraryTracks(Map<String, dynamic> params) {
+    final tagId = (params['tag_id'] ?? '').toString();
+    if (tagId.isNotEmpty) return const [];
     final artistId = (params['artist_id'] ?? '').toString();
     final albumId = (params['album_id'] ?? '').toString();
     final workId = (params['work_id'] ?? '').toString();
