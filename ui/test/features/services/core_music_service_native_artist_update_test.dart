@@ -3,10 +3,12 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/core/bridge/lyra_bridge.dart';
-import '../../helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/features/models/models.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
+
+import '../../helpers/native_test_bridge.dart';
+import '../../helpers/stub_lyra_bridge.dart';
 
 class _NativeRecordingBridge implements LyraBridge {
   final List<Map<String, dynamic>> calls = [];
@@ -186,67 +188,7 @@ class _NativeRecordingBridge implements LyraBridge {
   }
 }
 
-class _FailingMockBridgeWrapper implements LyraBridge {
-  final MockLyraBridge inner;
-  final Set<String> failCommands;
-  int trackCoverFetches = 0;
-
-  _FailingMockBridgeWrapper(this.inner, {this.failCommands = const {}});
-
-  @override
-  bool get isMockMode => true;
-
-  @override
-  bool get isInitialized => inner.isInitialized;
-
-  @override
-  Stream<Map<String, dynamic>> get events => inner.events;
-
-  @override
-  Future<void> initialize({
-    String? storageRoot,
-    String? dynamicLibraryPath,
-  }) => inner.initialize(
-    storageRoot: storageRoot,
-    dynamicLibraryPath: dynamicLibraryPath,
-  );
-
-  @override
-  Future<void> dispose() => inner.dispose();
-
-  @override
-  Future<Map<String, dynamic>> rawDispatch(
-    Map<dynamic, dynamic> requestPayload,
-  ) => inner.rawDispatch(requestPayload);
-
-  @override
-  Future<Map<String, dynamic>> listAudioDevices() => inner.listAudioDevices();
-
-  @override
-  Future<Map<String, dynamic>> setAudioOutputDevice(String deviceId) =>
-      inner.setAudioOutputDevice(deviceId);
-
-  @override
-  Future<Map<String, dynamic>> executeCommand(
-    String command, [
-    Map<String, dynamic>? params,
-  ]) async {
-    if (command == 'GetTrackCover') {
-      trackCoverFetches += 1;
-    }
-    if (failCommands.contains(command)) {
-      return {
-        'code': 500,
-        'status': 'error',
-        'error': {
-          'type': 'DatabaseError',
-          'message': 'Simulated $command failure in mock mode',
-        },
-      };
-    }
-    return inner.executeCommand(command, params);
-  }
-}
+String _hex64(String char) => List.filled(64, char).join();
 
 void main() {
   group('CoreMusicService native mode artist persistence fix', () {
@@ -616,23 +558,80 @@ void main() {
     );
 
     test(
-      'mock updateTrack throws PartialTrackUpdateException and invalidates cover cache when relation sync fails after UpdateTrack succeeds',
+      'stub updateTrack throws PartialTrackUpdateException and invalidates cover cache when relation sync fails after UpdateTrack succeeds',
       () async {
-        final inner = MockLyraBridge(playbackTickInterval: Duration.zero);
-        await inner.initialize();
-        addTearDown(inner.dispose);
+        final bridge = StubLyraBridge(isMockMode: true);
+        await bridge.initialize();
+        addTearDown(bridge.dispose);
 
-        final bridge = _FailingMockBridgeWrapper(
-          inner,
-          failCommands: const {'track.set_artists'},
+        var trackCoverFetches = 0;
+        const original = Track(
+          id: 'trk-stub-1',
+          pcmHash: 'pcm-stub-1',
+          title: 'Original Stub Title',
+          artistName: 'Old Stub Artist',
         );
+        bridge.onCommand('GetTrackCover', (_) {
+          trackCoverFetches += 1;
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'image_hash': 'img-$trackCoverFetches',
+              'file_hash': 'file-$trackCoverFetches',
+              'mime_type': 'image/jpeg',
+              'width': 500,
+              'height': 500,
+            },
+          };
+        });
+        bridge.onCommand(
+          'UpdateTrack',
+          (params) => {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'id': params['id'],
+              'pcm_hash': original.pcmHash,
+              'title': params['title'],
+            },
+          },
+        );
+        bridge.onCommand(
+          'track.get_artists',
+          (_) => {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'track_id': original.id,
+              'artists': [
+                {
+                  'artist_id': 'art-stub-1',
+                  'name': 'Old Stub Artist',
+                  'role': 'main',
+                  'position': 0,
+                },
+              ],
+            },
+          },
+        );
+        bridge.onCommand(
+          'track.set_artists',
+          (_) => {
+            'code': 500,
+            'status': 'error',
+            'error': {
+              'type': 'DatabaseError',
+              'message': 'Simulated track.set_artists failure in mock mode',
+            },
+          },
+        );
+
         final service = CoreMusicService(bridge: bridge);
-        final tracks = await service.getTracks();
-        final original = tracks.first;
 
         // Prime track cover cache.
         await service.getTrackCover(original.id);
-        expect(bridge.trackCoverFetches, 1);
+        expect(trackCoverFetches, 1);
 
         PartialTrackUpdateException? caught;
         try {
@@ -660,97 +659,49 @@ void main() {
         expect(caught.artistsSynced, isFalse);
         expect(caught.cause, isA<LyraBridgeException>());
 
-        // Cover cache must still be invalidated via try/finally in mock mode.
+        // Cover cache must still be invalidated via try/finally.
         await service.getTrackCover(original.id);
-        expect(bridge.trackCoverFetches, 2);
+        expect(trackCoverFetches, 2);
       },
     );
 
     test(
-      'H7: mock updateTrack with syncAlbumRelation: false preserves album projection and does not latch _album_overridden',
+      'H6: updateTrack rethrows non-404 errors from getTrackArtists',
       () async {
-        final bridge = MockLyraBridge(playbackTickInterval: Duration.zero);
+        final bridge = StubLyraBridge(isMockMode: true);
         await bridge.initialize();
         addTearDown(bridge.dispose);
 
-        final service = CoreMusicService(bridge: bridge);
-        final tracks = await service.getTracks();
-        final original = tracks.firstWhere(
-          (t) => (t.albumTitle ?? '').isNotEmpty,
+        const target = Track(
+          id: 'trk-h6',
+          pcmHash: 'pcm-h6',
+          title: 'Initial H6',
         );
-        final originalAlbumTitle = original.albumTitle;
-        final originalTrackNumber = original.trackNumber;
-        final originalDiscNumber = original.discNumber;
-
-        final updated = await service.updateTrack(
-          original.copyWith(
-            title: 'Scalar Title Only Edit',
-            albumTitle: 'Should Be Ignored Album',
-            trackNumber: 99,
-            discNumber: 9,
-          ),
-          syncAlbumRelation: false,
+        bridge.onCommand(
+          'UpdateTrack',
+          (params) => {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'id': target.id,
+              'pcm_hash': target.pcmHash,
+              'title': params['title'],
+            },
+          },
         );
-
-        expect(updated.title, 'Scalar Title Only Edit');
-        expect(updated.albumTitle, originalAlbumTitle);
-        expect(updated.trackNumber, originalTrackNumber);
-        expect(updated.discNumber, originalDiscNumber);
-
-        final reloaded = await service.trackRepository.getTrack(original.id);
-        expect(reloaded.albumTitle, originalAlbumTitle);
-        expect(reloaded.trackNumber, originalTrackNumber);
-        expect(reloaded.discNumber, originalDiscNumber);
-      },
-    );
-
-    test(
-      'H7: mock non-artist updateTrack does not latch _artist_overridden so subsequent updateArtist rename propagates',
-      () async {
-        final bridge = MockLyraBridge(playbackTickInterval: Duration.zero);
-        await bridge.initialize();
-        addTearDown(bridge.dispose);
+        bridge.onCommand(
+          'track.get_artists',
+          (_) => {
+            'code': 500,
+            'status': 'error',
+            'error': {
+              'type': 'DatabaseError',
+              'message': 'Simulated track.get_artists failure in mock mode',
+            },
+          },
+        );
 
         final service = CoreMusicService(bridge: bridge);
-        final artist = await service.createArtist(name: 'H7 Original Artist');
-        final tracks = await service.getTracks();
-        final target = tracks.first;
-        await service.setTrackArtists(target.id, [
-          TrackArtistInput(artistId: artist.id, role: 'main', position: 0),
-        ]);
-
-        final hydratedBefore = await service.trackRepository.getTrack(
-          target.id,
-        );
-        expect(hydratedBefore.artistName, 'H7 Original Artist');
-
-        // Perform a scalar non-artist edit (title only) with syncArtistRelation: true.
-        await service.updateTrack(
-          hydratedBefore.copyWith(title: 'H7 Scalar Edited Title'),
-        );
-
-        // Now rename the artist; if _artist_overridden was not latched, getTrack reflects the new name.
-        await service.updateArtist(artist.copyWith(name: 'H7 Renamed Artist'));
-
-        final hydratedAfter = await service.trackRepository.getTrack(target.id);
-        expect(hydratedAfter.title, 'H7 Scalar Edited Title');
-        expect(hydratedAfter.artistName, 'H7 Renamed Artist');
-      },
-    );
-
-    test(
-      'H6: mock-mode updateTrack rethrows non-404 errors from getTrackArtists',
-      () async {
-        final inner = MockLyraBridge(playbackTickInterval: Duration.zero);
-        await inner.initialize();
-        addTearDown(inner.dispose);
-        final wrapper = _FailingMockBridgeWrapper(
-          inner,
-          failCommands: {'track.get_artists'},
-        );
-        final service = CoreMusicService(bridge: wrapper);
-        final target = (await service.getTracks()).first;
-
         await expectLater(
           () => service.updateTrack(target.copyWith(title: 'Should Fail H6')),
           throwsA(
@@ -771,34 +722,142 @@ void main() {
         );
       },
     );
-
-    test(
-      'M10: mock-mode updateTrack preserves single-artist role/position and hydrates artistName',
-      () async {
-        final bridge = MockLyraBridge(playbackTickInterval: Duration.zero);
-        await bridge.initialize();
-        addTearDown(bridge.dispose);
-        final service = CoreMusicService(bridge: bridge);
-        final target = (await service.getTracks()).first;
-        await service.setTrackArtists(target.id, [
-          const TrackArtistInput(
-            name: 'M10 Initial Conductor',
-            role: 'conductor',
-            position: 3,
-          ),
-        ]);
-        final before = await service.trackRepository.getTrack(target.id);
-        final updated = await service.updateTrack(
-          before.copyWith(artistName: 'M10 Renamed Conductor'),
-        );
-        expect(updated.artistName, 'M10 Renamed Conductor');
-        final credits = await service.trackRepository.getTrackArtists(
-          target.id,
-        );
-        expect(credits.length, 1);
-        expect(credits.first.role, 'conductor');
-        expect(credits.first.position, 3);
-      },
-    );
   });
+
+  group(
+    'CoreMusicService artist & album relation invariants (Native Core)',
+    () {
+      late NativeTestBridge native;
+      late CoreMusicService service;
+
+      setUp(() async {
+        native = await NativeTestBridge.create();
+        service = CoreMusicService(bridge: native.bridge);
+      });
+
+      tearDown(() async {
+        await native.dispose();
+      });
+
+      Future<Track> seedTrack(String title, String pcmHash) async {
+        await service.audioRepository.createAudio(
+          Audio(
+            pcmHash: pcmHash,
+            bitDepth: 24,
+            sampleRate: 96000,
+            channels: 2,
+          ),
+        );
+        return service.trackRepository.createTrack(
+          Track(id: '', title: title, pcmHash: pcmHash, durationMs: 200000),
+        );
+      }
+
+      test(
+        'H7: updateTrack with syncAlbumRelation: false preserves album projection',
+        () async {
+          final created = await seedTrack('Original Track', _hex64('1'));
+          final album = await service.createAlbum(title: 'Original Album');
+          await service.trackRepository.addTrackAlbum(
+            created.id,
+            album.id,
+            position: 4,
+            discNumber: 2,
+          );
+          final original = await service.trackRepository.getTrack(created.id);
+          final originalAlbumTitle = original.albumTitle;
+          final originalTrackNumber = original.trackNumber;
+          final originalDiscNumber = original.discNumber;
+
+          final updated = await service.updateTrack(
+            original.copyWith(
+              title: 'Scalar Title Only Edit',
+              albumTitle: 'Should Be Ignored Album',
+              trackNumber: 99,
+              discNumber: 9,
+            ),
+            syncAlbumRelation: false,
+          );
+
+          expect(updated.title, 'Scalar Title Only Edit');
+          expect(updated.albumTitle, originalAlbumTitle);
+          expect(updated.trackNumber, originalTrackNumber);
+          expect(updated.discNumber, originalDiscNumber);
+
+          final reloaded = await service.trackRepository.getTrack(original.id);
+          expect(reloaded.albumTitle, originalAlbumTitle);
+          expect(reloaded.trackNumber, originalTrackNumber);
+          expect(reloaded.discNumber, originalDiscNumber);
+        },
+      );
+
+      test(
+        'H7: non-artist updateTrack allows subsequent updateArtist rename to propagate',
+        () async {
+          final target = await seedTrack('Rename Target', _hex64('2'));
+          final artist = await service.createArtist(name: 'H7 Original Artist');
+          await service.setTrackArtists(target.id, [
+            TrackArtistInput(artistId: artist.id, role: 'main', position: 0),
+          ]);
+
+          final creditsBefore = await service.getTrackArtists(target.id);
+          expect(creditsBefore.single.name, 'H7 Original Artist');
+
+          // Perform a scalar non-artist edit (title only) with syncArtistRelation: true.
+          final hydratedBefore = await service.trackRepository.getTrack(
+            target.id,
+          );
+          await service.updateTrack(
+            hydratedBefore.copyWith(
+              title: 'H7 Scalar Edited Title',
+              artistName: 'H7 Original Artist',
+            ),
+          );
+
+          // Now rename the artist and confirm relational and projection reads reflect it.
+          await service.updateArtist(artist.copyWith(name: 'H7 Renamed Artist'));
+
+          final hydratedAfter = await service.trackRepository.getTrack(
+            target.id,
+          );
+          expect(hydratedAfter.title, 'H7 Scalar Edited Title');
+          final creditsAfter = await service.getTrackArtists(target.id);
+          expect(creditsAfter.single.name, 'H7 Renamed Artist');
+          final page = await service.queryLibraryTracks(limit: 10, offset: 0);
+          final projected = page.items.firstWhere(
+            (item) => item.track.id == target.id,
+          );
+          expect(projected.track.artistName, 'H7 Renamed Artist');
+        },
+      );
+
+      test(
+        'M10: updateTrack preserves single-artist role/position and hydrates artistName',
+        () async {
+          final target = await seedTrack('Conductor Track', _hex64('3'));
+          await service.setTrackArtists(target.id, [
+            const TrackArtistInput(
+              name: 'M10 Initial Conductor',
+              role: 'conductor',
+              position: 3,
+            ),
+          ]);
+          final before = await service.trackRepository.getTrack(target.id);
+          final updated = await service.updateTrack(
+            before.copyWith(artistName: 'M10 Renamed Conductor'),
+          );
+          expect(updated.artistName, 'M10 Renamed Conductor');
+          final credits = await service.trackRepository.getTrackArtists(
+            target.id,
+          );
+          expect(credits.length, 1);
+          expect(credits.first.role, 'conductor');
+          expect(credits.first.position, 3);
+        },
+      );
+    },
+    skip: !NativeTestBridge.isAvailable
+        ? 'Native liblyra_core library unavailable'
+        : false,
+  );
 }

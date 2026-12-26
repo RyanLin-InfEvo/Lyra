@@ -1,37 +1,82 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/core/bridge/bridge.dart';
 import 'package:ui/main.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 
-class _SpyBridge extends MockLyraBridge {
+import 'helpers/stub_lyra_bridge.dart';
+
+class _SpyBridge implements LyraBridge {
   int initCallCount = 0;
   String? lastStorageRoot;
+  bool _initialized = false;
+  bool _disposed = false;
+  final StreamController<Map<String, dynamic>> _events =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  @override
+  bool get isMockMode => true;
+
+  @override
+  bool get isInitialized => _initialized && !_disposed;
+
+  @override
+  Stream<Map<String, dynamic>> get events => _events.stream;
 
   @override
   Future<void> initialize({
     String? storageRoot,
     String? dynamicLibraryPath,
-    bool enableMockFallback = true,
-    bool forceMock = false,
   }) async {
+    if (_disposed) {
+      throw const LyraBridgeException('Cannot initialize a disposed spy.');
+    }
     initCallCount++;
     lastStorageRoot = storageRoot;
-    await super.initialize(
-      storageRoot: storageRoot,
-      dynamicLibraryPath: dynamicLibraryPath,
-    );
+    _initialized = true;
+  }
+
+  @override
+  Future<Map<String, dynamic>> executeCommand(
+    String action, [
+    Map<String, dynamic>? params,
+  ]) async {
+    throw LyraBridgeException('Unhandled spy command: $action', code: 501);
+  }
+
+  @override
+  Future<Map<String, dynamic>> rawDispatch(
+    Map<dynamic, dynamic> requestPayload,
+  ) async {
+    throw const LyraBridgeException('Unhandled spy rawDispatch', code: 501);
+  }
+
+  @override
+  Future<Map<String, dynamic>> listAudioDevices() =>
+      executeCommand('audio.list_devices');
+
+  @override
+  Future<Map<String, dynamic>> setAudioOutputDevice(String deviceId) =>
+      executeCommand('audio.set_output_device', {'device_id': deviceId});
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _initialized = false;
+    await _events.close();
   }
 }
 
 void main() {
-  group('MockLyraBridge', () {
-    late MockLyraBridge bridge;
+  group('StubLyraBridge', () {
+    late StubLyraBridge bridge;
 
     setUp(() async {
-      bridge = MockLyraBridge();
+      bridge = StubLyraBridge.permissive();
       await bridge.initialize();
     });
 
@@ -44,25 +89,45 @@ void main() {
       expect(bridge.isInitialized, isTrue);
     });
 
-    test('executes built-in mock commands for works, tracks, albums', () async {
+    test('serves permissive read responses for works, tracks, albums', () async {
       final worksRes = await bridge.executeCommand('ListWorks');
       expect(worksRes['code'], equals(200));
-      expect(worksRes['data']['items'], isNotEmpty);
+      expect(worksRes['data']['items'], isA<List>());
 
       final tracksRes = await bridge.executeCommand('ListTracks');
       expect(tracksRes['code'], equals(200));
-      expect(tracksRes['data']['items'], isNotEmpty);
+      expect(tracksRes['data']['items'], isA<List>());
 
       final albumsRes = await bridge.executeCommand('ListAlbums');
       expect(albumsRes['code'], equals(200));
-      expect(albumsRes['data']['items'], isNotEmpty);
+      expect(albumsRes['data']['items'], isA<List>());
     });
 
-    test('executes audio device switcher commands', () async {
+    test('delegates audio device switcher commands', () async {
+      var currentDevice = 'default';
+      bridge.onCommand(
+        'audio.list_devices',
+        (_) => {
+          'code': 200,
+          'status': 'success',
+          'data': {
+            'devices': [
+              {'id': 'default', 'name': 'Default'},
+              {'id': 'usb-dac-01', 'name': 'USB DAC'},
+            ],
+            'current_device_id': currentDevice,
+          },
+        },
+      );
+      bridge.onCommand('audio.set_output_device', (params) {
+        currentDevice = params['device_id'].toString();
+        return {'code': 200, 'status': 'success', 'data': {}};
+      });
+
       final listRes = await bridge.listAudioDevices();
       expect(listRes['code'], equals(200));
       final devices = listRes['data']['devices'] as List;
-      expect(devices, isNotEmpty);
+      expect(devices, hasLength(2));
 
       final setRes = await bridge.setAudioOutputDevice('usb-dac-01');
       expect(setRes['code'], equals(200));
@@ -71,8 +136,8 @@ void main() {
       expect(updatedListRes['data']['current_device_id'], equals('usb-dac-01'));
     });
 
-    test('supports custom mock handlers and clearing', () async {
-      bridge.registerMockHandler(
+    test('supports custom command handlers and clearing', () async {
+      bridge.onCommand(
         'custom.ping',
         (params) async => {
           'code': 200,
@@ -87,23 +152,24 @@ void main() {
       expect(pingRes['status'], equals('pong'));
       expect(pingRes['echo'], equals('hello'));
 
-      bridge.removeMockHandler('custom.ping');
-      final fallbackRes = await bridge.executeCommand('custom.ping');
-      expect(fallbackRes['code'], equals(404));
-      expect(fallbackRes['status'], equals('error'));
-      expect((fallbackRes['error'] as Map)['type'], equals('UnknownCommand'));
-      expect(fallbackRes['echo'], isNull);
+      bridge.removeHandler('custom.ping');
+      await expectLater(
+        bridge.executeCommand('custom.ping'),
+        throwsA(isA<LyraBridgeException>().having((e) => e.code, 'code', 501)),
+      );
 
-      bridge.registerMockHandler(
+      bridge.onCommand(
         'ListWorks',
         (params) async => {'code': 200, 'data': []},
       );
       final emptyRes = await bridge.executeCommand('ListWorks');
       expect(emptyRes['data'], isEmpty);
 
-      bridge.clearMockHandlers();
-      final restoredRes = await bridge.executeCommand('ListWorks');
-      expect(restoredRes['data']['items'], isNotEmpty);
+      bridge.clearHandlers();
+      await expectLater(
+        bridge.executeCommand('ListWorks'),
+        throwsA(isA<LyraBridgeException>().having((e) => e.code, 'code', 501)),
+      );
     });
 
     test('disposed bridge prevents execution and initialization', () async {
@@ -117,13 +183,13 @@ void main() {
       expect(bridge.initialize(), throwsA(isA<LyraBridgeException>()));
     });
 
-    test('events broadcast stream delivers simulated mock events', () async {
+    test('events broadcast stream delivers simulated events', () async {
       final receivedA = <Map<String, dynamic>>[];
       final receivedB = <Map<String, dynamic>>[];
       final subA = bridge.events.listen(receivedA.add);
       final subB = bridge.events.listen(receivedB.add);
 
-      bridge.emitMockEvent({
+      bridge.emitEvent({
         'event': 'audio_state_changed',
         'data': {'state': 'PLAYING'},
       });
@@ -142,7 +208,7 @@ void main() {
       'repeated initialize and dispose are idempotent and close events',
       () async {
         await bridge.initialize();
-        await bridge.initialize(forceMock: true);
+        await bridge.initialize();
         expect(bridge.isInitialized, isTrue);
 
         final doneFuture = expectLater(bridge.events, emitsDone);
@@ -152,7 +218,7 @@ void main() {
 
         // Emitting after dispose must not throw
         expect(
-          () => bridge.emitMockEvent({'event': 'ignored'}),
+          () => bridge.emitEvent({'event': 'ignored'}),
           returnsNormally,
         );
       },
@@ -235,8 +301,10 @@ void main() {
       final versionsByTrack = await demo.executeCommand('GetAudioVersions', {
         'track_id': 'trk-001',
       });
-      expect((versionsByTrack['data'] as List).single['pcm_hash'],
-          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069');
+      expect(
+        (versionsByTrack['data'] as List).single['pcm_hash'],
+        '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
+      );
     });
 
     test('rejects every mutating command with 403 read-only error', () async {
@@ -385,7 +453,7 @@ void main() {
     });
 
     test('setInstance and resetInstance update singleton', () {
-      final custom = MockLyraBridge();
+      final custom = StubLyraBridge();
       LyraBridge.setInstance(custom);
       expect(identical(LyraBridge.instance, custom), isTrue);
 

@@ -1,14 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tzu-Ting Lin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import 'dart:async';
-
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import 'package:ui/core/bridge/lyra_bridge.dart';
-import '../../helpers/_legacy_mock/mock_lyra_bridge.dart';
+import '../../helpers/native_test_bridge.dart';
+import '../../helpers/stub_lyra_bridge.dart';
 import 'package:ui/design_system/contracts/lyra_contracts.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
@@ -17,78 +15,34 @@ import 'package:ui/features/cas_pool/controllers/database_explorer_controller.da
 import 'package:ui/features/cas_pool/models/database_stats.dart';
 import 'package:ui/features/cas_pool/widgets/database_explorer_tab.dart';
 
-typedef _StubHandler =
-    FutureOr<Map<String, dynamic>> Function(Map<String, dynamic>? params);
-
-class _RecordedCall {
-  final String action;
-  final Map<String, dynamic>? params;
-
-  const _RecordedCall(this.action, this.params);
-}
-
-/// Lightweight in-memory [LyraBridge] stub decoupled from `MockLyraBridge`.
-class _StubLyraBridge implements LyraBridge {
-  final Map<String, _StubHandler> _handlers = {};
-  final List<_RecordedCall> calls = [];
-
-  void on(String action, _StubHandler handler) {
-    _handlers[action] = handler;
-  }
-
-  @override
-  bool get isMockMode => true;
-
-  @override
-  bool get isInitialized => true;
-
-  @override
-  Stream<Map<String, dynamic>> get events => const Stream.empty();
-
-  @override
-  Future<void> initialize({
-    String? storageRoot,
-    String? dynamicLibraryPath,
-  }) async {}
-
-  @override
-  Future<Map<String, dynamic>> executeCommand(
-    String action, [
-    Map<String, dynamic>? params,
-  ]) async {
-    calls.add(
-      _RecordedCall(
-        action,
-        params == null ? null : Map<String, dynamic>.from(params),
-      ),
-    );
-    final handler = _handlers[action];
-    if (handler == null) {
-      throw StateError('No stub registered for action "$action"');
-    }
-    return await handler(params);
-  }
-
-  @override
-  Future<Map<String, dynamic>> rawDispatch(
-    Map<dynamic, dynamic> requestPayload,
-  ) {
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<Map<String, dynamic>> listAudioDevices() {
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<Map<String, dynamic>> setAudioOutputDevice(String deviceId) {
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> dispose() async {}
-}
+Map<String, dynamic> _stubFull21TableDbStatsResponse() => {
+  'code': 200,
+  'status': 'success',
+  'data': {
+    'database_path': '/tmp/lyra/lyra.db',
+    'database_size_bytes': 1048576,
+    'wal_size_bytes': 0,
+    'wal_uncommitted_pages': 0,
+    'reclaimable_size_bytes': 0,
+    'integrity_status': 'OK',
+    'page_size_bytes': 4096,
+    'page_count': 256,
+    'schema_version': 3,
+    'sqlite_version': '3.46.0',
+    'journal_mode': 'WAL',
+    'table_stats': DatabaseExplorerController.defaultTables
+        .map(
+          (name) => {
+            'table_name': name,
+            'record_count': name == 'Audio_Asset' ? 2 : 1,
+            'role': '$name records',
+            'is_junction': DatabaseExplorerController.canonicalJunctionTables
+                .contains(name),
+          },
+        )
+        .toList(),
+  },
+};
 
 Map<String, dynamic> _stubDbStatsResponse() => {
   'code': 200,
@@ -105,7 +59,7 @@ Map<String, dynamic> _stubDbStatsResponse() => {
     'schema_version': 3,
     'sqlite_version': '3.46.0',
     'journal_mode': 'WAL',
-    'tables': [
+    'table_stats': [
       {
         'table_name': 'Artist',
         'record_count': 1,
@@ -179,114 +133,130 @@ void main() {
     });
   });
 
-  group('DatabaseExplorerController LyraBridge Integration Tests', () {
-    late MockLyraBridge bridge;
+  if (NativeTestBridge.isAvailable) {
+    group('DatabaseExplorerController LyraBridge Integration Tests', () {
+      late NativeTestBridge native;
 
-    setUp(() async {
-      bridge = MockLyraBridge();
-      await bridge.initialize();
+      setUp(() async {
+        native = await NativeTestBridge.create();
+      });
+
+      tearDown(() async {
+        await native.dispose();
+      });
+
+      test(
+        'loadStats populates all 21 tables dynamically from db.stats',
+        () async {
+          final controller = DatabaseExplorerController(bridge: native.bridge);
+          addTearDown(controller.dispose);
+
+          await controller.loadStats();
+
+          expect(controller.availableTables.length, equals(21));
+          expect(controller.tableStats.length, equals(21));
+
+          final junctionTables = controller.tableStats
+              .where((t) => t.isJunction)
+              .map((t) => t.tableName)
+              .toList();
+          final primaryTables = controller.tableStats
+              .where((t) => !t.isJunction)
+              .map((t) => t.tableName)
+              .toList();
+
+          expect(primaryTables.length, equals(14));
+          expect(junctionTables.length, equals(7));
+          expect(
+            junctionTables,
+            containsAll([
+              'Audio_Asset',
+              'Track_Artist',
+              'Track_Album',
+              'Playlist_Track',
+              'Entity_Images',
+              'Entity_Tag',
+              'Entity_Text',
+            ]),
+          );
+        },
+      );
+
+      test(
+        'loadTableData, search, and pagination up to 1000 invoke db.browse_table',
+        () async {
+          final assetRes = await native.executeCommand('CreateAsset', {
+            'file_hash': 'a' * 64,
+            'pcm_hash': 'b' * 64,
+            'mime_type': 'audio/flac',
+            'asset_type': 'audio',
+            'file_size': 1024,
+          });
+          expect(assetRes['code'], equals(201));
+
+          final trackRes = await native.executeCommand('CreateTrack', {
+            'pcm_hash': 'b' * 64,
+            'title': 'Native Explorer Track',
+          });
+          expect(trackRes['code'], equals(201));
+
+          final controller = DatabaseExplorerController(bridge: native.bridge);
+          addTearDown(controller.dispose);
+
+          await controller.loadStats();
+          await controller.loadTableData();
+
+          expect(controller.currentColumns, isNotEmpty);
+          expect(controller.pagedRows, isNotEmpty);
+          expect(controller.totalTableCount, greaterThan(0));
+
+          // Page size limit aligns to 1000 (default 50)
+          expect(controller.pageSize, equals(50));
+          controller.setPageSize(1000);
+          expect(controller.pageSize, equals(1000));
+          controller.setPageSize(5000);
+          expect(controller.pageSize, equals(1000));
+
+          // Switch table and filter via db.browse_table
+          controller.selectTable('Track');
+          await controller.loadTableData();
+          expect(controller.selectedTable, equals('Track'));
+          expect(controller.currentColumns, contains('title'));
+          expect(controller.pagedRows, isNotEmpty);
+
+          final firstTitle = controller.pagedRows.first['title'].toString();
+          controller.setSearchQuery(firstTitle);
+          await controller.loadTableData();
+          expect(controller.filteredRowCount, greaterThanOrEqualTo(1));
+        },
+      );
+
+      test(
+        'checkpointWal, vacuumDatabase, and verifyIntegrity invoke db.* RPCs',
+        () async {
+          final controller = DatabaseExplorerController(bridge: native.bridge);
+          addTearDown(controller.dispose);
+
+          await controller.loadStats();
+
+          await controller.checkpointWal();
+          expect(controller.lastActionIsError, isFalse);
+          expect(controller.stats.walUncommittedPages, equals(0));
+          expect(controller.lastActionMessage, contains('WAL checkpoint'));
+
+          await controller.vacuumDatabase();
+          expect(controller.lastActionIsError, isFalse);
+          expect(controller.stats.reclaimableSizeBytes, equals(0));
+          expect(controller.lastActionMessage, contains('Database vacuum'));
+
+          await controller.verifyIntegrity();
+          expect(controller.lastActionIsError, isFalse);
+          expect(controller.lastIntegrityStatus, equals('OK'));
+          expect(controller.stats.integrityStatus, equals('OK'));
+        },
+      );
     });
-
-    tearDown(() async {
-      await bridge.dispose();
-    });
-
-    test(
-      'loadStats populates all 21 tables dynamically from db.stats',
-      () async {
-        final controller = DatabaseExplorerController(bridge: bridge);
-        addTearDown(controller.dispose);
-
-        await controller.loadStats();
-
-        expect(controller.availableTables.length, equals(21));
-        expect(controller.tableStats.length, equals(21));
-
-        final junctionTables = controller.tableStats
-            .where((t) => t.isJunction)
-            .map((t) => t.tableName)
-            .toList();
-        final primaryTables = controller.tableStats
-            .where((t) => !t.isJunction)
-            .map((t) => t.tableName)
-            .toList();
-
-        expect(primaryTables.length, equals(14));
-        expect(junctionTables.length, equals(7));
-        expect(
-          junctionTables,
-          containsAll([
-            'Audio_Asset',
-            'Track_Artist',
-            'Track_Album',
-            'Playlist_Track',
-            'Entity_Images',
-            'Entity_Tag',
-            'Entity_Text',
-          ]),
-        );
-      },
-    );
-
-    test(
-      'loadTableData, search, and pagination up to 1000 invoke db.browse_table',
-      () async {
-        final controller = DatabaseExplorerController(bridge: bridge);
-        addTearDown(controller.dispose);
-
-        await controller.loadStats();
-        await controller.loadTableData();
-
-        expect(controller.currentColumns, isNotEmpty);
-        expect(controller.pagedRows, isNotEmpty);
-        expect(controller.totalTableCount, greaterThan(0));
-
-        // Page size limit aligns to 1000 (default 50)
-        expect(controller.pageSize, equals(50));
-        controller.setPageSize(1000);
-        expect(controller.pageSize, equals(1000));
-        controller.setPageSize(5000);
-        expect(controller.pageSize, equals(1000));
-
-        // Switch table and filter via db.browse_table
-        controller.selectTable('Track');
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(controller.selectedTable, equals('Track'));
-        expect(controller.currentColumns, contains('title'));
-        expect(controller.pagedRows, isNotEmpty);
-
-        final firstTitle = controller.pagedRows.first['title'].toString();
-        controller.setSearchQuery(firstTitle);
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(controller.filteredRowCount, greaterThanOrEqualTo(1));
-      },
-    );
-
-    test(
-      'checkpointWal, vacuumDatabase, and verifyIntegrity invoke db.* RPCs',
-      () async {
-        final controller = DatabaseExplorerController(bridge: bridge);
-        addTearDown(controller.dispose);
-
-        await controller.loadStats();
-
-        await controller.checkpointWal();
-        expect(controller.lastActionIsError, isFalse);
-        expect(controller.stats.walUncommittedPages, equals(0));
-        expect(controller.lastActionMessage, contains('WAL checkpoint'));
-
-        await controller.vacuumDatabase();
-        expect(controller.lastActionIsError, isFalse);
-        expect(controller.stats.reclaimableSizeBytes, equals(0));
-        expect(controller.lastActionMessage, contains('Database vacuum'));
-
-        await controller.verifyIntegrity();
-        expect(controller.lastActionIsError, isFalse);
-        expect(controller.lastIntegrityStatus, equals('OK'));
-        expect(controller.stats.integrityStatus, equals('OK'));
-      },
-    );
-  });
+  }
 
   group('DatabaseExplorerTab 21-Table Semantic & Junction Icon Tests', () {
     test(
@@ -351,7 +321,26 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = MockLyraBridge();
+        final bridge = StubLyraBridge()
+          ..onCommand('db.stats', (_) => _stubFull21TableDbStatsResponse())
+          ..onCommand(
+            'db.browse_table',
+            (params) => {
+              'code': 200,
+              'status': 'success',
+              'data': {
+                'table': params['table'] ?? 'Entity',
+                'columns': const ['id', 'entity_type'],
+                'rows': const [
+                  {'id': 'ent-001', 'entity_type': 'track'},
+                ],
+                'total': 1,
+                'table_total': 1,
+                'offset': 0,
+                'limit': 50,
+              },
+            },
+          );
         await bridge.initialize();
         addTearDown(bridge.dispose);
 
@@ -419,11 +408,12 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = MockLyraBridge();
+        final bridge = StubLyraBridge()
+          ..onCommand('db.stats', (_) => _stubFull21TableDbStatsResponse());
         await bridge.initialize();
         addTearDown(bridge.dispose);
 
-        bridge.registerMockHandler('db.browse_table', (_) {
+        bridge.onCommand('db.browse_table', (_) {
           return {
             'code': 200,
             'status': 'success',
@@ -495,13 +485,14 @@ void main() {
           equals('Artist_Alias'),
         );
 
-        final stubBridge = _StubLyraBridge();
+        final stubBridge = StubLyraBridge();
+        addTearDown(stubBridge.dispose);
         final controller = DatabaseExplorerController(bridge: stubBridge);
         addTearDown(controller.dispose);
         expect(controller.tableStats, isEmpty);
         expect(controller.availableTables.length, equals(21));
         expect(controller.availableTables, contains('Artist_Alias'));
-        expect(stubBridge.calls, isEmpty);
+        expect(stubBridge.recordedCalls, isEmpty);
       },
     );
 
@@ -512,11 +503,11 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        final stubBridge = _StubLyraBridge()
-          ..on('db.stats', (_) => _stubDbStatsResponse())
-          ..on('db.browse_table', (params) {
-            final table = params?['table'] as String?;
-            final search = (params?['search'] as String?) ?? '';
+        final stubBridge = StubLyraBridge()
+          ..onCommand('db.stats', (_) => _stubDbStatsResponse())
+          ..onCommand('db.browse_table', (params) {
+            final table = params['table'] as String?;
+            final search = (params['search'] as String?) ?? '';
             if (table == 'Artist_Alias') {
               return {
                 'code': 200,
@@ -697,11 +688,11 @@ void main() {
         expect(find.text('Miles Davis'), findsOneWidget);
         expect(find.text('John Coltrane'), findsNothing);
         expect(
-          stubBridge.calls.where(
+          stubBridge.recordedCalls.where(
             (c) =>
-                c.action == 'db.browse_table' &&
-                c.params?['table'] == 'Artist' &&
-                c.params?['search'] == 'art-001',
+                c.command == 'db.browse_table' &&
+                c.params['table'] == 'Artist' &&
+                c.params['search'] == 'art-001',
           ),
           isNotEmpty,
         );
@@ -715,10 +706,10 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        final stubBridge = _StubLyraBridge()
-          ..on('db.stats', (_) => _stubDbStatsResponse())
-          ..on('db.browse_table', (params) {
-            final table = params?['table'] as String?;
+        final stubBridge = StubLyraBridge()
+          ..onCommand('db.stats', (_) => _stubDbStatsResponse())
+          ..onCommand('db.browse_table', (params) {
+            final table = params['table'] as String?;
             if (table != 'Artist_Alias') {
               throw StateError('Unexpected table in stub: $table');
             }

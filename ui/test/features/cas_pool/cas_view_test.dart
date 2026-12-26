@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
-import '../../helpers/_legacy_mock/mock_lyra_bridge.dart';
+import '../../helpers/stub_lyra_bridge.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
 import 'package:ui/design_system/tokens/lyra_tokens.dart';
@@ -16,6 +16,40 @@ import 'package:ui/design_system/widgets/lyra_button.dart';
 import 'package:ui/design_system/widgets/lyra_dialog.dart';
 import 'package:ui/features/cas_pool/cas_view.dart';
 import 'package:ui/features/models/cas_object.dart';
+
+Map<String, dynamic> _casStatsResponse({
+  int totalObjects = 4,
+  int totalBytes = 4096,
+  int audioBytes = 2048,
+  int imageBytes = 1024,
+  int textBytes = 512,
+  int otherBytes = 512,
+  int diskObjects = 5,
+  int diskBytes = 5120,
+  bool hasDiskMismatch = true,
+  int waveformCacheBytes = 0,
+  int databaseBytes = 40 * 1024 * 1024,
+  int orphanedCount = 0,
+  int orphanedBytes = 0,
+}) => {
+  'code': 200,
+  'status': 'success',
+  'data': {
+    'total_objects': totalObjects,
+    'total_bytes': totalBytes,
+    'audio_bytes': audioBytes,
+    'image_bytes': imageBytes,
+    'text_bytes': textBytes,
+    'other_bytes': otherBytes,
+    'disk_objects': diskObjects,
+    'disk_bytes': diskBytes,
+    'has_disk_mismatch': hasDiskMismatch,
+    'waveform_cache_bytes': waveformCacheBytes,
+    'database_bytes': databaseBytes,
+    'orphaned_count': orphanedCount,
+    'orphaned_bytes': orphanedBytes,
+  },
+};
 
 Widget _buildCasViewTest({
   List<CasObject>? casObjects,
@@ -304,12 +338,13 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = MockLyraBridge();
+        final bridge = StubLyraBridge();
         await bridge.initialize();
         addTearDown(bridge.dispose);
 
         final completer = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('cas.verify_all', (_) => completer.future);
+        bridge.onCommand('cas.verify_all', (_) => completer.future);
+        bridge.onCommand('cas.stats', (_) => _casStatsResponse());
 
         final controller = CasController(
           bridge: bridge,
@@ -366,9 +401,98 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = MockLyraBridge();
+        final bridge = StubLyraBridge();
         await bridge.initialize();
         addTearDown(bridge.dispose);
+
+        const dbOrphanHash =
+            '1111111111111111111111111111111111111111111111111111111111111111';
+        const untrackedHash =
+            '2222222222222222222222222222222222222222222222222222222222222222';
+        final orphans = <Map<String, dynamic>>[
+          {
+            'file_hash': dbOrphanHash,
+            'source': 'db_orphan',
+            'path': '/cas/objects/11/$dbOrphanHash.flac',
+            'file_exists': true,
+            'file_size': 2048,
+            'mime_type': 'audio/flac',
+            'asset_type': 'audio',
+            'created_at': '2026-01-01T00:00:00Z',
+            'source_data': [
+              {
+                'id': 'sd-001',
+                'source_type': 'local_import',
+                'original_path': '/music/orphan.flac',
+                'created_at': '2026-01-01T00:00:00Z',
+                'note': 'Unreferenced import',
+              },
+            ],
+            'inspection': {
+              'kind': 'audio',
+              'format': 'FLAC',
+              'duration': 180.0,
+              'sample_rate': 44100,
+              'channels': 2,
+              'has_cover_art': false,
+            },
+          },
+          {
+            'file_hash': untrackedHash,
+            'source': 'disk_untracked',
+            'path': '/cas/objects/22/$untrackedHash.flac',
+            'file_exists': true,
+            'file_size': 1024,
+            'mime_type': 'audio/flac',
+            'asset_type': 'audio',
+            'created_at': null,
+            'source_data': const <Map<String, dynamic>>[],
+            'inspection': null,
+          },
+        ];
+
+        int orphanBytes() =>
+            orphans.fold<int>(0, (sum, o) => sum + (o['file_size'] as int));
+
+        bridge.onCommand(
+          'cas.stats',
+          (_) => _casStatsResponse(
+            orphanedCount: orphans.length,
+            orphanedBytes: orphanBytes(),
+          ),
+        );
+        bridge.onCommand('cas.prune_orphans', (params) {
+          final dryRun = params['dry_run'] == true;
+          final filter = (params['file_hashes'] as List?)?.cast<String>();
+          final selected = filter == null
+              ? List<Map<String, dynamic>>.from(orphans)
+              : orphans
+                    .where((o) => filter.contains(o['file_hash'] as String))
+                    .toList();
+          final freed = selected.fold<int>(
+            0,
+            (sum, o) => sum + (o['file_size'] as int),
+          );
+          if (!dryRun) {
+            final selectedHashes = selected
+                .map((o) => o['file_hash'] as String)
+                .toSet();
+            orphans.removeWhere(
+              (o) => selectedHashes.contains(o['file_hash'] as String),
+            );
+          }
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'dry_run': dryRun,
+              'deleted_count': selected.length,
+              'freed_bytes': freed,
+              'orphans': selected,
+              'failed_files': const <Map<String, dynamic>>[],
+            },
+          };
+        });
 
         final controller = CasController(
           bridge: bridge,
@@ -818,12 +942,13 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = MockLyraBridge();
+        final bridge = StubLyraBridge();
         await bridge.initialize();
         addTearDown(bridge.dispose);
 
         final completer = Completer<Map<String, dynamic>>();
-        bridge.registerMockHandler('cas.verify_all', (_) => completer.future);
+        bridge.onCommand('cas.verify_all', (_) => completer.future);
+        bridge.onCommand('cas.stats', (_) => _casStatsResponse());
 
         final controller = CasController(
           bridge: bridge,
@@ -923,9 +1048,39 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
-        final bridge = MockLyraBridge();
+        final bridge = StubLyraBridge();
         await bridge.initialize();
         addTearDown(bridge.dispose);
+
+        const orphanHash =
+            '3333333333333333333333333333333333333333333333333333333333333333';
+        bridge.onCommand(
+          'cas.stats',
+          (_) => _casStatsResponse(orphanedCount: 1, orphanedBytes: 2048),
+        );
+        bridge.onCommand('cas.prune_orphans', (_) {
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'dry_run': true,
+              'deleted_count': 1,
+              'freed_bytes': 2048,
+              'orphans': const [
+                {
+                  'file_hash': orphanHash,
+                  'source': 'db_orphan',
+                  'path': '/cas/objects/33/$orphanHash.flac',
+                  'file_exists': true,
+                  'file_size': 2048,
+                  'mime_type': 'audio/flac',
+                  'asset_type': 'audio',
+                },
+              ],
+              'failed_files': const <Map<String, dynamic>>[],
+            },
+          };
+        });
 
         final controller = CasController(
           bridge: bridge,
@@ -948,7 +1103,7 @@ void main() {
         expect(find.text('Inspect Orphaned Blobs'), findsOneWidget);
 
         // Make actual prune fail after dry-run succeeded
-        bridge.registerMockHandler('cas.prune_orphans', (_) {
+        bridge.onCommand('cas.prune_orphans', (_) {
           return {
             'code': 500,
             'status': 'error',
@@ -1023,11 +1178,12 @@ void main() {
             'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
         const failHash =
             'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
-        final bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = StubLyraBridge();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
 
-        bridge.registerMockHandler('cas.prune_orphans', (_) {
+        bridge.onCommand('cas.stats', (_) => _casStatsResponse());
+        bridge.onCommand('cas.prune_orphans', (_) {
           return {
             'code': 200,
             'data': {
@@ -1128,11 +1284,12 @@ void main() {
             'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
         const stagingHash =
             'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
-        final bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = StubLyraBridge();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
 
-        bridge.registerMockHandler('cas.prune_orphans', (_) {
+        bridge.onCommand('cas.stats', (_) => _casStatsResponse());
+        bridge.onCommand('cas.prune_orphans', (_) {
           return {
             'code': 200,
             'data': {
@@ -1218,11 +1375,11 @@ void main() {
             'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
         const failUpper =
             'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
-        final bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = StubLyraBridge();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
 
-        bridge.registerMockHandler('cas.prune_orphans', (_) {
+        bridge.onCommand('cas.prune_orphans', (_) {
           return {
             'code': 200,
             'data': {
@@ -1247,7 +1404,7 @@ void main() {
             },
           };
         });
-        bridge.registerMockHandler('cas.stats', (_) {
+        bridge.onCommand('cas.stats', (_) {
           return {
             'code': 500,
             'status': 'error',
@@ -1325,11 +1482,12 @@ void main() {
 
         const failHash =
             'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
-        final bridge = MockLyraBridge();
-        await bridge.initialize(forceMock: true);
+        final bridge = StubLyraBridge();
+        await bridge.initialize();
         addTearDown(bridge.dispose);
 
-        bridge.registerMockHandler('cas.prune_orphans', (_) {
+        bridge.onCommand('cas.stats', (_) => _casStatsResponse());
+        bridge.onCommand('cas.prune_orphans', (_) {
           return {
             'code': 200,
             'data': {

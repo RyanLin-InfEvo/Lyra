@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'package:flutter_test/flutter_test.dart';
-import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
+import 'helpers/stub_lyra_bridge.dart';
 import 'package:ui/core/models/waveform_data.dart';
 import 'package:ui/core/repositories/audio_repository.dart';
 import 'package:ui/features/services/core_music_service.dart';
@@ -139,9 +139,30 @@ void main() {
 
   group('CoreMusicService Waveform Integration', () {
     test(
-      'getWaveform returns deterministic dynamic waveform via MockLyraBridge',
+      'getWaveform returns deterministic dynamic waveform via StubLyraBridge',
       () async {
-        final service = CoreMusicService(bridge: MockLyraBridge());
+        final bridge = StubLyraBridge();
+        bridge.onCommand('audio.get_waveform', (params) {
+          final target = (params['pcm_hash'] ?? params['track_id'] ?? '')
+              .toString();
+          final pts = (params['points'] as int?) ?? 120;
+          final generated = WaveformData.generateMockPoints(
+            count: pts,
+            seedString: target,
+          );
+          return {
+            'code': 200,
+            'status': 'success',
+            'data': {
+              'pcm_hash': target,
+              'points': pts,
+              'peaks': generated.map((p) => [p.min, p.max]).toList(),
+              'rms': generated.map((p) => p.rms).toList(),
+            },
+          };
+        });
+        addTearDown(bridge.dispose);
+        final service = CoreMusicService(bridge: bridge);
 
         final wf1 = await service.getWaveform('trk-001', points: 100);
         expect(wf1.points.length, 100);
@@ -151,19 +172,21 @@ void main() {
 
         final wfOther = await service.getWaveform('trk-002', points: 100);
         expect(wfOther.pcmHash, isNot(equals(wf1.pcmHash)));
+        expect(bridge.callsFor('audio.get_waveform'), hasLength(3));
       },
     );
   });
 
   group('AudioRepository Waveform Integration', () {
     test('queries audio.get_waveform with track_id or pcm_hash', () async {
-      final bridge = MockLyraBridge();
+      final bridge = StubLyraBridge();
+      addTearDown(bridge.dispose);
       final repo = AudioRepository(bridge);
 
       int? lastRequestedBackendPoints;
 
-      // Register mock response for audio.get_waveform
-      bridge.registerMockHandler('audio.get_waveform', (params) async {
+      // Register stub response for audio.get_waveform
+      bridge.onCommand('audio.get_waveform', (params) async {
         final pcmHash = params['pcm_hash'] ?? params['track_id'];
         final pts = params['points'] ?? 120;
         lastRequestedBackendPoints = pts as int;
