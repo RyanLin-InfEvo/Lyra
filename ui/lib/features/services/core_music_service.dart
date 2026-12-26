@@ -101,7 +101,7 @@ Track _withAlbumProjection(
 /// Unified [MusicService] implementation backed by [LyraBridge] and domain repositories.
 ///
 /// Transparently routes all catalog, CAS, cover art, waveform, and lyrics operations
-/// through [LyraBridge] — targeting the native C++ Core on desktop or [MockLyraBridge]
+/// through [LyraBridge] — targeting the native C++ Core on desktop or [DemoLyraBridge]
 /// on Flutter Web / `--dart-define=LYRA_MOCK=true`.
 class CoreMusicService implements MusicService, ArtistGovernanceService {
   static const int _pageSize = 100;

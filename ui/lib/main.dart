@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/bridge/demo_lyra_bridge.dart';
 import 'core/bridge/lyra_bridge.dart';
 import 'design_system/factory/lyra_design_system_scope.dart';
 import 'design_system/factory/shadcn_factory.dart';
@@ -18,10 +19,10 @@ import 'features/settings/services/preferences_service.dart';
 import 'features/shell/app_shell.dart';
 import 'platform/linux_storage.dart';
 
-/// Compile-time flag forcing mock backend mode (`--dart-define=LYRA_MOCK=true`).
+/// Compile-time flag forcing demo backend mode (`--dart-define=LYRA_MOCK=true`).
 const bool kForceMock = bool.fromEnvironment('LYRA_MOCK', defaultValue: false);
 
-/// Determines whether the application should operate in mock backend mode.
+/// Determines whether the application should operate in read-only demo mode.
 bool shouldUseMockMode({bool isWeb = kIsWeb, bool forceMock = kForceMock}) =>
     isWeb || forceMock;
 
@@ -31,21 +32,22 @@ Future<void> initializeLyraBridge({
   bool? useMockMode,
   Future<String?> Function()? storageRootResolver,
 }) async {
-  final targetBridge = bridge ?? LyraBridge.instance;
   final mockMode = useMockMode ?? shouldUseMockMode();
 
   if (mockMode) {
-    await targetBridge.initialize(forceMock: true);
-    debugPrint('[Lyra] LyraBridge initialized in mock mode');
+    final targetBridge = bridge ?? DemoLyraBridge();
+    if (bridge == null) {
+      LyraBridge.setInstance(targetBridge);
+    }
+    await targetBridge.initialize();
+    debugPrint('[Lyra] LyraBridge initialized in demo mode');
     return;
   }
 
+  final targetBridge = bridge ?? LyraBridge.instance;
   final resolver = storageRootResolver ?? resolveLyraStorageRoot;
   final storageRoot = await resolver();
-  await targetBridge.initialize(
-    storageRoot: storageRoot,
-    enableMockFallback: true,
-  );
+  await targetBridge.initialize(storageRoot: storageRoot);
   debugPrint(
     '[Lyra] LyraBridge initialized '
     '(isMockMode=${targetBridge.isMockMode}, storageRoot=$storageRoot)',

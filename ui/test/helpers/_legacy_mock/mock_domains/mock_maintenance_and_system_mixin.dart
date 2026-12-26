@@ -3,7 +3,7 @@
 
 import 'dart:math' as math;
 
-import '../../../features/cas_pool/models/engine_config.dart';
+import 'package:ui/features/cas_pool/models/engine_config.dart';
 import '../mock_audio_player.dart';
 import '../mock_lyra_seed.dart';
 import 'mock_lyra_state_base.dart';

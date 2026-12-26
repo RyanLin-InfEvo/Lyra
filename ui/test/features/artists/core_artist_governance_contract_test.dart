@@ -397,7 +397,6 @@ void main() {
           await bridge.initialize(
             storageRoot: tempDir.path,
             dynamicLibraryPath: nativeLibFile.absolute.path,
-            enableMockFallback: false,
           );
           expect(bridge.isMockMode, isFalse);
 
@@ -455,7 +454,6 @@ void main() {
           await bridge.initialize(
             storageRoot: tempDir.path,
             dynamicLibraryPath: nativeLibFile.absolute.path,
-            enableMockFallback: false,
           );
           expect(bridge.isMockMode, isFalse);
 

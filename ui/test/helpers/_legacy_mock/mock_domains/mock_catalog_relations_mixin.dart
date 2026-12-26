@@ -3,7 +3,7 @@
 
 import 'dart:math' as math;
 
-import '../../utils/unicode_normalizer.dart' as unicode_norm;
+import 'package:ui/core/utils/unicode_normalizer.dart' as unicode_norm;
 import '../mock_lyra_seed.dart';
 import 'mock_lyra_state_base.dart';
 

@@ -4,7 +4,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import '../../features/cas_pool/models/engine_config.dart';
+import 'package:ui/features/cas_pool/models/engine_config.dart';
 
 /// Resolved audio playback target inside [MockAudioPlayer].
 class MockResolvedAudioTarget {

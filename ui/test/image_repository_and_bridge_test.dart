@@ -6,7 +6,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ui/core/bridge/lyra_bridge.dart';
-import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/core/repositories/image_repository.dart';
 import 'package:ui/features/models/cover_tile_set.dart';
 import 'package:ui/features/models/image_asset.dart';

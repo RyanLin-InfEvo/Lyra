@@ -10,11 +10,9 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../bridge/lyra_bridge.dart';
-import '../bridge/mock_lyra_bridge.dart';
 import 'lyra_ffi_bindings.dart';
 
 export '../bridge/lyra_bridge.dart';
-export '../bridge/mock_lyra_bridge.dart';
 
 /// Execution lane for native FFI commands dispatched by [LyraNativeBridge].
 enum LyraWorkerLane {
@@ -41,7 +39,7 @@ typedef LyraWorkerEntryPoint = void Function(LyraWorkerInitConfig config);
 /// - **Bulk IO Lane** ([LyraWorkerLane.bulkIo]): handles imports, metadata
 ///   probing, waveform extraction, `cas.*`, `db.*`, `library.query_tracks`,
 ///   and catalog/CRUD commands.
-class LyraNativeBridge extends MockLyraBridge {
+class LyraNativeBridge implements LyraBridge {
   /// Shared singleton instance for backward compatibility.
   static LyraNativeBridge get instance {
     final current = LyraBridge.instance;
@@ -106,10 +104,12 @@ class LyraNativeBridge extends MockLyraBridge {
   final Duration _bulkShutdownTimeout;
   final Duration _audioShutdownTimeout;
 
-  bool _nativeInitialized = false;
-  bool _mockMode = false;
-  bool _nativeDisposed = false;
+  bool _initialized = false;
+  bool _disposed = false;
   bool _nativeCoreMayBeInitialized = false;
+
+  final StreamController<Map<String, dynamic>> _eventController =
+      StreamController<Map<String, dynamic>>.broadcast();
 
   Future<void>? _initFuture;
   Future<void>? _disposeFuture;
@@ -126,8 +126,7 @@ class LyraNativeBridge extends MockLyraBridge {
       _skipLibraryPrecheck = false,
       _skipNativeFallbackDeinit = false,
       _bulkShutdownTimeout = const Duration(seconds: 2),
-      _audioShutdownTimeout = const Duration(seconds: 5),
-      super();
+      _audioShutdownTimeout = const Duration(seconds: 5);
 
   /// Test-only constructor allowing custom worker entry points and shutdown
   /// timeouts to verify dual-lane isolation, crash fail-fast, and non-blocking
@@ -146,8 +145,7 @@ class LyraNativeBridge extends MockLyraBridge {
        _skipLibraryPrecheck = skipLibraryPrecheck,
        _skipNativeFallbackDeinit = skipNativeFallbackDeinit,
        _bulkShutdownTimeout = bulkShutdownTimeout,
-       _audioShutdownTimeout = audioShutdownTimeout,
-       super();
+       _audioShutdownTimeout = audioShutdownTimeout;
 
   /// Exposes the active Fast Audio worker isolate for white-box tests.
   @visibleForTesting
@@ -164,32 +162,39 @@ class LyraNativeBridge extends MockLyraBridge {
       (_bulkIoLane?.exitSubscription != null);
 
   @override
-  bool get isMockMode => _mockMode;
+  bool get isMockMode => false;
 
   @override
-  bool get isInitialized => _nativeInitialized && !_nativeDisposed;
+  bool get isInitialized => _initialized && !_disposed;
+
+  /// Whether this bridge instance has been disposed.
+  bool get isDisposed => _disposed;
 
   @override
-  bool get isDisposed => _nativeDisposed || super.isDisposed;
+  Stream<Map<String, dynamic>> get events => _eventController.stream;
 
-  /// Initializes the bridge.
+  void _emitEvent(Map<String, dynamic> event) {
+    if (!_disposed && !_eventController.isClosed) {
+      _eventController.add(event);
+    }
+  }
+
+  /// Initializes the native bridge and spawns its dual background worker lanes.
   ///
-  /// If [forceMock] is true or if dynamic library loading / native init fails
-  /// with [enableMockFallback] enabled, the bridge operates in mock fallback mode.
+  /// Fails fast with [LyraBridgeException] when [storageRoot] is missing,
+  /// `liblyra_core` cannot be loaded, or native initialization fails.
   @override
   Future<void> initialize({
     String? storageRoot,
     String? dynamicLibraryPath,
-    bool enableMockFallback = true,
-    bool forceMock = false,
   }) async {
-    if (_nativeDisposed) {
+    if (_disposed) {
       throw const LyraBridgeException(
         'Cannot initialize a disposed LyraNativeBridge.',
       );
     }
 
-    if (_nativeInitialized) {
+    if (_initialized) {
       return;
     }
 
@@ -200,8 +205,6 @@ class LyraNativeBridge extends MockLyraBridge {
     final future = _initializeInternal(
       storageRoot: storageRoot,
       dynamicLibraryPath: dynamicLibraryPath,
-      enableMockFallback: enableMockFallback,
-      forceMock: forceMock,
     );
     _initFuture = future;
     try {
@@ -216,21 +219,8 @@ class LyraNativeBridge extends MockLyraBridge {
   Future<void> _initializeInternal({
     String? storageRoot,
     String? dynamicLibraryPath,
-    required bool enableMockFallback,
-    required bool forceMock,
   }) async {
-    if (forceMock) {
-      _mockMode = true;
-      _nativeInitialized = true;
-      return;
-    }
-
     if (storageRoot == null || storageRoot.isEmpty) {
-      if (enableMockFallback) {
-        _mockMode = true;
-        _nativeInitialized = true;
-        return;
-      }
       throw const LyraBridgeException(
         'storageRoot is required to initialize native Lyra core.',
       );
@@ -244,14 +234,7 @@ class LyraNativeBridge extends MockLyraBridge {
         );
 
         if (dylib == null) {
-          if (enableMockFallback) {
-            _mockMode = true;
-            _nativeInitialized = true;
-            return;
-          }
-          throw const LyraBridgeException(
-            'Lyra dynamic library not found and mock fallback is disabled.',
-          );
+          throw const LyraBridgeException('Lyra dynamic library not found.');
         }
       }
 
@@ -261,18 +244,17 @@ class LyraNativeBridge extends MockLyraBridge {
         dynamicLibraryPath: dynamicLibraryPath,
       );
 
-      if (_nativeDisposed) {
+      if (_disposed) {
         await _teardownWorkerIsolates();
         throw const LyraBridgeException(
           'LyraNativeBridge was disposed during initialization.',
         );
       }
 
-      _mockMode = false;
-      _nativeInitialized = true;
+      _initialized = true;
     } catch (e) {
       await _teardownWorkerIsolates();
-      if (_nativeDisposed) {
+      if (_disposed) {
         if (e is LyraBridgeException) {
           rethrow;
         }
@@ -280,18 +262,13 @@ class LyraNativeBridge extends MockLyraBridge {
           'LyraNativeBridge was disposed during initialization.',
         );
       }
-      if (enableMockFallback) {
-        _mockMode = true;
-        _nativeInitialized = true;
-      } else {
-        if (e is LyraBridgeException) {
-          rethrow;
-        }
-        throw LyraBridgeException(
-          'Failed to initialize native bridge: $e',
-          details: {'error': e.toString()},
-        );
+      if (e is LyraBridgeException) {
+        rethrow;
       }
+      throw LyraBridgeException(
+        'Failed to initialize native bridge: $e',
+        details: {'error': e.toString()},
+      );
     }
   }
 
@@ -310,7 +287,7 @@ class LyraNativeBridge extends MockLyraBridge {
     _fastAudioLane = audioHandle;
     _nativeCoreMayBeInitialized = !_skipNativeFallbackDeinit;
 
-    if (_nativeDisposed) {
+    if (_disposed) {
       return;
     }
 
@@ -352,7 +329,7 @@ class LyraNativeBridge extends MockLyraBridge {
         );
       },
       onDone: () {
-        if (!handle.shuttingDown && !_nativeDisposed) {
+        if (!handle.shuttingDown && !_disposed) {
           handle.failAllPending(
             StateError(
               'Lyra ${handle.label} worker isolate channel closed unexpectedly.',
@@ -439,7 +416,7 @@ class LyraNativeBridge extends MockLyraBridge {
     handle.sendPort = null;
     handle.isolate = null;
 
-    if (handle.shuttingDown || _nativeDisposed) {
+    if (handle.shuttingDown || _disposed) {
       return;
     }
 
@@ -457,8 +434,8 @@ class LyraNativeBridge extends MockLyraBridge {
   /// Handles response and push-event messages delivered from a worker lane.
   void _handleLaneMessage(_WorkerLaneHandle handle, dynamic message) {
     if (message is LyraWorkerEvent) {
-      if (!_nativeDisposed) {
-        emitMockEvent(message.event);
+      if (!_disposed) {
+        _emitEvent(message.event);
       }
       return;
     }
@@ -614,20 +591,32 @@ class LyraNativeBridge extends MockLyraBridge {
   }
 
   @override
+  Future<Map<String, dynamic>> executeCommand(
+    String action, [
+    Map<String, dynamic>? params,
+  ]) => rawDispatch({
+    'command': action,
+    'params': params ?? <String, dynamic>{},
+  });
+
+  @override
+  Future<Map<String, dynamic>> listAudioDevices() =>
+      executeCommand('audio.list_devices');
+
+  @override
+  Future<Map<String, dynamic>> setAudioOutputDevice(String deviceId) =>
+      executeCommand('audio.set_output_device', {'device_id': deviceId});
+
+  @override
   Future<Map<String, dynamic>> rawDispatch(
     Map<dynamic, dynamic> requestPayload,
   ) async {
-    if (_nativeDisposed) {
+    if (_disposed) {
       throw const LyraBridgeException('Bridge has been disposed.');
     }
 
-    if (!_nativeInitialized) {
-      // Auto-initialize with default mock fallback if not yet initialized
-      await initialize(enableMockFallback: true);
-    }
-
-    if (_nativeDisposed) {
-      throw const LyraBridgeException('Bridge has been disposed.');
+    if (!_initialized) {
+      throw const LyraBridgeException('LyraNativeBridge is not initialized.');
     }
 
     final command =
@@ -641,10 +630,6 @@ class LyraNativeBridge extends MockLyraBridge {
       params = rawParams.map((k, v) => MapEntry(k.toString(), v));
     } else {
       params = <String, dynamic>{};
-    }
-
-    if (_mockMode) {
-      return dispatchMockCommand(command, params);
     }
 
     final lane = routeCommandToLane(command);
@@ -692,7 +677,7 @@ class LyraNativeBridge extends MockLyraBridge {
     if (_disposeFuture != null) {
       return _disposeFuture!;
     }
-    if (_nativeDisposed) {
+    if (_disposed) {
       return;
     }
 
@@ -708,8 +693,8 @@ class LyraNativeBridge extends MockLyraBridge {
   }
 
   Future<void> _disposeInternal() async {
-    _nativeDisposed = true;
-    _nativeInitialized = false;
+    _disposed = true;
+    _initialized = false;
 
     const disposedError = LyraBridgeException(
       'LyraNativeBridge disposed while request was pending.',
@@ -727,7 +712,9 @@ class LyraNativeBridge extends MockLyraBridge {
     }
 
     await _teardownWorkerIsolates();
-    await super.dispose();
+    if (!_eventController.isClosed) {
+      await _eventController.close();
+    }
   }
 }
 

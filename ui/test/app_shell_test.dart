@@ -42,7 +42,7 @@ import 'package:ui/features/models/work.dart';
 import 'package:ui/features/playlists/playlist_detail_view.dart';
 import 'package:ui/features/playlists/playlists_view.dart';
 import 'package:ui/features/models/track_probe.dart';
-import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/core/repositories/track_repository.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
 import 'package:ui/features/services/core_music_service.dart';

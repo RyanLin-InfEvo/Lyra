@@ -3,7 +3,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/core/bridge/lyra_bridge.dart';
-import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/core/repositories/repositories.dart';
 import 'package:ui/features/models/tag.dart';
 import 'package:ui/features/services/core_music_service.dart';

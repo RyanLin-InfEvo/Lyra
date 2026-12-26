@@ -6,7 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
-import 'package:ui/core/ffi/lyra_native_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
+import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/core/repositories/album_repository.dart';
 import 'package:ui/core/repositories/artist_repository.dart';
 import 'package:ui/core/repositories/asset_repository.dart';
@@ -1502,16 +1503,16 @@ void main() {
   });
 
   group('BaseRepository Response Unpacking & Null Safety', () {
-    late LyraNativeBridge bridge;
+    late MockLyraBridge bridge;
 
     setUp(() async {
-      bridge = LyraNativeBridge();
-      await bridge.initialize(forceMock: true);
-      LyraNativeBridge.setInstance(bridge);
+      bridge = MockLyraBridge();
+      await bridge.initialize();
+      LyraBridge.setInstance(bridge);
     });
 
     tearDown(() {
-      LyraNativeBridge.resetInstance();
+      LyraBridge.resetInstance();
     });
 
     test('unpackMap returns empty map when data is null', () async {

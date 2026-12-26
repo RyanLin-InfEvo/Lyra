@@ -146,154 +146,6 @@ void main() {
     }
   });
 
-  group('LyraNativeBridge (Mock Mode)', () {
-    late LyraNativeBridge bridge;
-
-    setUp(() async {
-      bridge = LyraNativeBridge();
-      await bridge.initialize(forceMock: true);
-    });
-
-    tearDown(() async {
-      await bridge.dispose();
-    });
-
-    test('initializes in mock mode correctly', () {
-      expect(bridge.isInitialized, isTrue);
-      expect(bridge.isMockMode, isTrue);
-    });
-
-    test('executeCommand ListTracks returns default mock tracks', () async {
-      final res = await bridge.executeCommand('ListTracks');
-      expect(res['code'], equals(200));
-      final data = res['data'];
-      final items = (data is Map ? data['items'] : data) as List;
-      expect(items.length, greaterThanOrEqualTo(2));
-      expect(items.first['title'], contains('Hotel California'));
-    });
-
-    test('executeCommand GetTrack returns single mock track', () async {
-      final res = await bridge.executeCommand('GetTrack', {'id': 'trk-001'});
-      expect(res['code'], equals(200));
-      final data = res['data'] as Map<String, dynamic>;
-      expect(data['id'], equals('trk-001'));
-      expect(data['title'], contains('Hotel California'));
-    });
-
-    test('executeCommand ListAlbums returns mock albums', () async {
-      final res = await bridge.executeCommand('ListAlbums');
-      expect(res['code'], equals(200));
-      final data = res['data'];
-      final albums = (data is Map ? data['items'] : data) as List;
-      expect(albums.first['title'], equals('Kind of Blue'));
-    });
-
-    test('executeCommand ListArtists returns mock artists', () async {
-      final res = await bridge.executeCommand('ListArtists');
-      expect(res['code'], equals(200));
-      final data = res['data'];
-      final artists = (data is Map ? data['items'] : data) as List;
-      expect(artists.first['name'], equals('Miles Davis'));
-    });
-
-    test('executeCommand ListPlaylists returns mock playlists', () async {
-      final res = await bridge.executeCommand('ListPlaylists');
-      expect(res['code'], equals(200));
-      final data = res['data'];
-      final playlists = (data is Map ? data['items'] : data) as List;
-      expect(playlists, isA<List>());
-    });
-
-    test(
-      'executeCommand ImportTrack parses file path and returns mock track',
-      () async {
-        final res = await bridge.executeCommand('ImportTrack', {
-          'source_path': '/music/flac/Symphony.flac',
-        });
-        expect(res['code'], equals(200));
-        final data = res['data'] as Map<String, dynamic>;
-        expect(data['track_id'], startsWith('trk-imported-'));
-        expect(data['title'], equals('Symphony'));
-      },
-    );
-
-    test('executeCommand audio control actions return valid states', () async {
-      final playRes = await bridge.executeCommand('audio.play', {
-        'track_id': 'trk-001',
-      });
-      expect(playRes['code'], equals(200));
-      expect(playRes['data']['state'], equals('PLAYING'));
-
-      final pauseRes = await bridge.executeCommand('audio.pause');
-      expect(pauseRes['code'], equals(200));
-      expect(pauseRes['data']['state'], equals('PAUSED'));
-
-      final stateRes = await bridge.executeCommand('audio.get_state');
-      expect(stateRes['code'], equals(200));
-      expect(stateRes['data']['volume'], equals(1.0));
-    });
-
-    test('rawDispatch works with action or command parameter', () async {
-      final resWithAction = await bridge.rawDispatch({
-        'action': 'ListTracks',
-        'params': <String, dynamic>{},
-      });
-      expect(resWithAction['code'], equals(200));
-
-      final resWithCommand = await bridge.rawDispatch({
-        'command': 'ListTracks',
-        'params': {},
-      });
-      expect(resWithCommand['code'], equals(200));
-    });
-
-    test('custom mock handler registration, override, and removal', () async {
-      bridge.registerMockHandler('CustomAction', (params) async {
-        return {'code': 200, 'custom': true, 'echo_param': params['input']};
-      });
-
-      final customRes = await bridge.executeCommand('CustomAction', {
-        'input': 'hello',
-      });
-      expect(customRes['code'], equals(200));
-      expect(customRes['custom'], isTrue);
-      expect(customRes['echo_param'], equals('hello'));
-
-      bridge.removeMockHandler('CustomAction');
-      final fallbackRes = await bridge.executeCommand('CustomAction');
-      expect(fallbackRes['code'], equals(404));
-      expect(fallbackRes['status'], equals('error'));
-      expect(
-        (fallbackRes['error'] as Map<String, dynamic>)['type'],
-        equals('UnknownCommand'),
-      );
-      expect(fallbackRes['custom'], isNull);
-
-      bridge.registerMockHandler('ListTracks', (params) async {
-        return {'code': 200, 'data': []};
-      });
-      final emptyTracksRes = await bridge.executeCommand('ListTracks');
-      expect(emptyTracksRes['data'], isEmpty);
-
-      bridge.clearMockHandlers();
-      final restoredTracksRes = await bridge.executeCommand('ListTracks');
-      final restoredData = restoredTracksRes['data'];
-      final restoredItems =
-          (restoredData is Map ? restoredData['items'] : restoredData) as List;
-      expect(restoredItems.isNotEmpty, isTrue);
-    });
-
-    test('disposing bridge prevents subsequent command execution', () async {
-      await bridge.dispose();
-      expect(bridge.isInitialized, isFalse);
-      expect(
-        bridge.executeCommand('ListTracks'),
-        throwsA(isA<LyraBridgeException>()),
-      );
-      expect(bridge.initialize(), throwsA(isA<LyraBridgeException>()));
-    });
-  });
-
   group('LyraNativeBridge Event JSON Parsing', () {
     test('parseEventJson decodes valid JSON object payloads', () {
       final parsed = LyraNativeBridge.parseEventJson(
@@ -313,161 +165,89 @@ void main() {
     });
   });
 
-  group('LyraNativeBridge (Fallback & Lifecycle)', () {
-    test(
-      'forceMock skips native backend even when storageRoot is provided',
-      () async {
-        final tempDir = Directory.systemTemp.createTempSync(
-          'lyra_force_mock_test_',
-        );
-        final bridge = LyraNativeBridge();
-        try {
-          await bridge.initialize(
-            storageRoot: tempDir.path,
-            enableMockFallback: false,
-            forceMock: true,
-          );
-          expect(bridge.isInitialized, isTrue);
-          expect(bridge.isMockMode, isTrue);
+  group('LyraNativeBridge (Fail-Fast & Lifecycle)', () {
+    test('isMockMode is always false and rawDispatch fails before initialize', () async {
+      final bridge = LyraNativeBridge();
+      expect(bridge.isMockMode, isFalse);
+      expect(bridge.isInitialized, isFalse);
 
-          final events = <Map<String, dynamic>>[];
-          final sub = bridge.events.listen(events.add);
-          bridge.emitMockEvent({'event': 'mock_ping', 'value': 1});
-          await Future<void>.delayed(Duration.zero);
-          expect(events, hasLength(1));
-          expect(events.first['event'], equals('mock_ping'));
-          await sub.cancel();
-        } finally {
-          await bridge.dispose();
-          if (tempDir.existsSync()) {
-            tempDir.deleteSync(recursive: true);
-          }
-        }
-      },
-    );
+      await expectLater(
+        bridge.rawDispatch({'command': 'ListTracks', 'params': {}}),
+        throwsA(
+          isA<LyraBridgeException>().having(
+            (e) => e.message,
+            'message',
+            contains('not initialized'),
+          ),
+        ),
+      );
+      await bridge.dispose();
+    });
 
-    test(
-      'missing storageRoot falls back to mock when enabled and throws when disabled',
-      () async {
-        final fallbackBridge = LyraNativeBridge();
-        await fallbackBridge.initialize(enableMockFallback: true);
-        expect(fallbackBridge.isInitialized, isTrue);
-        expect(fallbackBridge.isMockMode, isTrue);
-        await fallbackBridge.dispose();
+    test('missing storageRoot throws LyraBridgeException', () async {
+      final strictBridge = LyraNativeBridge();
+      await expectLater(
+        strictBridge.initialize(),
+        throwsA(
+          isA<LyraBridgeException>().having(
+            (e) => e.message,
+            'message',
+            contains('storageRoot is required'),
+          ),
+        ),
+      );
+      expect(strictBridge.isInitialized, isFalse);
+      expect(strictBridge.isMockMode, isFalse);
+      await strictBridge.dispose();
+    });
 
-        final strictBridge = LyraNativeBridge();
+    test('initialization with invalid library path throws LyraBridgeException', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'lyra_invalid_lib_strict_',
+      );
+      final bridge = LyraNativeBridge();
+      try {
         await expectLater(
-          strictBridge.initialize(enableMockFallback: false),
-          throwsA(
-            isA<LyraBridgeException>().having(
-              (e) => e.message,
-              'message',
-              contains('storageRoot is required'),
-            ),
-          ),
-        );
-        await strictBridge.dispose();
-      },
-    );
-
-    test(
-      'racing initialize, rawDispatch, and dispose in mock mode throws LyraBridgeException',
-      () async {
-        final bridge = LyraNativeBridge();
-        final initFuture = bridge.initialize(forceMock: true);
-        final dispatchFuture = bridge.executeCommand('ListTracks');
-        final dispatchExpectation = expectLater(
-          dispatchFuture,
-          throwsA(
-            isA<LyraBridgeException>().having(
-              (e) => e.message,
-              'message',
-              contains('disposed'),
-            ),
-          ),
-        );
-        final disposeFuture = bridge.dispose();
-
-        await Future.wait([initFuture.catchError((_) {}), disposeFuture]);
-        await dispatchExpectation;
-      },
-    );
-
-    test(
-      'repeated sequential and concurrent initialize/dispose are idempotent',
-      () async {
-        final bridge = LyraNativeBridge();
-        await Future.wait([
-          bridge.initialize(forceMock: true),
-          bridge.initialize(forceMock: true),
-        ]);
-        await bridge.initialize(forceMock: true);
-        expect(bridge.isInitialized, isTrue);
-        expect(bridge.isMockMode, isTrue);
-
-        final doneFuture = expectLater(bridge.events, emitsDone);
-        await Future.wait([bridge.dispose(), bridge.dispose()]);
-        await bridge.dispose();
-        await doneFuture;
-        expect(bridge.isInitialized, isFalse);
-      },
-    );
-
-    test(
-      'initialization with invalid library path falls back to mock mode when enabled',
-      () async {
-        final tempDir = Directory.systemTemp.createTempSync(
-          'lyra_invalid_lib_fallback_',
-        );
-        final bridge = LyraNativeBridge();
-        try {
-          await bridge.initialize(
+          bridge.initialize(
             storageRoot: tempDir.path,
             dynamicLibraryPath: '/non/existent/path/liblyra.so',
-            enableMockFallback: true,
-          );
-
-          expect(bridge.isInitialized, isTrue);
-          expect(bridge.isMockMode, isTrue);
-        } finally {
-          await bridge.dispose();
-          if (tempDir.existsSync()) {
-            tempDir.deleteSync(recursive: true);
-          }
-        }
-      },
-    );
-
-    test(
-      'initialization with invalid library path throws when fallback disabled',
-      () async {
-        final tempDir = Directory.systemTemp.createTempSync(
-          'lyra_invalid_lib_strict_',
+          ),
+          throwsA(
+            isA<LyraBridgeException>().having(
+              (e) => e.message,
+              'message',
+              contains('dynamic library not found'),
+            ),
+          ),
         );
-        final bridge = LyraNativeBridge();
-        try {
-          await expectLater(
-            bridge.initialize(
-              storageRoot: tempDir.path,
-              dynamicLibraryPath: '/non/existent/path/liblyra.so',
-              enableMockFallback: false,
-            ),
-            throwsA(
-              isA<LyraBridgeException>().having(
-                (e) => e.message,
-                'message',
-                contains('dynamic library not found'),
-              ),
-            ),
-          );
-        } finally {
-          await bridge.dispose();
-          if (tempDir.existsSync()) {
-            tempDir.deleteSync(recursive: true);
-          }
+        expect(bridge.isInitialized, isFalse);
+        expect(bridge.isMockMode, isFalse);
+      } finally {
+        await bridge.dispose();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
         }
-      },
-    );
+      }
+    });
+
+    test('disposing uninitialized bridge prevents init/dispatch and closes events', () async {
+      final bridge = LyraNativeBridge();
+      final doneFuture = expectLater(bridge.events, emitsDone);
+      await Future.wait([bridge.dispose(), bridge.dispose()]);
+      await bridge.dispose();
+      await doneFuture;
+      expect(bridge.isDisposed, isTrue);
+      expect(bridge.isInitialized, isFalse);
+
+      await expectLater(
+        bridge.initialize(storageRoot: '/tmp/ignored'),
+        throwsA(isA<LyraBridgeException>()),
+      );
+      await expectLater(
+        bridge.executeCommand('ListTracks'),
+        throwsA(isA<LyraBridgeException>()),
+      );
+    });
 
     test(
       'singleton instance management and async reset work correctly',
@@ -477,11 +257,11 @@ void main() {
         expect(identical(instance1, instance2), isTrue);
 
         final customInstance = LyraNativeBridge();
-        await customInstance.initialize(forceMock: true);
         LyraNativeBridge.setInstance(customInstance);
         expect(identical(LyraNativeBridge.instance, customInstance), isTrue);
 
         await LyraNativeBridge.resetInstanceAsync();
+        expect(customInstance.isDisposed, isTrue);
         expect(customInstance.isInitialized, isFalse);
         final newInstance = LyraNativeBridge.instance;
         expect(identical(newInstance, customInstance), isFalse);
@@ -499,10 +279,7 @@ void main() {
       setUp(() async {
         bridge = LyraNativeBridge();
         tempDbDir = Directory.systemTemp.createTempSync('lyra_isolate_test_');
-        await bridge.initialize(
-          storageRoot: tempDbDir.path,
-          enableMockFallback: false,
-        );
+        await bridge.initialize(storageRoot: tempDbDir.path);
       });
 
       tearDown(() async {
@@ -590,10 +367,7 @@ void main() {
         'repeated initialize and dispose in native mode cleans up and allows fresh re-init',
         () async {
           // Repeated initialize on already-initialized bridge is a no-op
-          await bridge.initialize(
-            storageRoot: tempDbDir.path,
-            enableMockFallback: false,
-          );
+          await bridge.initialize(storageRoot: tempDbDir.path);
           expect(bridge.isInitialized, isTrue);
           expect(bridge.isMockMode, isFalse);
 
@@ -606,14 +380,8 @@ void main() {
           final freshBridge = LyraNativeBridge();
           try {
             await Future.wait([
-              freshBridge.initialize(
-                storageRoot: tempDbDir.path,
-                enableMockFallback: false,
-              ),
-              freshBridge.initialize(
-                storageRoot: tempDbDir.path,
-                enableMockFallback: false,
-              ),
+              freshBridge.initialize(storageRoot: tempDbDir.path),
+              freshBridge.initialize(storageRoot: tempDbDir.path),
             ]);
             expect(freshBridge.isInitialized, isTrue);
             expect(freshBridge.isMockMode, isFalse);
@@ -635,18 +403,22 @@ void main() {
           await bridge.dispose();
 
           final racedBridge = LyraNativeBridge();
-          final initFuture = racedBridge.initialize(
-            storageRoot: tempDbDir.path,
-            enableMockFallback: false,
-          );
+          final initFuture = racedBridge.initialize(storageRoot: tempDbDir.path);
           final dispatchFuture = racedBridge.executeCommand('ListArtists');
+          final dispatchExpectation = expectLater(
+            dispatchFuture,
+            throwsA(
+              isA<LyraBridgeException>().having(
+                (e) => e.message,
+                'message',
+                contains('not initialized'),
+              ),
+            ),
+          );
           await initFuture;
           final disposeFuture = racedBridge.dispose();
 
-          await expectLater(
-            dispatchFuture,
-            throwsA(isA<LyraBridgeException>()),
-          );
+          await dispatchExpectation;
           await disposeFuture;
         },
       );

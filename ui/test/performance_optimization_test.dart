@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:ui/core/bridge/bridge.dart';
 import 'package:ui/core/models/waveform_data.dart';
 import 'package:ui/design_system/factory/lyra_design_system_scope.dart';
 import 'package:ui/design_system/factory/shadcn_factory.dart';
@@ -612,6 +613,16 @@ void main() {
   });
 
   group('LyraApp performance reactivity', () {
+    setUp(() async {
+      final demo = DemoLyraBridge();
+      await demo.initialize();
+      LyraBridge.setInstance(demo);
+    });
+
+    tearDown(() async {
+      await LyraBridge.resetInstanceAsync();
+    });
+
     testWidgets(
       'propagates performance preset changes to LyraDesignSystemScope and ShadTheme',
       (tester) async {
@@ -645,7 +656,16 @@ void main() {
   });
 
   group('Audit Remediation Regression Tests', () {
-    tearDown(() => LyraContextMenuCoordinator.resetForTesting());
+    setUp(() async {
+      final demo = DemoLyraBridge();
+      await demo.initialize();
+      LyraBridge.setInstance(demo);
+    });
+
+    tearDown(() async {
+      LyraContextMenuCoordinator.resetForTesting();
+      await LyraBridge.resetInstanceAsync();
+    });
 
     testWidgets(
       'Finding #1: offstage TracksView in AppShell does not hijack Ctrl+A when Albums tab is active',

@@ -2,15 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ui/core/bridge/lyra_bridge.dart';
-import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'package:ui/core/bridge/bridge.dart';
 import 'package:ui/main.dart';
+import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 
 class _SpyBridge extends MockLyraBridge {
   int initCallCount = 0;
   String? lastStorageRoot;
-  bool? lastForceMock;
-  bool? lastEnableMockFallback;
 
   @override
   Future<void> initialize({
@@ -21,13 +19,9 @@ class _SpyBridge extends MockLyraBridge {
   }) async {
     initCallCount++;
     lastStorageRoot = storageRoot;
-    lastForceMock = forceMock;
-    lastEnableMockFallback = enableMockFallback;
     await super.initialize(
       storageRoot: storageRoot,
       dynamicLibraryPath: dynamicLibraryPath,
-      enableMockFallback: enableMockFallback,
-      forceMock: forceMock,
     );
   }
 }
@@ -165,7 +159,148 @@ void main() {
     );
   });
 
-  group('Main Bootstrap & Mock Mode Switch', () {
+  group('DemoLyraBridge', () {
+    late DemoLyraBridge demo;
+
+    setUp(() async {
+      demo = DemoLyraBridge();
+      await demo.initialize();
+    });
+
+    tearDown(() async {
+      await demo.dispose();
+    });
+
+    test('serves curated read-only sample data and reports mock mode', () async {
+      expect(demo.isMockMode, isTrue);
+      expect(demo.isInitialized, isTrue);
+
+      for (final cmd in [
+        'ListWorks',
+        'ListTracks',
+        'ListAlbums',
+        'ListArtists',
+        'ListPlaylists',
+        'tag.list',
+      ]) {
+        final res = await demo.executeCommand(cmd);
+        expect(res['code'], equals(200), reason: '$cmd should succeed');
+        expect((res['data'] as Map)['items'], isNotEmpty, reason: cmd);
+      }
+
+      expect((await demo.executeCommand('cas.stats'))['code'], equals(200));
+      expect((await demo.executeCommand('db.stats'))['code'], equals(200));
+      expect(
+        (await demo.executeCommand('audio.get_state'))['data']['state'],
+        equals('STOPPED'),
+      );
+      expect(
+        (await demo.listAudioDevices())['data']['devices'],
+        isNotEmpty,
+      );
+      expect(
+        (await demo.executeCommand('system.get_config'))['code'],
+        equals(200),
+      );
+
+      final byPcm = await demo.executeCommand('track.get_by_pcm_hash', {
+        'pcm_hash':
+            '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
+      });
+      expect(byPcm['data'], isA<Map<String, dynamic>>());
+      expect(((byPcm['data'] as Map)['tracks'] as List).single['id'], 'trk-001');
+
+      final byArtist = await demo.executeCommand('library.query_tracks', {
+        'artist_id': 'art-001',
+      });
+      expect(((byArtist['data'] as Map)['items'] as List).single['id'], 'trk-002');
+      final byAlbum = await demo.executeCommand('library.query_tracks', {
+        'album_id': 'alb-003',
+      });
+      expect(((byAlbum['data'] as Map)['items'] as List).single['id'], 'trk-003');
+      final byWork = await demo.executeCommand('library.query_tracks', {
+        'work_id': 'wrk-004',
+      });
+      expect(((byWork['data'] as Map)['items'] as List).single['id'], 'trk-004');
+      final byPlaylist = await demo.executeCommand('library.query_tracks', {
+        'playlist_id': 'pl-002',
+      });
+      expect(
+        ((byPlaylist['data'] as Map)['items'] as List)
+            .map((e) => (e as Map)['id'])
+            .toList(),
+        equals(['trk-002', 'trk-004']),
+      );
+
+      final versionsByTrack = await demo.executeCommand('GetAudioVersions', {
+        'track_id': 'trk-001',
+      });
+      expect((versionsByTrack['data'] as List).single['pcm_hash'],
+          '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069');
+    });
+
+    test('rejects every mutating command with 403 read-only error', () async {
+      final mutations = <(String, Map<String, dynamic>)>[
+        ('CreateTrack', {'title': 'Nope'}),
+        ('UpdateTrack', {'id': 'trk-001', 'title': 'Nope'}),
+        ('DeleteArtist', {'id': 'art-001'}),
+        ('ImportTrack', {'source_path': '/tmp/x.flac'}),
+        ('artist.merge', {'target_artist_id': 'art-001'}),
+        ('artist.preview_merge', {'target_artist_id': 'art-001'}),
+        ('cas.prune_orphans', {'dry_run': true}),
+        ('db.vacuum', {}),
+        ('audio.play', {'track_id': 'trk-001'}),
+        ('system.set_config', {'audio': {'volume': 0.5}}),
+      ];
+      for (final (cmd, params) in mutations) {
+        await expectLater(
+          demo.executeCommand(cmd, params),
+          throwsA(
+            isA<LyraBridgeException>()
+                .having((e) => e.code, 'code', equals(403))
+                .having((e) => e.message, 'message', 'Demo mode is read-only'),
+          ),
+          reason: '$cmd must fail fast with 403',
+        );
+      }
+
+      await expectLater(
+        demo.setAudioOutputDevice('demo-dac'),
+        throwsA(
+          isA<LyraBridgeException>()
+              .having((e) => e.code, 'code', equals(403))
+              .having((e) => e.message, 'message', 'Demo mode is read-only'),
+        ),
+      );
+    });
+
+    test('rejects unknown commands with 404 and guards dispose', () async {
+      await expectLater(
+        demo.executeCommand('nonexistent.command'),
+        throwsA(
+          isA<LyraBridgeException>().having((e) => e.code, 'code', equals(404)),
+        ),
+      );
+
+      await demo.dispose();
+      expect(demo.isDisposed, isTrue);
+      expect(demo.isInitialized, isFalse);
+      await expectLater(
+        demo.executeCommand('ListTracks'),
+        throwsA(isA<LyraBridgeException>()),
+      );
+      await expectLater(
+        demo.initialize(),
+        throwsA(isA<LyraBridgeException>()),
+      );
+    });
+  });
+
+  group('Main Bootstrap & Demo Mode Switch', () {
+    tearDown(() async {
+      await LyraBridge.resetInstanceAsync();
+    });
+
     test('shouldUseMockMode evaluates kIsWeb || kForceMock correctly', () {
       expect(kForceMock, isFalse);
       expect(shouldUseMockMode(isWeb: true, forceMock: false), isTrue);
@@ -175,7 +310,27 @@ void main() {
     });
 
     test(
-      'initializeLyraBridge uses forceMock when useMockMode is true',
+      'initializeLyraBridge installs DemoLyraBridge when useMockMode is true and no bridge injected',
+      () async {
+        var resolverCalled = false;
+
+        await initializeLyraBridge(
+          useMockMode: true,
+          storageRootResolver: () async {
+            resolverCalled = true;
+            return '/should/not/be/called';
+          },
+        );
+
+        expect(resolverCalled, isFalse);
+        expect(LyraBridge.instance, isA<DemoLyraBridge>());
+        expect(LyraBridge.instance.isMockMode, isTrue);
+        expect(LyraBridge.instance.isInitialized, isTrue);
+      },
+    );
+
+    test(
+      'initializeLyraBridge initializes injected bridge without resolving storageRoot in demo mode',
       () async {
         final spy = _SpyBridge();
         var resolverCalled = false;
@@ -190,7 +345,6 @@ void main() {
         );
 
         expect(spy.initCallCount, equals(1));
-        expect(spy.lastForceMock, isTrue);
         expect(spy.lastStorageRoot, isNull);
         expect(resolverCalled, isFalse);
         expect(spy.isInitialized, isTrue);
@@ -200,7 +354,7 @@ void main() {
     );
 
     test(
-      'initializeLyraBridge resolves storageRoot and preserves mock fallback when native mode',
+      'initializeLyraBridge resolves storageRoot and calls initialize without fallback flags in native mode',
       () async {
         final spy = _SpyBridge();
 
@@ -211,9 +365,7 @@ void main() {
         );
 
         expect(spy.initCallCount, equals(1));
-        expect(spy.lastForceMock, isFalse);
         expect(spy.lastStorageRoot, equals('/tmp/lyra-test-storage'));
-        expect(spy.lastEnableMockFallback, isTrue);
         expect(spy.isInitialized, isTrue);
 
         await spy.dispose();

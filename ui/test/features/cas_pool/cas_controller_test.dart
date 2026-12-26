@@ -4,7 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import '../../helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/features/cas_pool/controllers/cas_controller.dart';
 import 'package:ui/features/models/cas_object.dart';
 

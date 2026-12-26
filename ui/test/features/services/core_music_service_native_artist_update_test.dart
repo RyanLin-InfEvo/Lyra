@@ -3,7 +3,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/core/bridge/lyra_bridge.dart';
-import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import '../../helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/features/models/models.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
@@ -35,8 +35,6 @@ class _NativeRecordingBridge implements LyraBridge {
   Future<void> initialize({
     String? storageRoot,
     String? dynamicLibraryPath,
-    bool enableMockFallback = true,
-    bool forceMock = false,
   }) async {}
 
   @override
@@ -208,13 +206,9 @@ class _FailingMockBridgeWrapper implements LyraBridge {
   Future<void> initialize({
     String? storageRoot,
     String? dynamicLibraryPath,
-    bool enableMockFallback = true,
-    bool forceMock = false,
   }) => inner.initialize(
     storageRoot: storageRoot,
     dynamicLibraryPath: dynamicLibraryPath,
-    enableMockFallback: enableMockFallback,
-    forceMock: forceMock,
   );
 
   @override

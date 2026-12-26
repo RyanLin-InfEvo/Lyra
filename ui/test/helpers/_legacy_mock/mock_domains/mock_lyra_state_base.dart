@@ -4,8 +4,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
-import '../../../features/cas_pool/models/engine_config.dart';
-import '../../utils/unicode_normalizer.dart' as unicode_norm;
+import 'package:ui/features/cas_pool/models/engine_config.dart';
+import 'package:ui/core/utils/unicode_normalizer.dart' as unicode_norm;
 import '../mock_lyra_seed.dart';
 
 /// Shared in-memory database state, validation envelopes, hydration helpers,

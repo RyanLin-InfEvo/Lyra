@@ -13,7 +13,7 @@ import 'package:ui/features/models/audio.dart';
 import 'package:ui/features/models/cas_object.dart';
 import 'package:ui/features/models/source_data.dart';
 import 'package:ui/features/models/track.dart';
-import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 

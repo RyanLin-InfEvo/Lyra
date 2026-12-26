@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ui/core/bridge/mock_lyra_bridge.dart';
+import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 import 'package:ui/core/models/waveform_data.dart';
 import 'package:ui/core/repositories/audio_repository.dart';
 import 'package:ui/features/services/core_music_service.dart';

@@ -2,17 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ui/core/ffi/ffi.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'package:ui/core/repositories/repositories.dart';
 import 'package:ui/features/models/models.dart';
+import 'helpers/_legacy_mock/mock_lyra_bridge.dart';
 
 void main() {
-  late LyraNativeBridge bridge;
+  late MockLyraBridge bridge;
 
   setUp(() async {
-    bridge = LyraNativeBridge();
-    await bridge.initialize(forceMock: true);
-    LyraNativeBridge.setInstance(bridge);
+    bridge = MockLyraBridge();
+    await bridge.initialize();
+    LyraBridge.setInstance(bridge);
   });
 
   tearDown(() async {
@@ -630,9 +631,9 @@ void main() {
   );
 
   group('Repository Error Handling & Default Bridge', () {
-    test('BaseRepository uses LyraNativeBridge.instance by default', () {
+    test('BaseRepository uses LyraBridge.instance by default', () {
       final defaultRepo = WorkRepository();
-      expect(identical(defaultRepo.bridge, LyraNativeBridge.instance), isTrue);
+      expect(identical(defaultRepo.bridge, LyraBridge.instance), isTrue);
     });
 
     test(

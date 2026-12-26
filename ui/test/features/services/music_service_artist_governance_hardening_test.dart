@@ -59,8 +59,6 @@ class _RecordingStubBridge implements LyraBridge {
   Future<void> initialize({
     String? storageRoot,
     String? dynamicLibraryPath,
-    bool enableMockFallback = true,
-    bool forceMock = false,
   }) async {}
 
   @override

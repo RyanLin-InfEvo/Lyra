@@ -4,9 +4,9 @@
 /// Cross-language Unicode name normalization utilities mirroring
 /// `core/src/utils/unicode_normalizer.cpp`.
 ///
-/// Shared across Dart layers (including `MockLyraBridge`, UI validation, and
-/// artist governance workflows) so frontend alias lookups, validation, and
-/// mock behavior match C++ Core character-for-character.
+/// Shared across Dart layers (including UI validation, artist governance
+/// workflows, and test helpers) so frontend alias lookups and validation match
+/// C++ Core character-for-character.
 library;
 
 /// Returns `true` if [cp] is an ASCII or Unicode whitespace character

@@ -26,10 +26,6 @@ String formatBridgeError(Object error) {
   return text.startsWith('Exception: ') ? text.substring(11) : text;
 }
 
-/// Handler signature for mock command executions.
-typedef MockCommandHandler =
-    FutureOr<Map<String, dynamic>> Function(Map<String, dynamic> params);
-
 /// Abstract contract for interacting with the Lyra backend.
 abstract class LyraBridge {
   static LyraBridge? _instance;
@@ -60,7 +56,12 @@ abstract class LyraBridge {
     }
   }
 
-  /// Whether the bridge is currently operating in mock fallback mode.
+  /// Whether the bridge is operating in non-native demo/stub mode rather than
+  /// against the native C++ Core.
+  ///
+  /// UI components (such as `LyraLocalImage`, `LyraCoverMosaic`, `ImportModal`,
+  /// and `CoreMusicService`) use this flag to skip filesystem-backed calls and
+  /// present demo/stub-safe behavior.
   bool get isMockMode;
 
   /// Whether the bridge has been initialized and is ready to process requests.
@@ -70,12 +71,7 @@ abstract class LyraBridge {
   Stream<Map<String, dynamic>> get events;
 
   /// Initializes the bridge with optional [storageRoot] and [dynamicLibraryPath].
-  Future<void> initialize({
-    String? storageRoot,
-    String? dynamicLibraryPath,
-    bool enableMockFallback = true,
-    bool forceMock = false,
-  });
+  Future<void> initialize({String? storageRoot, String? dynamicLibraryPath});
 
   /// Executes a named backend command with optional parameters off the UI thread.
   Future<Map<String, dynamic>> executeCommand(

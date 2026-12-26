@@ -3,9 +3,13 @@
 
 import 'dart:async';
 
-import 'lyra_bridge.dart';
+import 'package:ui/core/bridge/lyra_bridge.dart';
 import 'mock_audio_player.dart';
 import 'mock_lyra_state.dart';
+
+/// Handler signature for custom mock command overrides in tests.
+typedef MockCommandHandler =
+    FutureOr<Map<String, dynamic>> Function(Map<String, dynamic> params);
 
 /// Pure Dart implementation of [LyraBridge] providing a single stateful mock
 /// backend aligned 1:1 with the Lyra Core JSON-RPC and event contracts.

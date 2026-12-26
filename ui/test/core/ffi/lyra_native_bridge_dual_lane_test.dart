@@ -178,10 +178,7 @@ void main() {
         bulkShutdownTimeout: const Duration(milliseconds: 200),
         audioShutdownTimeout: const Duration(milliseconds: 300),
       );
-      await bridge.initialize(
-        storageRoot: '/tmp/lyra-dual-lane-test',
-        enableMockFallback: false,
-      );
+      await bridge.initialize(storageRoot: '/tmp/lyra-dual-lane-test');
     });
 
     tearDown(() async {
