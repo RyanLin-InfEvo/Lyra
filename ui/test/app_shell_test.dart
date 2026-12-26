@@ -3,6 +3,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,16 +22,26 @@ import 'package:ui/features/works/work_detail_view.dart';
 import 'package:ui/features/artists/artists_view.dart';
 import 'package:ui/features/cas_pool/cas_view.dart';
 import 'package:ui/features/common/context_menu_coordinator.dart';
+import 'package:ui/features/import/import_queue_controller.dart';
+import 'package:ui/features/import/import_staged_item.dart';
+import 'package:ui/features/import/import_workspace.dart';
+import 'package:ui/features/metadata_engine/ai_assistant_settings.dart';
+import 'package:ui/features/metadata_engine/secret_store.dart';
 import 'package:ui/features/inspector/asset_inspector_drawer.dart';
 import 'package:ui/features/player/views/now_playing_view.dart';
 import 'package:ui/features/models/album.dart';
 import 'package:ui/features/models/artist.dart';
 import 'package:ui/features/models/playlist.dart';
 import 'package:ui/features/models/tag.dart';
+import 'package:ui/features/models/artist_governance.dart';
+import 'package:ui/features/models/cas_object.dart';
+import 'package:ui/features/models/image_asset.dart';
+import 'package:ui/core/models/waveform_data.dart';
 import 'package:ui/features/models/track.dart';
 import 'package:ui/features/models/work.dart';
 import 'package:ui/features/playlists/playlist_detail_view.dart';
 import 'package:ui/features/playlists/playlists_view.dart';
+import 'package:ui/features/models/track_probe.dart';
 import 'package:ui/core/bridge/mock_lyra_bridge.dart';
 import 'package:ui/core/repositories/track_repository.dart';
 import 'package:ui/features/player/controllers/playback_queue_controller.dart';
@@ -38,7 +49,6 @@ import 'package:ui/features/services/core_music_service.dart';
 import 'package:ui/features/services/music_service.dart';
 import 'package:ui/features/settings/services/preferences_service.dart';
 import 'package:ui/features/settings/settings_view.dart';
-import 'package:ui/features/import/import_workspace.dart';
 import 'package:ui/features/shell/app_shell.dart';
 import 'package:ui/features/shell/header_bar.dart';
 import 'package:ui/features/shell/player_bar.dart';
@@ -153,6 +163,8 @@ Widget _buildAppShellTest({
   Duration? nowPlayingDuration,
   PreferencesService? preferencesService,
   Map<String, Set<String>>? initialTaggedTrackIds,
+  ImportQueueController? importQueueController,
+  AiAssistantSettingsController? aiSettingsController,
 }) {
   final themeModeNotifier =
       themeNotifier ?? ValueNotifier<ThemeMode>(ThemeMode.dark);
@@ -189,6 +201,8 @@ Widget _buildAppShellTest({
               nowPlayingDuration: nowPlayingDuration ?? LyraAnimation.sheet,
               preferencesService: preferencesService,
               initialTaggedTrackIds: initialTaggedTrackIds,
+              importQueueController: importQueueController,
+              aiSettingsController: aiSettingsController,
             ),
           ),
         );
@@ -2267,7 +2281,7 @@ void main() {
   );
 
   testWidgets(
-    'HeaderBar Import Audio routes to top-level ImportWorkspace tab',
+    'Import routing: Import Audio navigates to top-level ImportWorkspace instead of opening modal dialog',
     (tester) async {
       await tester.pumpWidget(_buildAppShellTest());
       await tester.pumpAndSettle();
@@ -2276,8 +2290,68 @@ void main() {
       await tester.tap(find.text('Import Audio'));
       await tester.pumpAndSettle();
 
-      // Top-level ImportWorkspace is displayed
+      // Top-level ImportWorkspace is displayed (not legacy modal popup)
       expect(find.byType(ImportWorkspace), findsOneWidget);
+      expect(find.text('Import Audio to CAS Pool'), findsNothing);
+
+      // Navigate back to Tracks via sidebar (collapsed at 800px test width -> tooltip)
+      final tracksNav = find.text('Tracks').evaluate().isNotEmpty
+          ? find.text('Tracks').first
+          : find.byTooltip('Tracks');
+      await tester.tap(tracksNav);
+      await tester.pumpAndSettle();
+      expect(find.byType(ImportWorkspace), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Finding 4: AppShell forwards all 6 four-layer overrides to non-CoreMusicService importTrack',
+    (tester) async {
+      final spyService = _NonCoreImportSpyMusicService();
+      await tester.pumpWidget(_buildAppShellTest(service: spyService));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Import Audio'));
+      await tester.pumpAndSettle();
+
+      final workspace = tester.widget<ImportWorkspace>(
+        find.byType(ImportWorkspace),
+      );
+      expect(workspace.onImportTrackWithOptions, isNotNull);
+
+      const overrideArtists = <TrackArtistInput>[
+        TrackArtistInput(name: 'Yorushika', role: 'main', position: 0),
+        TrackArtistInput(name: 'Suis', role: 'featured', position: 1),
+      ];
+      const overrideAliases = <AliasRecordInput>[
+        AliasRecordInput(
+          aliasName: 'ヨルシカ',
+          canonicalArtistName: 'Yorushika',
+          source: 'llm_confirmed',
+        ),
+      ];
+
+      await workspace.onImportTrackWithOptions!(
+        sourcePath: '/music/test/01.flac',
+        flags: const ImportEmbeddedFlags(
+          titleOverride: 'Night Journey',
+          albumOverride: 'Plagiarism',
+          workOverride: 'Plagiarism Suite',
+          trackNumberOverride: 3,
+          artistsOverride: overrideArtists,
+          aliasesToRecord: overrideAliases,
+        ),
+      );
+
+      expect(spyService.capturedTitleOverride, 'Night Journey');
+      expect(spyService.capturedAlbumOverride, 'Plagiarism');
+      expect(spyService.capturedWorkOverride, 'Plagiarism Suite');
+      expect(spyService.capturedTrackNumberOverride, 3);
+      expect(spyService.capturedArtistsOverride, hasLength(2));
+      expect(spyService.capturedArtistsOverride![0].name, 'Yorushika');
+      expect(spyService.capturedArtistsOverride![1].role, 'featured');
+      expect(spyService.capturedAliasesToRecord, hasLength(1));
+      expect(spyService.capturedAliasesToRecord!.first.aliasName, 'ヨルシカ');
     },
   );
 
@@ -4872,7 +4946,10 @@ void main() {
 
         await tester.tap(
           find
-              .descendant(of: find.byType(LyraSidebar), matching: find.text('Tags'))
+              .descendant(
+                of: find.byType(LyraSidebar),
+                matching: find.text('Tags'),
+              )
               .first,
         );
         await tester.pumpAndSettle();
@@ -4946,6 +5023,1597 @@ void main() {
       },
     );
   });
+
+  group(
+    'AppShell Artist Alias Loading, KnownLibraryContext Caching & External Drop',
+    () {
+      testWidgets(
+        'AppShell loads Artist_Alias records into KnownLibraryContext and ArtistsView (with unfiltered allCatalogArtists)',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final bridge = MockLyraBridge();
+          await bridge.initialize();
+          addTearDown(bridge.dispose);
+
+          final service = CoreMusicService(bridge: bridge);
+          // 'Miles Dewey Davis III' is pre-seeded for art-001; add a second alias with extra spaces.
+          await service.addArtistAlias(
+            artistId: 'art-002',
+            aliasName: '  Eagles   Band  ',
+            source: 'import',
+          );
+
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          // 1. Navigate to Import Workspace and verify KnownLibraryContext has aliases
+          await tester.tap(find.text('Import Audio'));
+          await tester.pumpAndSettle();
+
+          final importWorkspace = tester.widget<ImportWorkspace>(
+            find.byType(ImportWorkspace),
+          );
+          expect(
+            importWorkspace.libraryContext.matchAlias('Miles Dewey Davis III'),
+            equals(['Miles Davis']),
+          );
+          expect(
+            importWorkspace.libraryContext.matchAlias('eagles band'),
+            equals(['Eagles']),
+          );
+          expect(
+            importWorkspace.libraryContext.normalizedAliases.keys,
+            containsAll(['miles dewey davis iii', 'eagles band']),
+          );
+
+          // 2. Navigate to Artists tab and verify aliasesByAlias & allCatalogArtists
+          await tester.tap(find.text('Artists').first);
+          await tester.pumpAndSettle();
+
+          final artistsViewBeforeSearch = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          final fullCatalogCount =
+              artistsViewBeforeSearch.allCatalogArtists?.length ?? 0;
+          expect(fullCatalogCount, greaterThan(1));
+          expect(
+            artistsViewBeforeSearch.aliasesByAlias['miles dewey davis iii'],
+            equals(['Miles Davis']),
+          );
+          expect(
+            artistsViewBeforeSearch.aliasesByAlias['eagles band'],
+            equals(['Eagles']),
+          );
+
+          // 3. Filter via search bar -> artists is filtered, but allCatalogArtists remains full catalog
+          final searchInput = find.byType(EditableText).first;
+          await tester.enterText(searchInput, 'Miles Davis');
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pumpAndSettle();
+
+          final artistsViewFiltered = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          expect(
+            artistsViewFiltered.artists.length,
+            lessThan(fullCatalogCount),
+          );
+          expect(
+            artistsViewFiltered.allCatalogArtists?.length,
+            equals(fullCatalogCount),
+          );
+          expect(
+            artistsViewFiltered.aliasesByAlias['miles dewey davis iii'],
+            equals(['Miles Davis']),
+          );
+        },
+      );
+
+      testWidgets(
+        'AppShell catalog load succeeds gracefully when listArtistAliases throws',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final service = _ThrowingAliasMusicService();
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          // Catalog still loads tracks cleanly without error
+          expect(find.text('Tracks Library'), findsOneWidget);
+          expect(
+            find.text('Hotel California (Live on MTV 1994)'),
+            findsWidgets,
+          );
+
+          await tester.tap(find.text('Import Audio'));
+          await tester.pumpAndSettle();
+          final importWorkspace = tester.widget<ImportWorkspace>(
+            find.byType(ImportWorkspace),
+          );
+          expect(importWorkspace.libraryContext.normalizedAliases, isEmpty);
+          expect(importWorkspace.libraryContext.artistNames, isNotEmpty);
+        },
+      );
+
+      testWidgets(
+        'AppShell preserves KnownLibraryContext instance identity across unrelated state changes',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          await tester.pumpWidget(_buildAppShellTest());
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.text('Import Audio'));
+          await tester.pumpAndSettle();
+
+          final initialCtx = tester
+              .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+              .libraryContext;
+
+          // 1. Toggle sidebar collapse (unrelated UI setState)
+          expect(
+            tester.widget<LyraSidebar>(find.byType(LyraSidebar)).isCollapsed,
+            isFalse,
+          );
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<LyraSidebar>(find.byType(LyraSidebar)).isCollapsed,
+            isTrue,
+          );
+
+          final afterSidebarCtx = tester
+              .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+              .libraryContext;
+          expect(identical(initialCtx, afterSidebarCtx), isTrue);
+
+          // 2. Toggle Inspector (unrelated UI setState)
+          expect(find.byType(AudioInspectorDrawer), findsNothing);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.keyI);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.keyI);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+          await tester.pumpAndSettle();
+          expect(find.byType(AudioInspectorDrawer), findsOneWidget);
+
+          final afterInspectorCtx = tester
+              .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+              .libraryContext;
+          expect(identical(initialCtx, afterInspectorCtx), isTrue);
+
+          // 3. Search input (filtered search does not mutate catalog)
+          final searchInput = find.byType(EditableText).first;
+          await tester.enterText(searchInput, 'Miles');
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<LyraHeaderBar>(find.byType(LyraHeaderBar))
+                .searchController
+                .text,
+            equals('Miles'),
+          );
+
+          final afterSearchCtx = tester
+              .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+              .libraryContext;
+          expect(identical(initialCtx, afterSearchCtx), isTrue);
+
+          // 4. Explicit catalog reload rebuilds KnownLibraryContext
+          final shellState = tester.state<AppShellState>(find.byType(AppShell));
+          await shellState.reloadCatalogForTesting();
+          await tester.pumpAndSettle();
+
+          final afterReloadCtx = tester
+              .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+              .libraryContext;
+          expect(identical(initialCtx, afterReloadCtx), isFalse);
+        },
+      );
+
+      testWidgets(
+        'AppShell.handleExternalFileDrop navigates to ImportWorkspace and stages cleaned paths',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          await tester.pumpWidget(_buildAppShellTest());
+          await tester.pumpAndSettle();
+
+          expect(find.byType(TracksView), findsOneWidget);
+          expect(find.byType(ImportWorkspace), findsNothing);
+
+          final shellState = tester.state<AppShellState>(find.byType(AppShell));
+
+          // Blank-only drop should be ignored
+          shellState.handleExternalFileDrop(const ['   ', '']);
+          await tester.pumpAndSettle();
+          expect(find.byType(TracksView), findsOneWidget);
+          expect(find.byType(ImportWorkspace), findsNothing);
+
+          // Valid drop switches to ImportWorkspace and enqueues trimmed paths
+          shellState.handleExternalFileDrop(const [
+            '  /music/drop_track_01.flac  ',
+            '',
+            '/music/drop_track_02.wav',
+          ]);
+          await tester.pumpAndSettle();
+
+          expect(find.byType(ImportWorkspace), findsOneWidget);
+          final workspace = tester.widget<ImportWorkspace>(
+            find.byType(ImportWorkspace),
+          );
+          expect(
+            workspace.queueController.items.map((item) => item.sourcePath),
+            containsAllInOrder([
+              '/music/drop_track_01.flac',
+              '/music/drop_track_02.wav',
+            ]),
+          );
+        },
+      );
+
+      testWidgets(
+        'Finding 5: ArtistsView.onLibraryMutated preserves active search query when reloading catalog',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final service = _QueryTrackingArtistService();
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          // Switch to Artists tab
+          await tester.tap(find.text('Artists').first);
+          await tester.pumpAndSettle();
+          expect(find.byType(ArtistsView), findsOneWidget);
+
+          // Enter an active search query
+          final searchField = find.byType(EditableText).first;
+          await tester.enterText(searchField, 'Chopin');
+          await tester.testTextInput.receiveAction(TextInputAction.done);
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.pumpAndSettle();
+
+          service.getArtistsQueries.clear();
+
+          // Trigger ArtistsView.onLibraryMutated
+          final artistsView = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          artistsView.onLibraryMutated!.call();
+          await tester.pumpAndSettle();
+
+          expect(service.getArtistsQueries, contains('Chopin'));
+        },
+      );
+
+      testWidgets(
+        'Finding 5: AppShell preserves external controllers and disposes owned controllers on unmount after external-to-null swap',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final extQueue = ImportQueueController();
+          final extAi = AiAssistantSettingsController(
+            secretStore: InMemorySecretStore(),
+            persistToSharedPreferences: false,
+          );
+          addTearDown(() {
+            extQueue.dispose();
+            extAi.dispose();
+          });
+
+          // Start with external controllers, then rebuild with null so AppShell creates owned controllers.
+          await tester.pumpWidget(
+            _buildAppShellTest(
+              importQueueController: extQueue,
+              aiSettingsController: extAi,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          await tester.pumpWidget(
+            _buildAppShellTest(
+              importQueueController: null,
+              aiSettingsController: null,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.text('Import').first);
+          await tester.pumpAndSettle();
+          final ownedAi = tester
+              .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+              .aiSettingsController;
+          expect(ownedAi, isNotNull);
+          expect(ownedAi, isNot(same(extAi)));
+          expect(ownedAi!.isDisposed, isFalse);
+
+          // Unmount AppShell -> owned controllers are disposed while external controllers remain alive.
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(ownedAi.isDisposed, isTrue);
+
+          // External controllers must still be alive (not disposed by AppShell)
+          extQueue.enqueuePaths(const [
+            '/music/alive.flac',
+          ], startProbing: false);
+          expect(extQueue.items.length, 1);
+          expect(extAi.isDisposed, isFalse);
+          await extAi.updateSettings(extAi.settings.copyWith(enabled: true));
+          expect(extAi.settings.enabled, isTrue);
+        },
+      );
+
+      testWidgets(
+        'HIGH #10: AppShell didUpdateWidget switches importQueueController and aiSettingsController cleanly across external/null swaps',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final extQueueA = ImportQueueController();
+          final extQueueB = ImportQueueController();
+          final extAiA = AiAssistantSettingsController(
+            secretStore: InMemorySecretStore(),
+            persistToSharedPreferences: false,
+          );
+          final extAiB = AiAssistantSettingsController(
+            secretStore: InMemorySecretStore(),
+            persistToSharedPreferences: false,
+          );
+          addTearDown(() {
+            extQueueA.dispose();
+            extQueueB.dispose();
+            extAiA.dispose();
+            extAiB.dispose();
+          });
+
+          // 1) Start with external A controllers
+          await tester.pumpWidget(
+            _buildAppShellTest(
+              importQueueController: extQueueA,
+              aiSettingsController: extAiA,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Visit Import & Settings tabs so both widgets mount
+          await tester.tap(find.text('Import').first);
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+                .queueController,
+            same(extQueueA),
+          );
+          expect(
+            tester
+                .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+                .aiSettingsController,
+            same(extAiA),
+          );
+
+          await tester.tap(find.text('Settings').first);
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<SettingsView>(find.byType(SettingsView))
+                .aiSettingsController,
+            same(extAiA),
+          );
+
+          // 2) Swap external A -> external B
+          await tester.pumpWidget(
+            _buildAppShellTest(
+              importQueueController: extQueueB,
+              aiSettingsController: extAiB,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          expect(
+            tester
+                .widget<SettingsView>(find.byType(SettingsView))
+                .aiSettingsController,
+            same(extAiB),
+          );
+
+          await tester.tap(find.text('Import').first);
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+                .queueController,
+            same(extQueueB),
+          );
+          expect(
+            tester
+                .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+                .aiSettingsController,
+            same(extAiB),
+          );
+
+          // 3) Swap external B -> null (AppShell creates owned controllers)
+          await tester.pumpWidget(
+            _buildAppShellTest(
+              importQueueController: null,
+              aiSettingsController: null,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          final ownedQueue = tester
+              .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+              .queueController;
+          final ownedAi = tester
+              .widget<ImportWorkspace>(find.byType(ImportWorkspace))
+              .aiSettingsController;
+          expect(ownedQueue, isNotNull);
+          expect(ownedQueue, isNot(same(extQueueB)));
+          expect(ownedAi, isNotNull);
+          expect(ownedAi, isNot(same(extAiB)));
+
+          // 4) Swap null -> external A (AppShell disposes previously owned controllers via post-frame callback)
+          await tester.pumpWidget(
+            _buildAppShellTest(
+              importQueueController: extQueueA,
+              aiSettingsController: extAiA,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(ownedAi!.isDisposed, isTrue);
+
+          // External controllers A and B must both remain alive
+          extQueueA.enqueuePaths(const ['/music/a.flac'], startProbing: false);
+          extQueueB.enqueuePaths(const ['/music/b.flac'], startProbing: false);
+          expect(extAiA.isDisposed, isFalse);
+          expect(extAiB.isDisposed, isFalse);
+        },
+      );
+
+      testWidgets(
+        'HIGH #11 & MEDIUM #14: ImportWorkspace.onBatchComplete preserves active search query and bumps catalogRevision forwarded to NowPlayingView',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final service = _QueryTrackingArtistService();
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          final nowPlayingBefore = tester.widget<NowPlayingView>(
+            find.byType(NowPlayingView, skipOffstage: false),
+          );
+          final initialRevision = nowPlayingBefore.catalogRevision;
+
+          // Enter an active search query
+          final headerBar = tester.widget<LyraHeaderBar>(
+            find.byType(LyraHeaderBar),
+          );
+          headerBar.searchController.text = 'Chopin';
+          await tester.pumpAndSettle();
+          service.getArtistsQueries.clear();
+
+          // Open Import workspace and invoke onBatchComplete(2)
+          await tester.tap(find.text('Import').first);
+          await tester.pumpAndSettle();
+
+          final importWorkspace = tester.widget<ImportWorkspace>(
+            find.byType(ImportWorkspace),
+          );
+          await importWorkspace.onBatchComplete!(2);
+          await tester.pumpAndSettle();
+
+          // Search query must be preserved AND catalogRevision incremented (refreshCatalogCaches: true)
+          expect(service.getArtistsQueries, contains('Chopin'));
+          final nowPlayingAfter = tester.widget<NowPlayingView>(
+            find.byType(NowPlayingView, skipOffstage: false),
+          );
+          expect(nowPlayingAfter.catalogRevision, greaterThan(initialRevision));
+        },
+      );
+
+      testWidgets(
+        'P1-1: filtered catalog refresh replaces stale artist/album track caches and updates open AudioInspectorDrawer on non-matching track',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final bridge = MockLyraBridge();
+          addTearDown(bridge.dispose);
+          final service = CoreMusicService(bridge: bridge);
+
+          final sourceArtist = await service.createArtist(
+            name: 'Old Artist Alpha',
+          );
+          final targetArtist = await service.createArtist(
+            name: 'Canonical Artist Beta',
+          );
+          final matchingArtist = await service.createArtist(
+            name: 'Zeta Filter Match',
+          );
+
+          final initialProjections = await service.queryAllLibraryTracks();
+          expect(initialProjections.length, greaterThanOrEqualTo(2));
+          final inspectedTrack = initialProjections[0].track;
+          final matchingTrack = initialProjections[1].track;
+
+          await service.setTrackArtists(inspectedTrack.id, [
+            TrackArtistInput(
+              artistId: sourceArtist.id,
+              role: 'main',
+              position: 0,
+            ),
+          ]);
+          await service.setTrackArtists(matchingTrack.id, [
+            TrackArtistInput(
+              artistId: matchingArtist.id,
+              role: 'main',
+              position: 0,
+            ),
+          ]);
+
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          // Open AudioInspectorDrawer on inspectedTrack (first track) via Ctrl+I
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+          await tester.pumpAndSettle();
+
+          final drawerBefore = tester.widget<AudioInspectorDrawer>(
+            find.byType(AudioInspectorDrawer),
+          );
+          expect(drawerBefore.track?.id, inspectedTrack.id);
+          expect(drawerBefore.track?.artistName, 'Old Artist Alpha');
+
+          // Switch to Artists tab and apply an active search filter that excludes inspectedTrack/sourceArtist/targetArtist
+          await tester.tap(find.text('Artists').first);
+          await tester.pumpAndSettle();
+
+          final headerBar = tester.widget<LyraHeaderBar>(
+            find.byType(LyraHeaderBar),
+          );
+          headerBar.searchController.text = 'Zeta';
+          await tester.pumpAndSettle();
+
+          // Mutate library by merging sourceArtist into targetArtist while filtered
+          await service.mergeArtist(
+            targetArtistId: targetArtist.id,
+            sourceArtistIds: [sourceArtist.id],
+          );
+
+          // Trigger onLibraryMutated (calls _loadCatalog(query: 'Zeta', refreshCatalogCaches: true))
+          final artistsViewBefore = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          artistsViewBefore.onLibraryMutated!();
+          await tester.pumpAndSettle();
+
+          // 1) _artistTracksById must have replaced stale caches wholesale (no stale sourceArtist tracks, targetArtist has migrated track)
+          final artistsViewAfter = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          final staleSourceData = artistsViewAfter.artistSplitDataBuilder!(
+            sourceArtist,
+          );
+          final targetData = artistsViewAfter.artistSplitDataBuilder!(
+            targetArtist,
+          );
+          expect(staleSourceData.tracks, isEmpty);
+          expect(
+            targetData.tracks.map((t) => t.id),
+            contains(inspectedTrack.id),
+          );
+
+          // 2) Open AudioInspectorDrawer on the non-matching track must reflect the updated artist name
+          final drawerAfter = tester.widget<AudioInspectorDrawer>(
+            find.byType(AudioInspectorDrawer),
+          );
+          expect(drawerAfter.track?.id, inspectedTrack.id);
+          expect(drawerAfter.track?.artistName, 'Canonical Artist Beta');
+        },
+      );
+
+      testWidgets(
+        'Audit HIGH #1b: switching away from Import tab mid-batch keeps ImportWorkspace mounted and completes items as imported',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final completer1 = Completer<Track>();
+          final completer2 = Completer<Track>();
+          final service = _AsyncBatchImportMusicService({
+            '/music/batch/a.flac': completer1,
+            '/music/batch/b.flac': completer2,
+          });
+          final queueCtrl = ImportQueueController();
+          addTearDown(queueCtrl.dispose);
+
+          queueCtrl.enqueueProbedItems([
+            TrackProbeMetadata(
+              sourcePath: '/music/batch/a.flac',
+              fileName: 'a.flac',
+              fallbackTitle: 'Track A',
+              rawTitle: 'Track A',
+              rawArtist: 'Artist A',
+              rawAlbum: 'Album A',
+            ),
+            TrackProbeMetadata(
+              sourcePath: '/music/batch/b.flac',
+              fileName: 'b.flac',
+              fallbackTitle: 'Track B',
+              rawTitle: 'Track B',
+              rawArtist: 'Artist B',
+              rawAlbum: 'Album B',
+            ),
+          ]);
+
+          await tester.pumpWidget(
+            _buildAppShellTest(
+              service: service,
+              importQueueController: queueCtrl,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Navigate to Import tab
+          await tester.tap(find.text('Import').first);
+          await tester.pumpAndSettle();
+
+          // Start batch import
+          await tester.tap(
+            find.byKey(const Key('import_workspace_import_approved_btn')).first,
+          );
+          await tester.pump();
+          expect(queueCtrl.isImporting, isTrue);
+          expect(queueCtrl.items[0].status, ImportItemStatus.importing);
+
+          // Switch away to Tracks tab mid-flight
+          await tester.tap(find.text('Tracks').first);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          // Complete both imports while on Tracks tab
+          completer1.complete(
+            const Track(
+              id: 'trk-imp-1',
+              pcmHash: 'pcm-imp-1',
+              title: 'Track A',
+              artistName: 'Artist A',
+              albumTitle: 'Album A',
+              durationMs: 180000,
+            ),
+          );
+          await tester.pump();
+          completer2.complete(
+            const Track(
+              id: 'trk-imp-2',
+              pcmHash: 'pcm-imp-2',
+              title: 'Track B',
+              artistName: 'Artist B',
+              albumTitle: 'Album B',
+              durationMs: 190000,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Return to Import tab
+          await tester.tap(find.text('Import').first);
+          await tester.pumpAndSettle();
+
+          expect(queueCtrl.isImporting, isFalse);
+          expect(queueCtrl.items[0].status, ImportItemStatus.imported);
+          expect(queueCtrl.items[1].status, ImportItemStatus.imported);
+        },
+      );
+
+      testWidgets(
+        'Audit HIGH #2: renaming and deleting an artist updates playback track metadata and increments catalogRevision',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final bridge = MockLyraBridge();
+          addTearDown(bridge.dispose);
+          final service = CoreMusicService(bridge: bridge);
+          final playbackController = PlaybackQueueController(bridge: bridge);
+          addTearDown(playbackController.dispose);
+
+          final createdArtist = await service.createArtist(
+            name: 'Original Artist Name',
+          );
+          final projections = await service.queryAllLibraryTracks();
+          final targetTrack = projections.first.track;
+          await service.setTrackArtists(targetTrack.id, [
+            TrackArtistInput(
+              artistId: createdArtist.id,
+              role: 'main',
+              position: 0,
+            ),
+          ]);
+
+          await tester.pumpWidget(
+            _buildAppShellTest(
+              service: service,
+              playbackController: playbackController,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final revBeforeRename = tester
+              .widget<NowPlayingView>(
+                find.byType(NowPlayingView, skipOffstage: false),
+              )
+              .catalogRevision;
+          expect(
+            playbackController.queue
+                .firstWhere((t) => t.id == targetTrack.id)
+                .artist,
+            'Original Artist Name',
+          );
+
+          // Navigate to Artists tab and trigger rename dialog
+          await tester.tap(find.text('Artists').first);
+          await tester.pumpAndSettle();
+
+          final artistsView = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          artistsView.onRenameArtist!(createdArtist);
+          await tester.pumpAndSettle();
+
+          await tester.enterText(
+            find.byType(EditableText).last,
+            'Renamed Artist Name',
+          );
+          await tester.tap(find.text('Save Changes').first);
+          await tester.pumpAndSettle();
+
+          final revAfterRename = tester
+              .widget<NowPlayingView>(
+                find.byType(NowPlayingView, skipOffstage: false),
+              )
+              .catalogRevision;
+          expect(revAfterRename, greaterThan(revBeforeRename));
+          expect(
+            playbackController.queue
+                .firstWhere((t) => t.id == targetTrack.id)
+                .artist,
+            'Renamed Artist Name',
+          );
+
+          // Now trigger delete artist dialog
+          final renamedArtist = createdArtist.copyWith(
+            name: 'Renamed Artist Name',
+          );
+          final artistsViewAfterRename = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          artistsViewAfterRename.onDeleteArtist!(renamedArtist);
+          await tester.pumpAndSettle();
+
+          await tester.tap(
+            find.byKey(const Key('entity_delete_confirm_button')).first,
+          );
+          await tester.pumpAndSettle();
+
+          final revAfterDelete = tester
+              .widget<NowPlayingView>(
+                find.byType(NowPlayingView, skipOffstage: false),
+              )
+              .catalogRevision;
+          expect(revAfterDelete, greaterThan(revAfterRename));
+          expect(
+            playbackController.queue
+                .firstWhere((t) => t.id == targetTrack.id)
+                .artist,
+            isNot('Renamed Artist Name'),
+          );
+        },
+      );
+
+      testWidgets(
+        'Audit MEDIUM #7: DatabaseExplorerTab refreshes stats and table data on live catalog mutations while open',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final bridge = _DbRefreshSpyBridge();
+          addTearDown(bridge.dispose);
+          final service = CoreMusicService(bridge: bridge);
+
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          // Navigate to CAS Storage -> Database Explorer
+          await tester.tap(find.byKey(const Key('cas_header_chevron')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Database Explorer').first);
+          await tester.pumpAndSettle();
+
+          final statsAfterOpen = bridge.dbStatsCalls;
+          final queryAfterOpen = bridge.dbQueryCalls;
+          expect(statsAfterOpen, greaterThanOrEqualTo(1));
+          expect(queryAfterOpen, greaterThanOrEqualTo(1));
+
+          // 1. Live catalog reload
+          final shellState = tester.state<AppShellState>(find.byType(AppShell));
+          await shellState.reloadCatalogForTesting();
+          await tester.pumpAndSettle();
+          expect(bridge.dbStatsCalls, greaterThan(statsAfterOpen));
+          expect(bridge.dbQueryCalls, greaterThan(queryAfterOpen));
+
+          final statsAfterReload = bridge.dbStatsCalls;
+          final queryAfterReload = bridge.dbQueryCalls;
+
+          // 2. Track metadata update
+          final nowPlaying = tester.widget<NowPlayingView>(
+            find.byType(NowPlayingView, skipOffstage: false),
+          );
+          final firstTrack = nowPlaying.track!;
+          nowPlaying.onTrackUpdatedForAlbum!(
+            firstTrack.copyWith(title: 'Updated Title'),
+            nowPlaying.albumId,
+          );
+          await tester.pumpAndSettle();
+          expect(bridge.dbStatsCalls, greaterThan(statsAfterReload));
+          expect(bridge.dbQueryCalls, greaterThan(queryAfterReload));
+
+          final statsAfterTrackUpdate = bridge.dbStatsCalls;
+          final queryAfterTrackUpdate = bridge.dbQueryCalls;
+
+          // 3. Track artist credits refresh
+          nowPlaying.onTrackArtistsUpdatedWithIds!(const <String>{});
+          await tester.pumpAndSettle();
+          expect(bridge.dbStatsCalls, greaterThan(statsAfterTrackUpdate));
+          expect(bridge.dbQueryCalls, greaterThan(queryAfterTrackUpdate));
+        },
+      );
+
+      testWidgets(
+        'Audit MEDIUM #8: NowPlayingView receives albumId and onTrackUpdatedForAlbum and forwards them to AudioInspectorContent',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final bridge = MockLyraBridge();
+          addTearDown(bridge.dispose);
+          final service = CoreMusicService(bridge: bridge);
+
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          final nowPlaying = tester.widget<NowPlayingView>(
+            find.byType(NowPlayingView, skipOffstage: false),
+          );
+          expect(nowPlaying.track, isNotNull);
+          expect(nowPlaying.albumId, isNotNull);
+          expect(nowPlaying.albumId, isNotEmpty);
+          expect(nowPlaying.onTrackUpdatedForAlbum, isNotNull);
+
+          // Expand NowPlayingView and switch to Inspector/Details tab
+          await tester.tap(find.byTooltip('Expand Now Playing'));
+          await tester.pumpAndSettle();
+
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+          await tester.pumpAndSettle();
+
+          final inspectorContent = tester.widget<AudioInspectorContent>(
+            find.descendant(
+              of: find.byType(NowPlayingView),
+              matching: find.byType(AudioInspectorContent),
+            ),
+          );
+          expect(inspectorContent.albumId, equals(nowPlaying.albumId));
+          expect(inspectorContent.onTrackUpdatedForAlbum, isNotNull);
+          expect(inspectorContent.onTrackUpdated, isNull);
+        },
+      );
+
+      testWidgets(
+        'Audit MEDIUM #9: CoreMusicService subclass uses projection path and non-CoreMusicService fallback prunes stale artist tracks cache',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          // Part A: CoreMusicService subclass must use CoreMusicService projection path
+          final subclassService = _ProjectionSpyCoreMusicService();
+          await tester.pumpWidget(_buildAppShellTest(service: subclassService));
+          await tester.pumpAndSettle();
+          expect(
+            subclassService.queryAllLibraryTracksCalls,
+            greaterThanOrEqualTo(1),
+          );
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+
+          // Part B: Non-CoreMusicService fallback prunes stale _artistTracksById keys on filtered refresh
+          final fallbackService = _PrunableFallbackMusicService();
+          await tester.pumpWidget(_buildAppShellTest(service: fallbackService));
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.text('Artists').first);
+          await tester.pumpAndSettle();
+
+          final artistsBefore = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          expect(
+            artistsBefore
+                .artistSplitDataBuilder!(
+                  _PrunableFallbackMusicService.removedArtist,
+                )
+                .tracks,
+            hasLength(1),
+          );
+
+          // Remove artist from backend and trigger filtered refresh with refreshCatalogCaches: true
+          fallbackService.artistRemoved = true;
+          final headerBar = tester.widget<LyraHeaderBar>(
+            find.byType(LyraHeaderBar),
+          );
+          headerBar.searchController.text = 'Keep';
+          await tester.pumpAndSettle();
+
+          final artistsFiltered = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          artistsFiltered.onLibraryMutated!();
+          await tester.pumpAndSettle();
+
+          final artistsAfter = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          expect(
+            artistsAfter
+                .artistSplitDataBuilder!(
+                  _PrunableFallbackMusicService.removedArtist,
+                )
+                .tracks,
+            isEmpty,
+          );
+        },
+      );
+
+      testWidgets(
+        'M12: renaming an artist refreshes multi-artist tracks across Library, Split Pane, Inspector, and Now Playing',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final bridge = MockLyraBridge();
+          addTearDown(bridge.dispose);
+          final service = _MultiArtistProjectionMusicService(bridge: bridge);
+          final playbackController = PlaybackQueueController(bridge: bridge);
+          addTearDown(playbackController.dispose);
+
+          final primaryArtist = await service.createArtist(
+            name: 'M12 Primary Artist',
+          );
+          final featuredArtist = await service.createArtist(
+            name: 'M12 Featured Artist',
+          );
+          final projections = await service.queryAllLibraryTracks();
+          final multiTrack = projections.first.track;
+          await service.setTrackArtists(multiTrack.id, [
+            TrackArtistInput(
+              artistId: primaryArtist.id,
+              role: 'main',
+              position: 0,
+            ),
+            TrackArtistInput(
+              artistId: featuredArtist.id,
+              role: 'featured',
+              position: 1,
+            ),
+          ]);
+
+          await tester.pumpWidget(
+            _buildAppShellTest(
+              service: service,
+              playbackController: playbackController,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(
+            playbackController.queue
+                .firstWhere((t) => t.id == multiTrack.id)
+                .artist,
+            'M12 Primary Artist, M12 Featured Artist',
+          );
+
+          // Open AudioInspectorDrawer on multiTrack before renaming.
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+          await tester.pumpAndSettle();
+          final drawerBefore = tester.widget<AudioInspectorDrawer>(
+            find.byType(AudioInspectorDrawer),
+          );
+          expect(drawerBefore.track?.id, multiTrack.id);
+          expect(
+            drawerBefore.track?.artistName,
+            'M12 Primary Artist, M12 Featured Artist',
+          );
+
+          // Navigate to Artists tab and rename the featured artist via dialog.
+          await tester.tap(find.text('Artists').first);
+          await tester.pumpAndSettle();
+
+          final artistsViewBefore = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          artistsViewBefore.onRenameArtist!(featuredArtist);
+          await tester.pumpAndSettle();
+
+          await tester.enterText(
+            find.byType(EditableText).last,
+            'M12 Renamed Featured',
+          );
+          await tester.tap(find.text('Save Changes').first);
+          await tester.pumpAndSettle();
+
+          // Multi-artist track must reflect the renamed featured artist in Split Pane, Inspector, and Now Playing queue.
+          final artistsViewAfter = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          final updatedFeatured = featuredArtist.copyWith(
+            name: 'M12 Renamed Featured',
+          );
+          final splitTracks =
+              artistsViewAfter.artistSplitDataBuilder!(updatedFeatured).tracks;
+          expect(
+            splitTracks.firstWhere((t) => t.id == multiTrack.id).artist,
+            'M12 Primary Artist, M12 Renamed Featured',
+          );
+          final drawerAfter = tester.widget<AudioInspectorDrawer>(
+            find.byType(AudioInspectorDrawer),
+          );
+          expect(drawerAfter.track?.id, multiTrack.id);
+          expect(
+            drawerAfter.track?.artistName,
+            'M12 Primary Artist, M12 Renamed Featured',
+          );
+          expect(
+            playbackController.queue
+                .firstWhere((t) => t.id == multiTrack.id)
+                .artist,
+            'M12 Primary Artist, M12 Renamed Featured',
+          );
+
+          // Switch back to Tracks tab and verify Library table row also refreshed.
+          await tester.tap(find.text('Tracks').first);
+          await tester.pumpAndSettle();
+          final tracksView = tester.widget<TracksView>(find.byType(TracksView));
+          expect(
+            tracksView.tracks.firstWhere((t) => t.id == multiTrack.id).artist,
+            'M12 Primary Artist, M12 Renamed Featured',
+          );
+        },
+      );
+
+      testWidgets(
+        'M13 Part B: switching away from Settings tab unfocuses active Settings text field',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final aiController = AiAssistantSettingsController(
+            initialSettings: const AiAssistantSettings(enabled: true),
+            persistToSharedPreferences: false,
+          );
+          addTearDown(aiController.dispose);
+
+          await tester.pumpWidget(
+            _buildAppShellTest(aiSettingsController: aiController),
+          );
+          await tester.pumpAndSettle();
+
+          // Open Settings via Cmd+,
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+          await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+          await tester.pumpAndSettle();
+
+          // Switch to the AI Assistant section inside SettingsView.
+          expect(find.text('AI Assistant'), findsWidgets);
+          await tester.tap(find.text('AI Assistant').first);
+          await tester.pumpAndSettle();
+
+          final baseUrlInput = find.byKey(
+            const ValueKey('ai_parser_baseurl_input'),
+          );
+          expect(baseUrlInput, findsWidgets);
+          final settingsFields = find.descendant(
+            of: baseUrlInput,
+            matching: find.byType(EditableText),
+          );
+          expect(settingsFields, findsWidgets);
+
+          final targetField = tester.widget<EditableText>(settingsFields.first);
+          final focusNode = targetField.focusNode;
+          await tester.tap(baseUrlInput.first, warnIfMissed: false);
+          await tester.pumpAndSettle();
+          expect(focusNode.hasFocus, isTrue);
+
+          const updatedBaseUrl = 'https://flushed-on-tab-switch.example/v1';
+          await tester.enterText(settingsFields.first, updatedBaseUrl);
+          await tester.pump();
+          expect(focusNode.hasFocus, isTrue);
+
+          var lostFocusOnTabSwitch = false;
+          void onFocusChanged() {
+            if (!focusNode.hasFocus) {
+              lostFocusOnTabSwitch = true;
+            }
+          }
+
+          focusNode.addListener(onFocusChanged);
+          addTearDown(() => focusNode.removeListener(onFocusChanged));
+
+          // Switch to Import tab; _flushSettingsFocusIfLeaving must synchronously unfocus
+          // before SettingsView is unmounted so debounced Settings handlers flush.
+          await tester.tap(find.text('Import Audio').first);
+          expect(lostFocusOnTabSwitch, isTrue);
+          await tester.pumpAndSettle();
+          expect(
+            aiController.settings.parserEndpoint.baseUrl,
+            equals(updatedBaseUrl),
+          );
+        },
+      );
+
+      testWidgets(
+        'M14: non-projection fallback drops stale _artistTracksById for surviving artists on filtered refresh',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final fallbackService = _PrunableFallbackMusicService();
+          await tester.pumpWidget(_buildAppShellTest(service: fallbackService));
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.text('Artists').first);
+          await tester.pumpAndSettle();
+
+          // Initially, keepArtist has 1 track cached in _artistTracksById.
+          final artistsBefore = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          expect(
+            artistsBefore
+                .artistSplitDataBuilder!(
+                  _PrunableFallbackMusicService.keepArtist,
+                )
+                .tracks,
+            hasLength(1),
+          );
+
+          // Simulate a merge where removedArtist's track is reassigned to keepArtist
+          // while search is active for a query that does NOT match keepArtist.
+          fallbackService.artistRemoved = true;
+          fallbackService.mergedIntoKeep = true;
+          final headerBar = tester.widget<LyraHeaderBar>(
+            find.byType(LyraHeaderBar),
+          );
+          headerBar.searchController.text = 'NonMatchingFilterQuery';
+          await tester.pumpAndSettle();
+
+          final artistsFiltered = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          artistsFiltered.onLibraryMutated!();
+          await tester.pumpAndSettle();
+
+          // Stale pre-merge _artistTracksById entry (length 1) for surviving keepArtist
+          // must be dropped so it resolves both merged tracks from refreshed _catalogTracks.
+          final artistsAfter = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          expect(
+            artistsAfter
+                .artistSplitDataBuilder!(
+                  _PrunableFallbackMusicService.keepArtist,
+                )
+                .tracks,
+            hasLength(2),
+          );
+        },
+      );
+
+      testWidgets(
+        '[M12] _refreshArtistsAfterTrackCreditChange error fallback refreshes unfiltered catalog caches under active search',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final service = _M12FallbackRefreshMusicService();
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          // Apply an active search query so _loadCatalog without refreshCatalogCaches: true
+          // would skip updating _catalogArtists.
+          final headerBar = tester.widget<LyraHeaderBar>(
+            find.byType(LyraHeaderBar),
+          );
+          headerBar.searchController.text = 'Alpha';
+          await tester.pumpAndSettle();
+
+          // Expand NowPlayingView and open Inspector to reach AudioInspectorContent.onTrackArtistsUpdated.
+          await tester.tap(find.byTooltip('Expand Now Playing'));
+          await tester.pumpAndSettle();
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+          await tester.pumpAndSettle();
+
+          // Mutate backend artists to include a new artist not matching 'Alpha',
+          // and force the first getArtists() inside _refreshArtistsAfterTrackCreditChange to throw.
+          service.includeNewArtist = true;
+          service.failNextGetArtists = true;
+          service.getArtistsQueriesAfterTrigger.clear();
+
+          final inspector = tester.widget<AudioInspectorContent>(
+            find.descendant(
+              of: find.byType(NowPlayingView),
+              matching: find.byType(AudioInspectorContent),
+            ),
+          );
+          inspector.onTrackArtistsUpdatedWithIds!(const <String>{});
+          await tester.pumpAndSettle();
+
+          // Fallback _loadCatalog must have been called with refreshCatalogCaches: true,
+          // which triggers an unfiltered getArtists(query: null) and updates allCatalogArtists.
+          expect(service.getArtistsQueriesAfterTrigger, contains(null));
+
+          // Collapse Now Playing and inspect ArtistsView.allCatalogArtists.
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Artists').first);
+          await tester.pumpAndSettle();
+
+          final artistsView = tester.widget<ArtistsView>(
+            find.byType(ArtistsView),
+          );
+          expect(
+            artistsView.allCatalogArtists?.map((a) => a.name),
+            contains('New Unmatched Artist'),
+          );
+        },
+      );
+
+      testWidgets(
+        '[M14] _navigateToArtist resolves primary token on multi-artist credit and disables mutations on virtual-artist detail view',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final service = _M14MultiArtistNavigationService();
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          // 1. Multi-artist deep-link: "Queen, David Bowie" where "David Bowie" appears
+          //    before "Queen" in catalog order must open "Queen" (the primary artist).
+          final tracksView = tester.widget<TracksView>(find.byType(TracksView));
+          tracksView.onGoToArtist!('Queen, David Bowie');
+          await tester.pumpAndSettle();
+
+          final queenDetail = tester.widget<ArtistDetailView>(
+            find.byType(ArtistDetailView),
+          );
+          expect(queenDetail.artist.id, equals('art-queen'));
+          expect(queenDetail.artist.name, equals('Queen'));
+          expect(queenDetail.onEditEntity, isNotNull);
+          expect(queenDetail.onDeleteEntity, isNotNull);
+          expect(queenDetail.onManageEntityTags, isNotNull);
+          expect(queenDetail.onManageArtwork, isNotNull);
+
+          // 2. Unknown artist deep-link opens synthetic virtual-artist:<name>
+          //    with all mutating callbacks disabled (null).
+          queenDetail.onGoToArtist!('Unregistered Ghost Artist');
+          await tester.pumpAndSettle();
+
+          final virtualDetail = tester.widget<ArtistDetailView>(
+            find.byType(ArtistDetailView),
+          );
+          expect(virtualDetail.artist.id, startsWith('virtual-artist:'));
+          expect(virtualDetail.onEditEntity, isNull);
+          expect(virtualDetail.onDeleteEntity, isNull);
+          expect(virtualDetail.onManageEntityTags, isNull);
+          expect(virtualDetail.onManageArtwork, isNull);
+          expect(virtualDetail.onManageTexts, isNull);
+        },
+      );
+
+      testWidgets(
+        'Wave 1E: filtered-search post-prune and post-import invalidate and reload CAS cache',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final service = _CasTrackingMusicService();
+          await tester.pumpWidget(_buildAppShellTest(service: service));
+          await tester.pumpAndSettle();
+
+          // Open CAS Storage tab and wait for initial Storage Overview load.
+          await tester.tap(find.text('CAS Storage').first);
+          await tester.pumpAndSettle();
+          final initialCasLoads = service.getCasObjectsCallCount;
+          expect(initialCasLoads, greaterThanOrEqualTo(1));
+
+          // Activate a search filter so isFilteredQuery == true.
+          final headerBar = tester.widget<LyraHeaderBar>(
+            find.byType(LyraHeaderBar),
+          );
+          headerBar.searchController.text = 'Nocturne';
+          await tester.pumpAndSettle();
+
+          // 1. Post-prune while on CAS Storage tab must immediately reload CAS objects.
+          final casView = tester.widget<CasView>(find.byType(CasView));
+          await casView.onOrphansPruned!();
+          await tester.pumpAndSettle();
+          final afterPruneLoads = service.getCasObjectsCallCount;
+          expect(afterPruneLoads, greaterThan(initialCasLoads));
+
+          // 2. Post-import while on Import tab under active search must mark CAS cache dirty,
+          //    causing a fresh load when returning to CAS Storage tab.
+          await tester.tap(find.text('Import').first);
+          await tester.pumpAndSettle();
+          final importWorkspace = tester.widget<ImportWorkspace>(
+            find.byType(ImportWorkspace),
+          );
+          await importWorkspace.onBatchComplete!(1);
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.text('CAS Storage').first);
+          await tester.pumpAndSettle();
+          expect(service.getCasObjectsCallCount, greaterThan(afterPruneLoads));
+        },
+      );
+
+      testWidgets(
+        'Wave 1E: Settings AI UI toggles propagate live to ImportWorkspace via shared controller',
+        (tester) async {
+          tester.view.physicalSize = const Size(1440, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+
+          final aiController = AiAssistantSettingsController(
+            secretStore: InMemorySecretStore(),
+            persistToSharedPreferences: false,
+            initialSettings: const AiAssistantSettings(
+              enabled: false,
+              groupByTopLevelFolder: true,
+            ),
+          );
+          addTearDown(aiController.dispose);
+
+          await tester.pumpWidget(
+            _buildAppShellTest(aiSettingsController: aiController),
+          );
+          await tester.pumpAndSettle();
+
+          // Open Settings -> AI Assistant and drive actual UI switches.
+          await tester.ensureVisible(find.text('Settings').first);
+          await tester.tap(find.text('Settings').first);
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<SettingsView>(find.byType(SettingsView))
+                .aiSettingsController,
+            same(aiController),
+          );
+
+          await tester.tap(find.text('AI Assistant').first);
+          await tester.pumpAndSettle();
+
+          final enableSwitch = find.byKey(
+            const ValueKey('ai_assistant_enable_switch'),
+          );
+          expect(enableSwitch, findsOneWidget);
+          await tester.tap(enableSwitch);
+          await tester.pumpAndSettle();
+          expect(aiController.settings.enabled, isTrue);
+
+          final folderGroupSwitch = find.byKey(
+            const ValueKey('ai_group_by_folder_switch'),
+          );
+          await tester.ensureVisible(folderGroupSwitch);
+          await tester.pumpAndSettle();
+          await tester.tap(folderGroupSwitch);
+          await tester.pumpAndSettle();
+          expect(aiController.settings.groupByTopLevelFolder, isFalse);
+
+          // Navigate to Import Workspace and confirm live propagation.
+          await tester.tap(find.text('Import').first);
+          await tester.pumpAndSettle();
+          final importWorkspace = tester.widget<ImportWorkspace>(
+            find.byType(ImportWorkspace),
+          );
+          expect(importWorkspace.aiSettingsController, same(aiController));
+          expect(
+            importWorkspace.aiSettingsController!.settings.enabled,
+            isTrue,
+          );
+          expect(
+            importWorkspace
+                .aiSettingsController!
+                .settings
+                .groupByTopLevelFolder,
+            isFalse,
+          );
+        },
+      );
+    },
+  );
+
+  testWidgets(
+    'H5: failed getArtistTracks during refresh preserves existing artist tracks',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final service = _H5FlakyArtistTracksService();
+      await tester.pumpWidget(_buildAppShellTest(service: service));
+      await tester.pumpAndSettle();
+
+      // Expand NowPlayingView so we can invoke onTrackArtistsUpdated directly.
+      await tester.tap(find.byTooltip('Expand Now Playing'));
+      await tester.pumpAndSettle();
+      final nowPlaying = tester.widget<NowPlayingView>(
+        find.byType(NowPlayingView),
+      );
+      expect(nowPlaying.onTrackArtistsUpdatedWithIds, isNotNull);
+
+      // 1. Seed _artistTracksById['art-h5'] via a successful credit refresh.
+      nowPlaying.onTrackArtistsUpdatedWithIds!(const <String>{});
+      await tester.pumpAndSettle();
+      expect(service.succeededGetArtistTracksCalls, greaterThanOrEqualTo(1));
+
+      // 2. Fail next getArtistTracks and trigger artist credit refresh.
+      service.failGetArtistTracks = true;
+      nowPlaying.onTrackArtistsUpdatedWithIds!(const <String>{});
+      await tester.pumpAndSettle();
+      expect(service.failedGetArtistTracksCalls, equals(1));
+
+      // Dismiss NowPlayingView before navigating to Artists view.
+      nowPlaying.onCollapse();
+      await tester.pumpAndSettle();
+      expect(find.byType(NowPlayingView), findsNothing);
+
+      await tester.tap(find.text('Artists'));
+      await tester.pumpAndSettle();
+      final artistsView = find.byType(ArtistsView);
+      expect(artistsView, findsOneWidget);
+      final artistsWidget = tester.widget<ArtistsView>(artistsView);
+      expect(
+        artistsWidget
+            .artistSplitDataBuilder!(
+              const Artist(id: 'art-h5', name: 'H5 Artist'),
+            )
+            .tracks
+            .map((t) => t.title),
+        contains('H5 Stable Track'),
+      );
+      expect(
+        find.descendant(of: artistsView, matching: find.text('H5 Artist')),
+        findsWidgets,
+      );
+      await tester.tap(
+        find
+            .descendant(of: artistsView, matching: find.text('H5 Artist'))
+            .first,
+      );
+      await tester.pumpAndSettle();
+      final detailView = find.byType(ArtistDetailView);
+      expect(detailView, findsOneWidget);
+      expect(
+        find.descendant(of: detailView, matching: find.text('H5 Stable Track')),
+        findsWidgets,
+      );
+    },
+  );
+}
+
+class _H5FlakyArtistTracksService extends CoreMusicService {
+  _H5FlakyArtistTracksService() : super(bridge: MockLyraBridge());
+
+  @override
+  bool get supportsLibraryTrackProjection => false;
+
+  bool failGetArtistTracks = false;
+  int succeededGetArtistTracksCalls = 0;
+  int failedGetArtistTracksCalls = 0;
+  static const _artist = Artist(id: 'art-h5', name: 'H5 Artist');
+  static const _track = Track(
+    id: 'trk-h5',
+    pcmHash: 'pcm-h5',
+    title: 'H5 Stable Track',
+    artistName: 'Unrelated Ensemble',
+    durationMs: 180000,
+  );
+
+  @override
+  Future<List<Artist>> getArtists({String? query}) async => const [_artist];
+
+  @override
+  Future<List<Track>> getTracks({String? query}) async => const [_track];
+
+  @override
+  Future<List<Album>> getAlbums({String? query}) async => const [];
+
+  @override
+  Future<List<Track>> getArtistTracks(String artistId) async {
+    if (failGetArtistTracks) {
+      failedGetArtistTracksCalls++;
+      throw Exception('Simulated getArtistTracks failure');
+    }
+    succeededGetArtistTracksCalls++;
+    return artistId == _artist.id ? const [_track] : const [];
+  }
+}
+
+class _CasTrackingMusicService extends CoreMusicService {
+  _CasTrackingMusicService() : super(bridge: MockLyraBridge());
+
+  int getCasObjectsCallCount = 0;
+
+  @override
+  Future<List<CasObject>> getCasObjects() {
+    getCasObjectsCallCount += 1;
+    return super.getCasObjects();
+  }
+}
+
+class _QueryTrackingArtistService extends CoreMusicService {
+  _QueryTrackingArtistService() : super(bridge: MockLyraBridge());
+
+  final List<String?> getArtistsQueries = <String?>[];
+
+  @override
+  Future<List<Artist>> getArtists({String? query}) {
+    getArtistsQueries.add(query);
+    return super.getArtists(query: query);
+  }
 }
 
 class _WorkLifecycleMusicService extends CoreMusicService {
@@ -5167,4 +6835,456 @@ class _TrackWidthCountingPreferencesService extends InMemoryPreferencesService {
     setTrackColumnWidthsCalls++;
     return super.setTrackColumnWidths(widths);
   }
+}
+
+class _NonCoreImportSpyMusicService implements MusicService {
+  final CoreMusicService _delegate = CoreMusicService(bridge: MockLyraBridge());
+
+  String? capturedTitleOverride;
+  String? capturedAlbumOverride;
+  String? capturedWorkOverride;
+  int? capturedTrackNumberOverride;
+  List<TrackArtistInput>? capturedArtistsOverride;
+  List<AliasRecordInput>? capturedAliasesToRecord;
+
+  @override
+  Future<Track> importTrack({
+    String? sourcePath,
+    String? sourceType,
+    String? note,
+    bool? importEmbeddedTitle,
+    bool? importEmbeddedArtist,
+    bool? importEmbeddedAlbum,
+    bool? importEmbeddedDate,
+    bool? importEmbeddedCover,
+    bool? importEmbeddedLyrics,
+    bool? importEmbeddedTrackNumber,
+    String? title,
+    String? artist,
+    String? album,
+    String? format,
+    int? sampleRate,
+    int? bitDepth,
+    String? simulatedHash,
+    String? titleOverride,
+    String? albumOverride,
+    String? workOverride,
+    int? trackNumberOverride,
+    List<TrackArtistInput>? artistsOverride,
+    List<AliasRecordInput>? aliasesToRecord,
+  }) async {
+    capturedTitleOverride = titleOverride;
+    capturedAlbumOverride = albumOverride;
+    capturedWorkOverride = workOverride;
+    capturedTrackNumberOverride = trackNumberOverride;
+    capturedArtistsOverride = artistsOverride;
+    capturedAliasesToRecord = aliasesToRecord;
+    return Track(
+      id: 'trk-spy-1',
+      title: titleOverride ?? title ?? 'Track',
+      artistName: artistsOverride?.first.name ?? artist ?? 'Artist',
+      albumTitle: albumOverride ?? album ?? 'Album',
+      durationMs: 180000,
+      format: 'FLAC',
+      sampleRate: 48000,
+      bitDepth: 24,
+      pcmHash: 'pcm-spy-1',
+    );
+  }
+
+  @override
+  Future<List<Track>> getTracks({String? query}) =>
+      _delegate.getTracks(query: query);
+  @override
+  Future<List<Work>> getWorks({String? query}) =>
+      _delegate.getWorks(query: query);
+  @override
+  Future<List<Album>> getAlbums({String? query}) =>
+      _delegate.getAlbums(query: query);
+  @override
+  Future<List<Artist>> getArtists({String? query}) =>
+      _delegate.getArtists(query: query);
+  @override
+  Future<List<Playlist>> getPlaylists({String? query}) =>
+      _delegate.getPlaylists(query: query);
+  @override
+  Future<List<Tag>> getTags() => _delegate.getTags();
+  @override
+  ValueListenable<int> get coverRevision => _delegate.coverRevision;
+  @override
+  Future<ImageAsset?> getTrackCover(String trackId) =>
+      _delegate.getTrackCover(trackId);
+  @override
+  Future<ImageAsset?> getAlbumCover(String albumId) =>
+      _delegate.getAlbumCover(albumId);
+  @override
+  Future<ImageAsset?> getArtistCover(String artistId) =>
+      _delegate.getArtistCover(artistId);
+  @override
+  Future<ImageAsset?> getPlaylistCover(String playlistId) =>
+      _delegate.getPlaylistCover(playlistId);
+  @override
+  Future<ImageAsset?> getWorkCover(String workId) =>
+      _delegate.getWorkCover(workId);
+  @override
+  Future<WaveformData> getWaveform(String pcmHash, {int points = 120}) =>
+      _delegate.getWaveform(pcmHash, points: points);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      _delegate.noSuchMethod(invocation);
+}
+
+class _ThrowingAliasMusicService extends CoreMusicService {
+  _ThrowingAliasMusicService() : super(bridge: MockLyraBridge());
+
+  @override
+  Future<List<ArtistAlias>> listArtistAliases({String? artistId}) async {
+    throw StateError('Simulated alias query failure');
+  }
+}
+
+class _AsyncBatchImportMusicService extends CoreMusicService {
+  _AsyncBatchImportMusicService(this.completersByPath)
+    : super(bridge: MockLyraBridge());
+
+  final Map<String, Completer<Track>> completersByPath;
+
+  @override
+  Future<Track> importTrack({
+    String? sourcePath,
+    String? sourceType,
+    String? note,
+    bool? importEmbeddedTitle,
+    bool? importEmbeddedArtist,
+    bool? importEmbeddedAlbum,
+    bool? importEmbeddedDate,
+    bool? importEmbeddedCover,
+    bool? importEmbeddedLyrics,
+    bool? importEmbeddedTrackNumber,
+    String? title,
+    String? artist,
+    String? album,
+    String? format,
+    int? sampleRate,
+    int? bitDepth,
+    String? simulatedHash,
+    String? titleOverride,
+    String? albumOverride,
+    String? workOverride,
+    int? trackNumberOverride,
+    List<TrackArtistInput>? artistsOverride,
+    List<AliasRecordInput>? aliasesToRecord,
+  }) {
+    final completer = completersByPath[sourcePath];
+    if (completer != null) {
+      return completer.future;
+    }
+    return super.importTrack(
+      sourcePath: sourcePath,
+      sourceType: sourceType,
+      note: note,
+      importEmbeddedTitle: importEmbeddedTitle,
+      importEmbeddedArtist: importEmbeddedArtist,
+      importEmbeddedAlbum: importEmbeddedAlbum,
+      importEmbeddedDate: importEmbeddedDate,
+      importEmbeddedCover: importEmbeddedCover,
+      importEmbeddedLyrics: importEmbeddedLyrics,
+      importEmbeddedTrackNumber: importEmbeddedTrackNumber,
+      title: title,
+      artist: artist,
+      album: album,
+      format: format,
+      sampleRate: sampleRate,
+      bitDepth: bitDepth,
+      simulatedHash: simulatedHash,
+      titleOverride: titleOverride,
+      albumOverride: albumOverride,
+      workOverride: workOverride,
+      trackNumberOverride: trackNumberOverride,
+      artistsOverride: artistsOverride,
+      aliasesToRecord: aliasesToRecord,
+    );
+  }
+}
+
+class _DbRefreshSpyBridge extends MockLyraBridge {
+  int dbStatsCalls = 0;
+  int dbQueryCalls = 0;
+
+  @override
+  Future<Map<String, dynamic>> executeCommand(
+    String command, [
+    Map<String, dynamic>? params,
+  ]) {
+    if (command == 'db.stats') {
+      dbStatsCalls++;
+    } else if (command == 'db.browse_table') {
+      dbQueryCalls++;
+    }
+    return super.executeCommand(command, params);
+  }
+}
+
+class _MultiArtistProjectionMusicService extends CoreMusicService {
+  _MultiArtistProjectionMusicService({required super.bridge});
+
+  @override
+  Future<List<LibraryTrackItem>> queryAllLibraryTracks({
+    String? search,
+    String? sortBy,
+    String? sortDir,
+    String? artistId,
+    String? albumId,
+    String? workId,
+    String? tagId,
+    String? playlistId,
+    int pageSize = 500,
+  }) async {
+    final items = await super.queryAllLibraryTracks(
+      search: search,
+      sortBy: sortBy,
+      sortDir: sortDir,
+      artistId: artistId,
+      albumId: albumId,
+      workId: workId,
+      tagId: tagId,
+      playlistId: playlistId,
+      pageSize: pageSize,
+    );
+    return items.map((item) {
+      if (item.artists.length > 1) {
+        final joined = item.artists
+            .map((a) => a.name.trim())
+            .where((n) => n.isNotEmpty)
+            .join(', ');
+        return LibraryTrackItem(
+          track: item.track.copyWith(artistName: joined),
+          albumId: item.albumId,
+          versionCount: item.versionCount,
+          artists: item.artists,
+          tagIds: item.tagIds,
+          createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+        );
+      }
+      return item;
+    }).toList();
+  }
+}
+
+class _ProjectionSpyCoreMusicService extends CoreMusicService {
+  _ProjectionSpyCoreMusicService() : super(bridge: MockLyraBridge());
+
+  int queryAllLibraryTracksCalls = 0;
+
+  @override
+  Future<List<LibraryTrackItem>> queryAllLibraryTracks({
+    String? search,
+    String? sortBy,
+    String? sortDir,
+    String? artistId,
+    String? albumId,
+    String? workId,
+    String? tagId,
+    String? playlistId,
+    int pageSize = 500,
+  }) {
+    queryAllLibraryTracksCalls++;
+    return super.queryAllLibraryTracks(
+      search: search,
+      sortBy: sortBy,
+      sortDir: sortDir,
+      artistId: artistId,
+      albumId: albumId,
+      workId: workId,
+      tagId: tagId,
+      playlistId: playlistId,
+      pageSize: pageSize,
+    );
+  }
+}
+
+class _PrunableFallbackMusicService implements MusicService {
+  final CoreMusicService _delegate = CoreMusicService(bridge: MockLyraBridge());
+
+  bool artistRemoved = false;
+  bool mergedIntoKeep = false;
+
+  static const keepArtist = Artist(id: 'art-keep', name: 'Keep Artist');
+  static const removedArtist = Artist(
+    id: 'art-removed',
+    name: 'Removed Artist',
+  );
+  static const _trackKeep = Track(
+    id: 'trk-keep',
+    pcmHash: 'pcm-keep',
+    title: 'Keep Song',
+    artistName: 'Keep Artist',
+    durationMs: 200000,
+  );
+  static const _trackRemoved = Track(
+    id: 'trk-removed',
+    pcmHash: 'pcm-removed',
+    title: 'Removed Song',
+    artistName: 'Removed Artist',
+    durationMs: 210000,
+  );
+  static const _trackMergedToKeep = Track(
+    id: 'trk-removed',
+    pcmHash: 'pcm-removed',
+    title: 'Removed Song',
+    artistName: 'Keep Artist',
+    durationMs: 210000,
+  );
+
+  @override
+  Future<List<Track>> getTracks({String? query}) async {
+    final all = mergedIntoKeep
+        ? const [_trackKeep, _trackMergedToKeep]
+        : (artistRemoved
+              ? const [_trackKeep]
+              : const [_trackKeep, _trackRemoved]);
+    if (query == null || query.trim().isEmpty) return all;
+    return all
+        .where(
+          (t) => t.displayTitle.toLowerCase().contains(query.toLowerCase()),
+        )
+        .toList();
+  }
+
+  @override
+  Future<List<Artist>> getArtists({String? query}) async {
+    final all = artistRemoved
+        ? const [keepArtist]
+        : const [keepArtist, removedArtist];
+    if (query == null || query.trim().isEmpty) return all;
+    return all
+        .where((a) => a.name.toLowerCase().contains(query.toLowerCase()))
+        .toList();
+  }
+
+  @override
+  Future<List<Track>> getArtistTracks(String artistId) async {
+    if (artistId == keepArtist.id) return const [_trackKeep];
+    if (!artistRemoved && artistId == removedArtist.id) {
+      return const [_trackRemoved];
+    }
+    return const [];
+  }
+
+  @override
+  Future<List<Album>> getAlbums({String? query}) async => const [];
+  @override
+  Future<List<Playlist>> getPlaylists({String? query}) async => const [];
+  @override
+  Future<List<Tag>> getTags() async => const [];
+  @override
+  Future<List<Work>> getWorks({String? query}) async => const [];
+  Future<List<ArtistAlias>> listArtistAliases({String? artistId}) async =>
+      const [];
+  @override
+  ValueListenable<int> get coverRevision => _delegate.coverRevision;
+  @override
+  Future<ImageAsset?> getTrackCover(String trackId) =>
+      _delegate.getTrackCover(trackId);
+  @override
+  Future<ImageAsset?> getAlbumCover(String albumId) =>
+      _delegate.getAlbumCover(albumId);
+  @override
+  Future<ImageAsset?> getArtistCover(String artistId) =>
+      _delegate.getArtistCover(artistId);
+  @override
+  Future<ImageAsset?> getPlaylistCover(String playlistId) =>
+      _delegate.getPlaylistCover(playlistId);
+  @override
+  Future<ImageAsset?> getWorkCover(String workId) =>
+      _delegate.getWorkCover(workId);
+  @override
+  Future<WaveformData> getWaveform(String pcmHash, {int points = 120}) =>
+      _delegate.getWaveform(pcmHash, points: points);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      _delegate.noSuchMethod(invocation);
+}
+
+class _M12FallbackRefreshMusicService extends CoreMusicService {
+  _M12FallbackRefreshMusicService() : super(bridge: MockLyraBridge());
+
+  bool includeNewArtist = false;
+  bool failNextGetArtists = false;
+  final List<String?> getArtistsQueriesAfterTrigger = <String?>[];
+
+  static const _alphaArtist = Artist(id: 'art-alpha', name: 'Alpha Band');
+  static const _newArtist = Artist(id: 'art-new', name: 'New Unmatched Artist');
+  static const _alphaTrack = Track(
+    id: 'trk-alpha',
+    pcmHash: 'pcm-alpha',
+    title: 'Alpha Song',
+    artistName: 'Alpha Band',
+    durationMs: 180000,
+  );
+
+  @override
+  Future<List<Track>> getTracks({String? query}) async => const [_alphaTrack];
+
+  @override
+  Future<List<Album>> getAlbums({String? query}) async => const [];
+
+  @override
+  Future<List<Artist>> getArtists({String? query}) async {
+    if (failNextGetArtists) {
+      failNextGetArtists = false;
+      throw Exception('Simulated artist refresh failure');
+    }
+    if (includeNewArtist) {
+      getArtistsQueriesAfterTrigger.add(query);
+    }
+    final all = includeNewArtist
+        ? const [_alphaArtist, _newArtist]
+        : const [_alphaArtist];
+    if (query == null || query.trim().isEmpty) return all;
+    return all
+        .where((a) => a.name.toLowerCase().contains(query.toLowerCase()))
+        .toList();
+  }
+
+  @override
+  Future<List<Track>> getArtistTracks(String artistId) async =>
+      artistId == _alphaArtist.id ? const [_alphaTrack] : const [];
+}
+
+class _M14MultiArtistNavigationService extends CoreMusicService {
+  _M14MultiArtistNavigationService() : super(bridge: MockLyraBridge());
+
+  // Intentionally place David Bowie BEFORE Queen in catalog order.
+  static const _bowie = Artist(id: 'art-bowie', name: 'David Bowie');
+  static const _queen = Artist(id: 'art-queen', name: 'Queen');
+  static const _underPressure = Track(
+    id: 'trk-up',
+    pcmHash: 'pcm-up',
+    title: 'Under Pressure',
+    artistName: 'Queen, David Bowie',
+    durationMs: 248000,
+  );
+
+  @override
+  Future<List<Track>> getTracks({String? query}) async => const [
+    _underPressure,
+  ];
+
+  @override
+  Future<List<Album>> getAlbums({String? query}) async => const [];
+
+  @override
+  Future<List<Artist>> getArtists({String? query}) async => const [
+    _bowie,
+    _queen,
+  ];
+
+  @override
+  Future<List<Track>> getArtistTracks(String artistId) async => const [
+    _underPressure,
+  ];
 }
